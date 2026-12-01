@@ -37,6 +37,25 @@ export type ChatFeed = {
   blockedUsers: { id: string; label: string }[];
 };
 
+export type ProgressSummary = {
+  targetMinutes: number;
+  todayMinutes: number;
+  weekStart: string;
+  myRank: number | null;
+  myPoints: number;
+  leaderboard: { rank: number; label: string; points: number; isMe: boolean }[];
+  feedback: { tag: PeerTag; count: number }[];
+};
+
+export type RoundProgress = {
+  eligible: boolean;
+  completed: boolean;
+  minutes: number;
+  peers: { id: string; label: string; reviewed: boolean }[];
+};
+
+export type PeerTag = 'on-time' | 'focused' | 'helpful';
+
 type AuthMode = 'sign-in' | 'sign-up';
 type JoinRoomInput = { roomId?: string; seat?: number; inviteToken?: string; password?: string };
 type JoinRoomResult = ConnectedRoom | { error: string };
@@ -59,6 +78,11 @@ export type RoomsGateway = {
   reportMessage(roomId: string, messageId: string): Promise<void>;
   setChatBlock(roomId: string, userId: string, blocked: boolean): Promise<void>;
   subscribeSession(roomId: string, listener: () => void): () => void;
+  getProgress(): Promise<ProgressSummary>;
+  setGoal(targetMinutes: number): Promise<ProgressSummary>;
+  getRoundProgress(roomId: string, round: number): Promise<RoundProgress>;
+  completeRound(roomId: string, round: number): Promise<RoundProgress>;
+  reviewPeer(roomId: string, round: number, userId: string, tag: PeerTag): Promise<void>;
 };
 
 type RoomsDatabase = {
@@ -105,6 +129,20 @@ type RoomsDatabase = {
         Args: { p_room_id: string; p_user_id: string; p_blocked: boolean };
         Returns: null;
       };
+      etut_get_progress: { Args: never; Returns: ProgressSummary };
+      etut_set_goal: { Args: { p_target_minutes: number }; Returns: ProgressSummary };
+      etut_get_round_progress: {
+        Args: { p_room_id: string; p_round: number };
+        Returns: RoundProgress;
+      };
+      etut_complete_round: {
+        Args: { p_room_id: string; p_round: number };
+        Returns: RoundProgress;
+      };
+      etut_review_peer: {
+        Args: { p_room_id: string; p_round: number; p_user_id: string; p_tag: PeerTag };
+        Returns: null;
+      };
     };
   };
 };
@@ -126,6 +164,10 @@ const roomErrors: Readonly<Record<string, string>> = {
   etut_message_not_found: 'Bu mesaj artık bulunamıyor.',
   etut_invalid_block: 'Bu kullanıcı için engelleme ayarı değiştirilemedi.',
   etut_chat_rate_limited: 'Kısa bir süre bekleyip tekrar mesaj gönder.',
+  etut_invalid_goal: 'Günlük hedef için geçerli bir dakika değeri gir.',
+  etut_round_not_found: 'Bu çalışma turu bulunamadı.',
+  etut_round_ineligible: 'Bu çalışma turu hesabına eklenemiyor.',
+  etut_invalid_review: 'Bu tur için bu katılımcıya geri bildirim gönderilemiyor.',
 };
 
 const authErrors: Readonly<Record<string, string>> = {
@@ -365,6 +407,42 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
 
     subscribeSession(roomId, listener) {
       return subscribeRoomChanges(listener, roomId);
+    },
+
+    async getProgress() {
+      const { data, error } = await client.rpc('etut_get_progress');
+      return requireResult(data, error, 'Çalışma özeti yüklenemedi. Tekrar dene.');
+    },
+
+    async setGoal(targetMinutes) {
+      const { data, error } = await client.rpc('etut_set_goal', { p_target_minutes: targetMinutes });
+      return requireResult(data, error, 'Çalışma hedefi kaydedilemedi. Tekrar dene.');
+    },
+
+    async getRoundProgress(roomId, round) {
+      const { data, error } = await client.rpc('etut_get_round_progress', {
+        p_room_id: roomId,
+        p_round: round,
+      });
+      return requireResult(data, error, 'Tur özeti yüklenemedi. Tekrar dene.');
+    },
+
+    async completeRound(roomId, round) {
+      const { data, error } = await client.rpc('etut_complete_round', {
+        p_room_id: roomId,
+        p_round: round,
+      });
+      return requireResult(data, error, 'Çalışma turu kaydedilemedi. Tekrar dene.');
+    },
+
+    async reviewPeer(roomId, round, userId, tag) {
+      const { error } = await client.rpc('etut_review_peer', {
+        p_room_id: roomId,
+        p_round: round,
+        p_user_id: userId,
+        p_tag: tag,
+      });
+      checkRoomError(error, 'Geri bildirim gönderilemedi. Tekrar dene.');
     },
   };
 }

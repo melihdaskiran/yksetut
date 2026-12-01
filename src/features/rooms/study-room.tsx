@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { formatRemaining, getRoundState } from './model';
 import type { Room } from './model';
 import { BreakChat } from './break-chat';
+import { PeerReview } from './peer-review';
 import { useSharedSession } from './use-shared-session';
 import './rooms.css';
 
@@ -208,6 +209,15 @@ export function StudyRoom({ room, onLeave, seatLabel, shared, leavePending = fal
               onSend={session.sendMessage}
               onReport={session.reportMessage}
               onBlock={session.setChatBlock}
+            />
+          )}
+          {shared && (phase === 'break' || phase === 'finished') && (
+            <PeerReview
+              key={round}
+              progress={session.progress.progress}
+              error={session.progress.error}
+              onComplete={session.progress.complete}
+              onReview={session.progress.review}
             />
           )}
         </aside>

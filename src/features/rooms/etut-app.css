@@ -663,6 +663,9 @@
 @media (max-width: 510px) {
   .etut-top-caption { display: none; }
   .etut-top-inner, .etut-main { width: calc(100% - 28px); }
+  .etut-top-inner { position: relative; flex-wrap: wrap; padding-block: 8px; }
+  .etut-top-actions { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  .etut-theme { position: static; }
   .etut-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
   .etut-heading p { margin: 8px 0 0; }
   .etut-overview { gap: 10px; }

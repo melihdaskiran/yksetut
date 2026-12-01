@@ -15,6 +15,7 @@ import {
   LockKeyhole,
   Plus,
   SwatchBook,
+  Trophy,
   UsersRound,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -26,6 +27,7 @@ import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
 import { CreateRoomForm } from "./room-form";
+import { ProgressView } from "./progress-view";
 import { StudyRoom } from "./study-room";
 import { errorMessage, useRoomDirectory } from "./use-room-directory";
 
@@ -137,6 +139,7 @@ export default function EtutApp() {
   const [session, setSession] = useState<SeatSelection | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [showAccount, setShowAccount] = useState(false);
+  const [progressAccount, setProgressAccount] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [pending, setPending] = useState(false);
   const operation = useRef(false);
@@ -170,7 +173,8 @@ export default function EtutApp() {
   const selectedDesk = publicRooms.findIndex((room) => room.id === selectedRoom?.id);
   const joinedDesk = publicRooms.findIndex((room) => room.id === joinedRoom?.id);
   const accessPending = directory.configured && directory.account === undefined;
-  const canCreate = !joinedRoom && (!directory.configured || Boolean(directory.account));
+  const showingProgress = Boolean(directory.account && progressAccount === directory.account.id && !joinedRoom);
+  const canCreate = !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
     "--et-tone": theme.background,
     "--et-accent": theme.accent,
@@ -254,6 +258,7 @@ export default function EtutApp() {
     void runRoomAction(async () => {
       if (activeRoom) await directory.leaveRoom(activeRoom);
       await directory.signOut();
+      setProgressAccount(null);
       clearInvite();
     });
   }
@@ -294,6 +299,11 @@ export default function EtutApp() {
             {directory.configured && !accessPending && (
               <button type="button" className="etut-theme-trigger" disabled={pending} onClick={directory.account ? signOut : () => setShowAccount(true)}>
                 {directory.account ? "Çıkış yap" : "Giriş yap"}
+              </button>
+            )}
+            {directory.account && !joinedRoom && !showingProgress && (
+              <button type="button" className="etut-theme-trigger" onClick={() => setProgressAccount(directory.account?.id ?? null)}>
+                <Trophy size={16} aria-hidden="true" /> İlerleme
               </button>
             )}
             {canCreate && (
@@ -341,6 +351,8 @@ export default function EtutApp() {
             seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
           />
         </>
+      ) : showingProgress ? (
+        <ProgressView onClose={() => setProgressAccount(null)} />
       ) : (
         <main className="etut-main">
           <div className="etut-heading">

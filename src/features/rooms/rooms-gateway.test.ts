@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatFeed, SharedRound } from './rooms-gateway';
+import type { ChatFeed, ProgressSummary, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
   const channel = {
@@ -266,5 +266,59 @@ describe('Supabase room gateway', () => {
     onUpdate();
     expect(listener).toHaveBeenCalledTimes(3);
     expect(supabase.client.removeChannel).toHaveBeenCalledExactlyOnceWith(supabase.channel);
+  });
+
+  it('reads progress and forwards the exact goal, completion, and peer review arguments', async () => {
+    const gateway = await browserGateway();
+    const summary: ProgressSummary = {
+      targetMinutes: 120,
+      todayMinutes: 25,
+      weekStart: '2026-11-30',
+      myRank: 2,
+      myPoints: 25,
+      leaderboard: [{ rank: 2, label: 'Etüt Üyesi', points: 25, isMe: true }],
+      feedback: [{ tag: 'focused', count: 1 }],
+    };
+    const round: RoundProgress = {
+      eligible: true,
+      completed: false,
+      minutes: 25,
+      peers: [{ id: 'member-2', label: 'Üye B', reviewed: false }],
+    };
+    const newGoal = { ...summary, targetMinutes: 90 };
+    const completed = { ...round, completed: true };
+    supabase.client.rpc
+      .mockResolvedValueOnce({ data: summary, error: null })
+      .mockResolvedValueOnce({ data: newGoal, error: null })
+      .mockResolvedValueOnce({ data: round, error: null })
+      .mockResolvedValueOnce({ data: completed, error: null })
+      .mockResolvedValueOnce({ data: null, error: null });
+
+    await expect(gateway.getProgress()).resolves.toEqual(summary);
+    await expect(gateway.setGoal(90)).resolves.toEqual(newGoal);
+    await expect(gateway.getRoundProgress('room-1', 2)).resolves.toEqual(round);
+    await expect(gateway.completeRound('room-1', 2)).resolves.toEqual(completed);
+    await expect(gateway.reviewPeer('room-1', 2, 'member-2', 'focused')).resolves.toBeUndefined();
+    expect(supabase.client.rpc.mock.calls).toEqual([
+      ['etut_get_progress'],
+      ['etut_set_goal', { p_target_minutes: 90 }],
+      ['etut_get_round_progress', { p_room_id: 'room-1', p_round: 2 }],
+      ['etut_complete_round', { p_room_id: 'room-1', p_round: 2 }],
+      ['etut_review_peer', { p_room_id: 'room-1', p_round: 2, p_user_id: 'member-2', p_tag: 'focused' }],
+    ]);
+  });
+
+  it('shows Turkish progress errors without leaking database details', async () => {
+    const gateway = await browserGateway();
+    supabase.client.rpc
+      .mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_goal' } })
+      .mockResolvedValueOnce({ data: null, error: { message: 'etut_round_ineligible' } })
+      .mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_review' } })
+      .mockResolvedValueOnce({ data: null, error: { message: 'database details' } });
+
+    await expect(gateway.setGoal(0)).rejects.toThrow('Günlük hedef için geçerli bir dakika değeri gir.');
+    await expect(gateway.completeRound('room-1', 2)).rejects.toThrow('Bu çalışma turu hesabına eklenemiyor.');
+    await expect(gateway.reviewPeer('room-1', 2, 'member-2', 'focused')).rejects.toThrow('Bu tur için bu katılımcıya geri bildirim gönderilemiyor.');
+    await expect(gateway.getProgress()).rejects.toThrow('Çalışma özeti yüklenemedi. Tekrar dene.');
   });
 });

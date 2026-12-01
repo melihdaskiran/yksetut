@@ -10,12 +10,17 @@ YKS öğrencileri için ortak çalışma odaları. Gece Haritası, odaları bir 
 - Etüt başlatma, otomatik mola ve sonraki tur. Sayaç bitiş anından kalan süreyi hesaplar.
 - Çalışma odasında isteğe bağlı yağmur sesi.
 - Bağlantılı odalarda sunucu saatine dayanan ortak sayaç ve yalnızca molada açık sohbet.
+- Günlük çalışma hedefi, tur sonu pozitif ekip değerlendirmesi ve haftalık puan tablosu.
 
 Supabase ayarları olmadan uygulama örnek odalarla açılır. Bu modda oda oluşturma ve katılım sayfa oturumunda tutulur.
 
 Supabase bağlandığında e-posta ile kayıt ve giriş, kalıcı odalar, sunucuda doğrulanan koltuk seçimi ve özel davetler açılır. Her hesap bir odada aktif koltuk tutar. Sayfa yenilenince mevcut üyelik yeniden açılır. Üyelikten çıkmak koltuğu tekrar kullanılabilir yapar.
 
 Oda sahibi turu başlatır. Veritabanı başlangıç anını ve çalışma/mola sürelerini kaydeder. Üyeler Realtime güncellemeleriyle aynı turu görür. Sahibin bağlantısı koptuğunda başlayan tur devam eder. Sohbet mesajları yalnızca veritabanının doğruladığı mola sırasında gönderilebilir. Öğrenciler mesaj bildirebilir ve sohbet için birbirini engelleyebilir. Bildirimler, proje yöneticilerinin inceleyebileceği `etut_chat_reports` tablosunda tutulur.
+
+Çalışma süresi bittikten sonra, turun en az %80’i boyunca kesintisiz koltuk üyeliği olan öğrenci etüdü kaydedebilir. Günlük hedefe sunucunun hesapladığı tam dakikalar eklenir. Aynı turu kaydeden öğrenciler birbirine **Zamanında geldi**, **Oturuma odaklandı** veya **Molada yardımcı oldu** etiketi verebilir.
+
+Haftalık sıralama, tamamlanan ilk 10 tur için tur başına 10 puan verir. Alınan ilk beş puan kazandıran teşekkür ikişer puandır. Bir öğrenci çifti haftada bir teşekkür bonusu kazanır. Sıralama takma adları gösterir. Gün ve hafta sınırları İstanbul saatine göre hesaplanır.
 
 ## Yerelde çalıştırma
 
@@ -30,7 +35,7 @@ Uygulama `http://localhost:3000` adresinde çalışır.
 
 ## Supabase bağlantısı
 
-1. Bir Supabase projesi oluştur. `supabase/migrations/` altındaki göçleri tarih sırasıyla SQL Editor veya Supabase CLI ile uygula. Önceden bağlanmış projede yalnızca yeni oturum göçünü uygula.
+1. Bir Supabase projesi oluştur. `supabase/migrations/` altındaki göçleri tarih sırasıyla SQL Editor veya Supabase CLI ile uygula. Önceden bağlanmış projede yalnızca henüz uygulanmamış göçleri çalıştır.
 2. `.env.example` dosyasını `.env.local` olarak kopyala. `NEXT_PUBLIC_SUPABASE_URL` alanına proje URL’sini, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` alanına yayınlanabilir anahtarı yaz. Eski `anon` anahtarı da kullanılabilir. `service_role` anahtarını istemci ortamına ekleme.
 3. Supabase Auth ayarlarında **Email** sağlayıcısını etkinleştir. **Site URL** ve izinli yönlendirme adreslerini uygulamanın adresine göre yapılandır. Özel davetten gelen öğrencilerin e-posta onayından sonra aynı davete dönebilmesi için uygulamanın ana sayfa adresini izinli yönlendirmelere ekle.
 4. Geliştirme sunucusunu yeniden başlat. Üretimde bu iki değişkeni derlemeden önce tanımla.

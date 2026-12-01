@@ -2,7 +2,7 @@
 
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { SharedRound } from './rooms-gateway';
+import type { RoundProgress, SharedRound } from './rooms-gateway';
 import { useSharedSession } from './use-shared-session';
 
 const gateway = vi.hoisted(() => ({
@@ -13,6 +13,9 @@ const gateway = vi.hoisted(() => ({
   reportMessage: vi.fn(),
   setChatBlock: vi.fn(),
   subscribeSession: vi.fn(),
+  getRoundProgress: vi.fn(),
+  completeRound: vi.fn(),
+  reviewPeer: vi.fn(),
 }));
 
 vi.mock('./rooms-gateway', () => ({ getRoomsGateway: () => gateway }));
@@ -21,6 +24,7 @@ const roomId = 'study-room';
 const epoch = 1_800_000_000_000;
 const durations = { workMinutes: 5, breakMinutes: 1 };
 const waiting: SharedRound = { ...durations, round: 0, serverNow: epoch, startedAt: null };
+const eligible: RoundProgress = { eligible: true, completed: false, minutes: 5, peers: [] };
 
 let realtime: () => void;
 let releaseChannel: ReturnType<typeof vi.fn>;
@@ -37,6 +41,7 @@ beforeEach(() => {
   });
   gateway.getRound.mockResolvedValue(waiting);
   gateway.getChat.mockResolvedValue({ messages: [], blockedUsers: [] });
+  gateway.getRoundProgress.mockResolvedValue(eligible);
 });
 
 afterEach(() => {
@@ -61,11 +66,13 @@ it('derives the phase from the server clock even when the device clock changes',
   await flushRequests();
   expect(first.result.current.timer).toEqual({ phase: 'focus', remainingMs: 1000 });
   expect(gateway.getChat).not.toHaveBeenCalled();
+  expect(gateway.getRoundProgress).not.toHaveBeenCalled();
 
   vi.setSystemTime(new Date('2001-01-01T00:00:00Z'));
   await advance(1_000);
   expect(first.result.current.timer).toEqual({ phase: 'break', remainingMs: 60_000 });
   expect(gateway.getChat).toHaveBeenCalledWith(roomId);
+  expect(gateway.getRoundProgress).toHaveBeenCalledWith(roomId, 1);
 
   await advance(20_000);
   const refreshed = renderHook(() => useSharedSession(roomId));
@@ -136,4 +143,36 @@ it('does not create live requests for a prototype room', async () => {
   expect(result.current.timer).toBeNull();
   expect(gateway.getRound).not.toHaveBeenCalled();
   expect(gateway.subscribeSession).not.toHaveBeenCalled();
+});
+
+it('records the completed round and routes a positive review for an eligible peer', async () => {
+  const peer = { id: 'other-member', label: 'Öğrenci AA', reviewed: false };
+  const completed = { ...eligible, completed: true, peers: [peer] };
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 3, startedAt: epoch - 310_000 });
+  gateway.completeRound.mockResolvedValue(completed);
+  gateway.reviewPeer.mockResolvedValue(undefined);
+  const { result } = renderHook(() => useSharedSession(roomId));
+  await flushRequests();
+  expect(result.current.progress.progress).toEqual(eligible);
+  await act(async () => { await result.current.progress.complete(); });
+  expect(gateway.completeRound).toHaveBeenCalledWith(roomId, 3);
+  expect(result.current.progress.progress).toEqual(completed);
+
+  gateway.getRoundProgress.mockResolvedValue({ ...completed, peers: [{ ...peer, reviewed: true }] });
+  await act(async () => { await result.current.progress.review(peer.id, 'helpful'); });
+  expect(gateway.reviewPeer).toHaveBeenCalledWith(roomId, 3, peer.id, 'helpful');
+  expect(result.current.progress.progress?.peers[0].reviewed).toBe(true);
+});
+
+it('retries a failed round progress load without stopping the timer or chat', async () => {
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 2, startedAt: epoch - 310_000 });
+  gateway.getRoundProgress.mockRejectedValueOnce(new Error('İlerleme yüklenemedi.'));
+  const { result } = renderHook(() => useSharedSession(roomId));
+  await flushRequests();
+  expect(result.current.progress.error).toBe('İlerleme yüklenemedi.');
+  expect(result.current.timer?.phase).toBe('break');
+  expect(result.current.chat?.messages).toEqual([]);
+  await act(async () => { realtime(); });
+  expect(result.current.progress.error).toBeNull();
+  expect(result.current.progress.progress).toEqual(eligible);
 });

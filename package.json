@@ -11,7 +11,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:db": "node supabase/tests/rooms.mjs && node supabase/tests/sessions.mjs",
+    "test:db": "node supabase/tests/rooms.mjs && node supabase/tests/sessions.mjs && node supabase/tests/progress.mjs",
     "quality": "npm run lint && npm run typecheck && npm run test:coverage && npm run test:db && npm run build"
   },
   "engines": {

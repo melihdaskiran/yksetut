@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Account, ConnectedRoom, RoomInvite } from './rooms-gateway';
+import type { Account, ConnectedRoom, ProgressSummary, RoomInvite } from './rooms-gateway';
 import EtutApp from './etut-app';
 
 const gateway = vi.hoisted(() => ({
@@ -23,6 +23,8 @@ const gateway = vi.hoisted(() => ({
   reportMessage: vi.fn(),
   setChatBlock: vi.fn(),
   subscribeSession: vi.fn(),
+  getProgress: vi.fn(),
+  setGoal: vi.fn(),
 }));
 
 vi.mock('./rooms-gateway', () => ({
@@ -247,4 +249,36 @@ it('lets the room owner start the shared timer and shows members the waiting sta
   await screen.findByText('Odaklanma');
   expect(gateway.startRound).toHaveBeenCalledExactlyOnceWith(publicRoom.id);
   expect(screen.getByText('Sohbet molada açılır.')).toBeTruthy();
+});
+
+it('opens personal progress, retries a failed load and shows the saved daily goal', async () => {
+  const summary: ProgressSummary = {
+    targetMinutes: 60,
+    todayMinutes: 25,
+    weekStart: '2026-11-30',
+    myRank: 1,
+    myPoints: 12,
+    leaderboard: [{ rank: 1, label: 'Öğrenci AA', points: 12, isMe: true }],
+    feedback: [{ tag: 'helpful', count: 1 }],
+  };
+  gateway.getProgress
+    .mockRejectedValueOnce(new Error('İlerlemen yüklenemedi.'))
+    .mockResolvedValue(summary);
+  gateway.setGoal.mockResolvedValue({ ...summary, targetMinutes: 45 });
+  render(<EtutApp />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
+  expect(await screen.findByText('İlerlemen yüklenemedi.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
+  expect(await screen.findByRole('heading', { name: 'Haftalık sıralama' })).toBeTruthy();
+
+  const goal = screen.getByRole('spinbutton', { name: 'Günlük hedef (dk)' });
+  fireEvent.change(goal, { target: { value: '45' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Hedefi kaydet' }));
+  await screen.findByText('Hedef güncellendi.');
+  expect(gateway.setGoal).toHaveBeenCalledWith(45);
+  expect(screen.getByText('Hedefe 20 dk kaldı.')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Geri dön' }));
+  expect(screen.getByRole('heading', { name: 'Etüt salonu' })).toBeTruthy();
 });

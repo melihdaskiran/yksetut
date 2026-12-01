@@ -5,6 +5,7 @@ import { getRoundState } from "./model";
 import { getRoomsGateway } from "./rooms-gateway";
 import type { ChatFeed, SharedRound } from "./rooms-gateway";
 import { errorMessage } from "./use-room-directory";
+import { useRoundProgress } from "./use-round-progress";
 
 type RoundClock = {
   roomId: string;
@@ -46,6 +47,9 @@ export function useSharedSession(roomId: string | null) {
   const now = source ? source.serverAtReceipt + Math.max(0, tick - source.receivedAt) : 0;
   const timer = round ? getRoundState(round.startedAt, now, round.workMinutes, round.breakMinutes) : null;
   const breakRound = round && timer?.phase === "break" ? round.round : null;
+  const reviewRound = round && (timer?.phase === "break" || timer?.phase === "finished") ? round.round : null;
+  const progress = useRoundProgress(roomId, reviewRound);
+  const { refresh: refreshProgress, invalidate: invalidateProgress } = progress;
   const currentChat = chat?.roomId === roomId && chat?.round === breakRound ? chat : undefined;
 
   const invalidateReads = useCallback(() => {
@@ -97,6 +101,7 @@ export function useSharedSession(roomId: string | null) {
     function synchronize() {
       void refreshRound();
       void refreshChat();
+      void refreshProgress();
     }
 
     synchronize();
@@ -110,12 +115,13 @@ export function useSharedSession(roomId: string | null) {
 
     return () => {
       invalidateReads();
+      invalidateProgress();
       unsubscribe();
       window.clearInterval(poll);
       window.removeEventListener("focus", synchronize);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [roomId, breakRound, invalidateReads, refreshRound, refreshChat]);
+  }, [roomId, breakRound, invalidateReads, invalidateProgress, refreshRound, refreshChat, refreshProgress]);
 
   const running = timer?.phase === "focus" || timer?.phase === "break";
   useEffect(() => {
@@ -185,5 +191,6 @@ export function useSharedSession(roomId: string | null) {
     sendMessage,
     reportMessage,
     setChatBlock,
+    progress,
   };
 }
