@@ -21,3 +21,10 @@ body {
   color: #15152a;
   background: var(--et-accent, #e8fd57);
 }
+
+.auth-route-loading {
+  display: grid;
+  min-height: 70vh;
+  place-items: center;
+  padding: 2rem;
+}

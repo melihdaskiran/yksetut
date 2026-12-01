@@ -1,0 +1,38 @@
+.privacy-page {
+  width: min(43rem, 100% - 2.5rem);
+  margin-inline: auto;
+  padding-block: clamp(2rem, 7vw, 6rem);
+}
+
+.privacy-home {
+  display: inline-block;
+  margin-bottom: 2.25rem;
+  color: #e8fd57;
+  text-underline-offset: .3em;
+  text-decoration: underline;
+}
+
+.privacy-page h1 {
+  font-size: clamp(2.7rem, 8vw, 5rem);
+  font-weight: 800;
+  letter-spacing: -.07em;
+  line-height: 1;
+}
+
+.privacy-page section {
+  margin-block-start: 2rem;
+  border-top: 1px solid #f2f0fc30;
+  padding-top: 1rem;
+}
+
+.privacy-page h2 {
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+
+.privacy-page p {
+  margin-block-start: .6rem;
+  max-width: 63ch;
+  color: #c7c2da;
+  line-height: 1.65;
+}

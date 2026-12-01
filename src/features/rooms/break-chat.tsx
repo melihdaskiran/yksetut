@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { accessError } from './account-dialog';
+import { accessError } from './access-error';
 import type { ChatFeed } from './rooms-gateway';
 import './break-chat.css';
 

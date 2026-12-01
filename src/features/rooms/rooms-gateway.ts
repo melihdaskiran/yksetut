@@ -1,6 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
 import type { AuthError, PostgrestError, SupabaseClient, User } from '@supabase/supabase-js';
 
+import { accountPath, salonPath } from '../auth/auth-navigation';
+import { getSupabaseConfig } from '../auth/supabase-config';
 import type { Room, RoomInput } from './model';
 
 export type Account = { id: string; email: string };
@@ -63,7 +65,10 @@ type JoinRoomResult = ConnectedRoom | { error: string };
 export type RoomsGateway = {
   getAccount(): Promise<Account | null>;
   subscribeAccount(listener: (account: Account | null) => void): () => void;
-  authenticate(mode: AuthMode, email: string, password: string): Promise<'signed-in' | 'confirm-email'>;
+  authenticate(mode: AuthMode, email: string, password: string, inviteToken?: string | null): Promise<'signed-in' | 'confirm-email'>;
+  requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
+  subscribeRecovery(listener: () => void): () => void;
+  updatePassword(password: string): Promise<void>;
   signOut(): Promise<void>;
   listRooms(): Promise<ConnectedRoom[]>;
   createRoom(input: RoomInput): Promise<ConnectedRoom>;
@@ -175,8 +180,9 @@ const authErrors: Readonly<Record<string, string>> = {
   email_exists: 'Bu e-posta adresiyle bir hesap var. Giriş yapmayı dene.',
   email_not_confirmed: 'Giriş yapmadan önce e-posta adresini doğrula.',
   invalid_credentials: 'E-posta adresi veya şifre yanlış.',
-  over_email_send_rate_limit: 'Bir süre bekleyip doğrulama e-postasını tekrar iste.',
+  over_email_send_rate_limit: 'Bir süre bekleyip e-postayı tekrar iste.',
   over_request_rate_limit: 'Kısa bir süre bekleyip tekrar dene.',
+  same_password: 'Mevcut şifrenden farklı bir şifre seç.',
   signup_disabled: 'Şu anda yeni hesap açılamıyor.',
   user_already_exists: 'Bu e-posta adresiyle bir hesap var. Giriş yapmayı dene.',
   weak_password: 'Daha güçlü bir şifre seç.',
@@ -184,37 +190,8 @@ const authErrors: Readonly<Record<string, string>> = {
 
 let gateway: RoomsGateway | undefined;
 
-function validUrl(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-    if (!(url.protocol === 'https:' || localHttp) || url.username || url.password || url.search || url.hash) {
-      return null;
-    }
-    return url.href.replace(/\/$/, '');
-  } catch {
-    return null;
-  }
-}
-
-function validPublicKey(key: string): boolean {
-  if (/^sb_publishable_[A-Za-z\d_-]+$/.test(key)) return true;
-  if (!/^[A-Za-z\d_-]+\.[A-Za-z\d_-]+\.[A-Za-z\d_-]+$/.test(key)) return false;
-
-  try {
-    const payload = atob(key.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'));
-    return JSON.parse(payload)?.role === 'anon';
-  } catch {
-    return false;
-  }
-}
-
 function readConfiguration() {
-  const url = validUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
-  if (!url || !key || !validPublicKey(key)) return null;
-  return { url, key };
+  return getSupabaseConfig(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
 }
 
 export function isRoomsGatewayConfigured(): boolean {
@@ -255,11 +232,6 @@ function requireResult<T>(data: T | null, error: PostgrestError | null, fallback
   return data;
 }
 
-function authRedirectUrl() {
-  const { origin, pathname, search } = window.location;
-  return origin + pathname + search;
-}
-
 function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway {
   let subscriptionId = 0;
 
@@ -297,7 +269,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return () => data.subscription.unsubscribe();
     },
 
-    async authenticate(mode, email, password) {
+    async authenticate(mode, email, password, inviteToken) {
       const credentials = { email: email.trim(), password };
       if (mode === 'sign-in') {
         const { error } = await client.auth.signInWithPassword(credentials);
@@ -305,12 +277,34 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
         return 'signed-in';
       }
 
+      const emailRedirectTo = window.location.origin + salonPath(inviteToken);
       const { data, error } = await client.auth.signUp({
         ...credentials,
-        options: { emailRedirectTo: authRedirectUrl() },
+        options: { emailRedirectTo },
       });
       if (error) throw toAuthError(error, 'Hesap oluşturulamadı. Tekrar dene.');
       return data.session ? 'signed-in' : 'confirm-email';
+    },
+
+    async requestPasswordReset(email, inviteToken) {
+      const redirectTo = window.location.origin + accountPath('/sifre-yenile', inviteToken);
+      const { error } = await client.auth.resetPasswordForEmail(email.trim(), { redirectTo });
+      if (error) throw toAuthError(error, 'Şifre yenileme e-postası gönderilemedi. Tekrar dene.');
+    },
+
+    subscribeRecovery(listener) {
+      const { data } = client.auth.onAuthStateChange((event) => {
+        if (event === 'PASSWORD_RECOVERY') listener();
+      });
+      return () => data.subscription.unsubscribe();
+    },
+
+    async updatePassword(password) {
+      const { error } = await client.auth.updateUser({ password });
+      if (error?.name === 'AuthSessionMissingError') {
+        throw new Error('Şifre yenileme oturumu sona erdi. Yeni bir bağlantı iste.');
+      }
+      if (error) throw toAuthError(error, 'Şifre güncellenemedi. Tekrar dene.');
     },
 
     async signOut() {

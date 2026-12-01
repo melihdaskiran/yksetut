@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import type { ChatFeed, ProgressSummary, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
@@ -7,12 +8,17 @@ const supabase = vi.hoisted(() => {
     subscribe: vi.fn().mockReturnThis(),
   };
   const unsubscribe = vi.fn();
+  const authState = { data: { subscription: { unsubscribe } } };
   const client = {
     auth: {
       getUser: vi.fn(),
-      onAuthStateChange: vi.fn(() => ({ data: { subscription: { unsubscribe } } })),
+      onAuthStateChange: vi.fn<(callback: (event: AuthChangeEvent, session: Session | null) => void) => typeof authState>(
+        () => authState,
+      ),
       signInWithPassword: vi.fn(),
       signUp: vi.fn(),
+      resetPasswordForEmail: vi.fn(),
+      updateUser: vi.fn(),
       signOut: vi.fn(),
     },
     rpc: vi.fn(),
@@ -27,6 +33,8 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: supabase.createClient })
 const localSite = new URL('https://etut.test/odalar?davet=abc123#access_token=ignore');
 const projectUrl = 'https://etut-test.supabase.co';
 const publishableKey = 'sb_publishable_test-project';
+const inviteToken = 'a1'.repeat(24);
+const invalidInviteToken = `${inviteToken}&next=https://external.test`;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -144,7 +152,7 @@ describe('Supabase room gateway', () => {
     await expect(gateway.getInvite('expired')).resolves.toBeNull();
   });
 
-  it('preserves the invite when awaiting account confirmation and maps auth errors', async () => {
+  it('awaits account confirmation and maps sign-in errors', async () => {
     const gateway = await browserGateway();
     const { auth } = supabase.client;
     auth.signUp.mockResolvedValueOnce({ data: { session: null }, error: null });
@@ -153,7 +161,7 @@ describe('Supabase room gateway', () => {
     expect(auth.signUp).toHaveBeenCalledExactlyOnceWith({
       email: 'okul@example.test',
       password: 'gucluSifre1',
-      options: { emailRedirectTo: 'https://etut.test/odalar?davet=abc123' },
+      options: { emailRedirectTo: 'https://etut.test/salon' },
     });
 
     auth.signInWithPassword.mockResolvedValueOnce({ error: { code: 'invalid_credentials' } });
@@ -164,6 +172,73 @@ describe('Supabase room gateway', () => {
     const stop = gateway.subscribeAccount(vi.fn());
     stop();
     expect(supabase.unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { invite: null, path: '/salon' },
+    { invite: inviteToken, path: `/salon?davet=${inviteToken}` },
+    { invite: invalidInviteToken, path: '/salon' },
+  ])('limits the dedicated signup redirect to $path', async ({ invite, path }) => {
+    const gateway = await browserGateway();
+    const { auth } = supabase.client;
+    auth.signUp.mockResolvedValueOnce({ data: { session: null }, error: null });
+
+    await gateway.authenticate('sign-up', 'okul@example.test', ' gucluSifre1 ', invite);
+    expect(auth.signUp).toHaveBeenCalledExactlyOnceWith({
+      email: 'okul@example.test',
+      password: ' gucluSifre1 ',
+      options: { emailRedirectTo: localSite.origin + path },
+    });
+  });
+
+  it.each([
+    { invite: undefined, path: '/sifre-yenile' },
+    { invite: inviteToken, path: `/sifre-yenile?davet=${inviteToken}` },
+    { invite: invalidInviteToken, path: '/sifre-yenile' },
+  ])('sends a password reset link for $path', async ({ invite, path }) => {
+    const gateway = await browserGateway();
+    const { auth } = supabase.client;
+    auth.resetPasswordForEmail.mockResolvedValueOnce({ error: null });
+
+    await gateway.requestPasswordReset(' okul@example.test ', invite);
+    expect(auth.resetPasswordForEmail).toHaveBeenCalledExactlyOnceWith(
+      'okul@example.test',
+      { redirectTo: localSite.origin + path },
+    );
+  });
+
+  it('subscribes only to password recovery events and updates the password as entered', async () => {
+    const gateway = await browserGateway();
+    const { auth } = supabase.client;
+    const listener = vi.fn();
+    const stop = gateway.subscribeRecovery(listener);
+    const [[onAuthChange]] = auth.onAuthStateChange.mock.calls;
+    onAuthChange('INITIAL_SESSION', null);
+    onAuthChange('SIGNED_IN', null);
+    expect(listener).not.toHaveBeenCalled();
+
+    onAuthChange('PASSWORD_RECOVERY', null);
+    expect(listener).toHaveBeenCalledOnce();
+    stop();
+    expect(supabase.unsubscribe).toHaveBeenCalledOnce();
+
+    auth.updateUser.mockResolvedValueOnce({ error: null });
+    await expect(gateway.updatePassword(' YeniSifre1 ')).resolves.toBeUndefined();
+    expect(auth.updateUser).toHaveBeenCalledExactlyOnceWith({ password: ' YeniSifre1 ' });
+  });
+
+  it('maps recovery errors to Turkish without exposing provider details', async () => {
+    const gateway = await browserGateway();
+    const { auth } = supabase.client;
+    auth.resetPasswordForEmail.mockResolvedValueOnce({ error: { message: 'Provider error detail' } });
+    await expect(gateway.requestPasswordReset('okul@example.test')).rejects.toThrow(
+      'Şifre yenileme e-postası gönderilemedi. Tekrar dene.',
+    );
+
+    auth.updateUser.mockResolvedValueOnce({ error: { name: 'AuthSessionMissingError' } });
+    await expect(gateway.updatePassword('YeniSifre1')).rejects.toThrow(
+      'Şifre yenileme oturumu sona erdi. Yeni bir bağlantı iste.',
+    );
   });
 
   it('invalidates after room changes and reconnect, and stops after cleanup', async () => {

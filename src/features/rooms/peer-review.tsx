@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { accessError } from './account-dialog';
+import { accessError } from './access-error';
 import type { PeerTag, RoundProgress } from './rooms-gateway';
 import './progress.css';
 

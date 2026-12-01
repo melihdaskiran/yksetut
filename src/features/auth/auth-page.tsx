@@ -1,0 +1,363 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowLeft, ArrowRight, Eye, EyeOff, Layers3, MailCheck } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { accessError } from '../rooms/access-error';
+import { getRoomsGateway } from '../rooms/rooms-gateway';
+import type { RoomsGateway } from '../rooms/rooms-gateway';
+import { accountPath, readInvite, salonPath } from './auth-navigation';
+import './auth-page.css';
+
+type AuthMode = 'sign-in' | 'sign-up' | 'forgot' | 'reset';
+type AuthPageProps = { mode: AuthMode };
+type Gate =
+  | { status: 'checking' | 'ready' | 'unconfigured' | 'redirecting' }
+  | { status: 'invalid-recovery'; fromLink: boolean }
+  | { status: 'failed'; message: string };
+type Confirmation = { kind: 'sign-up'; email: string } | { kind: 'forgot' | 'reset' };
+
+const content: Record<AuthMode, { heading: string; description: string; action: string }> = {
+  'sign-in': {
+    heading: 'Giriş yap',
+    description: 'Çalışma odalarına ve günlük hedeflerine dön.',
+    action: 'Giriş yap',
+  },
+  'sign-up': {
+    heading: 'Hesap oluştur',
+    description: 'Etüt odalarına katıl ve çalışma süreni takip et.',
+    action: 'Hesap oluştur',
+  },
+  forgot: {
+    heading: 'Şifreni mi unuttun?',
+    description: 'Şifreni yenilemek için hesabına ait e-posta adresini gir.',
+    action: 'Yenileme bağlantısı gönder',
+  },
+  reset: {
+    heading: 'Yeni şifre belirle',
+    description: 'ETÜT hesabın için yeni bir şifre seç.',
+    action: 'Şifreyi güncelle',
+  },
+};
+
+function FloorPlan() {
+  return (
+    <div className="auth-art" aria-hidden="true">
+      <div className="auth-floor">
+        {Array.from({ length: 6 }, (_, index) => (
+          <div className={index === 3 ? 'auth-desk auth-desk-active' : 'auth-desk'} key={index}>
+            <span className="auth-desk-table" />
+            <span className="auth-desk-seat" />
+            <span className="auth-desk-seat" />
+            <span className="auth-desk-seat" />
+            <span className="auth-desk-seat" />
+          </div>
+        ))}
+        <span className="auth-floor-center" />
+      </div>
+    </div>
+  );
+}
+
+export function AuthPage({ mode }: AuthPageProps) {
+  const router = useRouter();
+  const search = useSearchParams();
+  const inviteToken = readInvite(search.toString());
+  const next = salonPath(inviteToken);
+  const signIn = accountPath('/giris', inviteToken);
+  const signUp = accountPath('/uye-ol', inviteToken);
+  const forgot = accountPath('/sifremi-unuttum', inviteToken);
+  const resetting = mode === 'reset';
+  const signingUp = mode === 'sign-up';
+  const asksPassword = mode !== 'forgot';
+  const copy = content[mode];
+  const headingId = useId();
+  const passwordId = useId();
+  const passwordHintId = useId();
+  const gatewayRef = useRef<RoomsGateway | null>(null);
+  const recoveryCallback = useRef(false);
+  const recoveryAccount = useRef<string | boolean>(false);
+  const redirected = useRef(false);
+  const [gate, setGate] = useState<Gate>({ status: 'checking' });
+  const [checkAttempt, setCheckAttempt] = useState(0);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [reveal, setReveal] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const goToSalon = useCallback(() => {
+    if (redirected.current) return;
+    redirected.current = true;
+    setGate({ status: 'redirecting' });
+    router.replace(next);
+  }, [next, router]);
+
+  useEffect(() => {
+    let active = true;
+    let requestVersion = 0;
+    let scheduled: number | undefined;
+
+    // Capture the callback attempt before the provider consumes the fragment.
+    // The verified recovery event and account authorize the form.
+    if (resetting) {
+      const fragment = new URLSearchParams(window.location.hash.slice(1));
+      const query = new URLSearchParams(window.location.search);
+      recoveryCallback.current ||= fragment.get('type') === 'recovery' || fragment.has('error') || query.has('code') || query.has('error');
+    }
+    const gateway = getRoomsGateway();
+    gatewayRef.current = gateway;
+
+    async function checkAccount() {
+      if (!active) return;
+      const version = ++requestVersion;
+      try {
+        const account = await (gateway ? gateway.getAccount() : Promise.resolve(null));
+        if (!active || version !== requestVersion) return;
+
+        if (!gateway) {
+          setGate({ status: 'unconfigured' });
+        } else if (resetting) {
+          if (account && (recoveryAccount.current === true || recoveryAccount.current === account.id)) {
+            recoveryAccount.current = account.id;
+            setGate({ status: 'ready' });
+          } else {
+            recoveryAccount.current = false;
+            setGate({ status: 'invalid-recovery', fromLink: recoveryCallback.current });
+          }
+        } else if (account) {
+          goToSalon();
+        } else if (!redirected.current) {
+          setGate({ status: 'ready' });
+        }
+      } catch (error) {
+        if (!active || version !== requestVersion || redirected.current) return;
+        setGate({ status: 'failed', message: accessError(error, 'Oturum kontrol edilemedi. Tekrar dene.') });
+      }
+    }
+
+    function scheduleCheck() {
+      if (!active) return;
+      // Supabase notifies listeners inside its auth lock; verify after it releases.
+      requestVersion += 1;
+      if (scheduled !== undefined) return;
+      scheduled = window.setTimeout(() => {
+        scheduled = undefined;
+        void checkAccount();
+      }, 0);
+    }
+
+    const unsubscribeRecovery = resetting ? gateway?.subscribeRecovery(() => {
+      if (!active) return;
+      recoveryAccount.current = true;
+      scheduleCheck();
+    }) : undefined;
+    const unsubscribeAccount = gateway?.subscribeAccount(() => scheduleCheck());
+    void checkAccount();
+
+    return () => {
+      active = false;
+      if (scheduled !== undefined) window.clearTimeout(scheduled);
+      unsubscribeRecovery?.();
+      unsubscribeAccount?.();
+      gatewayRef.current = null;
+    };
+  }, [checkAttempt, goToSalon, resetting]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const gateway = gatewayRef.current;
+    if (gate.status !== 'ready' || !gateway || busy) return;
+    const data = new FormData(event.currentTarget);
+    const email = String(data.get('email') ?? '').trim();
+    const password = String(data.get('password') ?? '');
+    setError(null);
+
+    if (resetting && password !== data.get('passwordAgain')) {
+      setError('Şifreler eşleşmiyor.');
+      return;
+    }
+
+    setBusy(true);
+    setReveal(false);
+    try {
+      if (mode === 'forgot') {
+        await gateway.requestPasswordReset(email, inviteToken);
+        setConfirmation({ kind: 'forgot' });
+      } else if (mode === 'reset') {
+        await gateway.updatePassword(password);
+        recoveryAccount.current = false;
+        setConfirmation({ kind: 'reset' });
+      } else {
+        const result = await gateway.authenticate(mode, email, password, inviteToken);
+        if (result === 'signed-in') goToSalon();
+        else setConfirmation({ kind: 'sign-up', email });
+      }
+    } catch (error) {
+      setError(accessError(error, 'İşlem tamamlanamadı. Tekrar dene.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const formDisabled = gate.status !== 'ready' || busy;
+  const showForm = !confirmation && gate.status !== 'redirecting' && gate.status !== 'failed' &&
+    (resetting ? gate.status === 'ready' : true);
+
+  return (
+    <div className="auth-shell">
+      <header className="auth-header">
+        <Link href={next} className="auth-brand" aria-label="ETÜT salonu">
+          <span className="auth-brand-mark" aria-hidden="true"><Layers3 size={21} /></span>
+          <span>ETÜT<span className="auth-accent">.</span></span>
+        </Link>
+        <Link href={next} className="auth-back"><ArrowLeft size={15} aria-hidden="true" /> Salona dön</Link>
+      </header>
+
+      <main className="auth-layout">
+        <FloorPlan />
+        <section className="auth-panel" aria-labelledby={headingId}>
+          <div className="auth-panel-inner">
+            <div className="auth-heading">
+              <h1 id={headingId}>{copy.heading}</h1>
+              {!confirmation && <p>{copy.description}</p>}
+            </div>
+
+            {gate.status === 'checking' && (
+              <p className="auth-notice" role="status">{resetting ? 'Yenileme bağlantısı doğrulanıyor…' : 'Oturum kontrol ediliyor…'}</p>
+            )}
+            {gate.status === 'redirecting' && <p className="auth-notice" role="status">Salona geçiliyor…</p>}
+            {gate.status === 'unconfigured' && (
+              <p className="auth-notice" role="status">Hesap bağlantısı henüz kurulmadı. Salondaki örnek odaları inceleyebilirsin.</p>
+            )}
+            {gate.status === 'failed' && (
+              <>
+                <p className="auth-error" role="alert">{gate.message}</p>
+                <button
+                  type="button"
+                  className="auth-submit"
+                  onClick={() => {
+                    setGate({ status: 'checking' });
+                    setCheckAttempt(previous => previous + 1);
+                  }}
+                >
+                  Tekrar dene <ArrowRight size={17} aria-hidden="true" />
+                </button>
+              </>
+            )}
+            {gate.status === 'invalid-recovery' && !confirmation && (
+              <>
+                <p className="auth-error" role="alert">
+                  {gate.fromLink
+                    ? 'Bu şifre yenileme bağlantısı doğrulanamadı. Yeni bir bağlantı iste.'
+                    : 'Şifreni yenilemek için e-postandaki yenileme bağlantısını aç.'}
+                </p>
+                <Link href={forgot} className="auth-submit">Yeni bağlantı iste <ArrowRight size={17} aria-hidden="true" /></Link>
+              </>
+            )}
+
+            {showForm && (
+              <form className="auth-form" onSubmit={submit} aria-busy={busy} onChange={() => setError(null)}>
+                {!resetting && (
+                  <label className="auth-field">
+                    <span>E-posta</span>
+                    <input
+                      name="email"
+                      type="email"
+                      autoComplete={mode === 'sign-in' ? 'username' : 'email'}
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      required
+                      disabled={formDisabled}
+                    />
+                  </label>
+                )}
+                {asksPassword && (
+                  <div className="auth-field">
+                    <label htmlFor={passwordId}>{resetting ? 'Yeni şifre' : 'Şifre'}</label>
+                    <span className="auth-password-input">
+                      <input
+                        id={passwordId}
+                        name="password"
+                        type={reveal ? 'text' : 'password'}
+                        autoComplete={mode === 'sign-in' ? 'current-password' : 'new-password'}
+                        aria-describedby={signingUp || resetting ? passwordHintId : undefined}
+                        minLength={signingUp || resetting ? 6 : undefined}
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        required
+                        disabled={formDisabled}
+                      />
+                      <button
+                        type="button"
+                        className="auth-password-toggle"
+                        aria-label="Şifreyi göster"
+                        aria-pressed={reveal}
+                        title={reveal ? 'Şifreyi gizle' : 'Şifreyi göster'}
+                        disabled={formDisabled}
+                        onClick={() => setReveal(shown => !shown)}
+                      >
+                        {reveal ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                      </button>
+                    </span>
+                  </div>
+                )}
+                {(signingUp || resetting) && <p className="auth-password-hint" id={passwordHintId}>En az 6 karakter kullan.</p>}
+                {resetting && (
+                  <label className="auth-field">
+                    <span>Yeni şifreyi doğrula</span>
+                    <input name="passwordAgain" type="password" autoComplete="new-password" required disabled={formDisabled} />
+                  </label>
+                )}
+                {mode === 'sign-in' && <Link href={forgot} className="auth-forgot">Şifremi unuttum</Link>}
+                {signingUp && <p className="auth-privacy"><Link href="/gizlilik">Gizlilik</Link></p>}
+                {error && <p className="auth-error" role="alert">{error}</p>}
+                <button className="auth-submit" type="submit" disabled={formDisabled}>
+                  {busy ? 'Bekleniyor…' : copy.action} <ArrowRight size={17} aria-hidden="true" />
+                </button>
+              </form>
+            )}
+
+            {confirmation && (
+              <>
+                <div className="auth-confirmation" role="status">
+                  <MailCheck size={23} aria-hidden="true" />
+                  {confirmation.kind === 'sign-up' ? (
+                    <div>
+                      <strong>E-postanı onayla</strong>
+                      <p><b>{confirmation.email}</b> adresine gönderilen bağlantıyı aç. Ardından giriş yapabilirsin.</p>
+                    </div>
+                  ) : confirmation.kind === 'forgot' ? (
+                    <div>
+                      <strong>E-postanı kontrol et</strong>
+                      <p>Bu adresle bir hesap varsa şifre yenileme bağlantısı gönderildi.</p>
+                    </div>
+                  ) : (
+                    <div>
+                      <strong>Şifren güncellendi</strong>
+                      <p>Yeni şifrenle ETÜT hesabına giriş yapabilirsin.</p>
+                    </div>
+                  )}
+                </div>
+                <Link href={confirmation.kind === 'reset' ? next : signIn} className="auth-submit">
+                  {confirmation.kind === 'reset' ? 'Salona geç' : 'Girişe dön'} <ArrowRight size={17} aria-hidden="true" />
+                </Link>
+              </>
+            )}
+
+            {!confirmation && gate.status !== 'redirecting' && (
+              <nav className="auth-navigation" aria-label="Hesap seçenekleri">
+                {mode === 'sign-in' ? (
+                  <p>Hesabın yok mu? <Link href={signUp}>Üye ol</Link></p>
+                ) : (
+                  <Link href={signIn}>Girişe dön</Link>
+                )}
+              </nav>
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}

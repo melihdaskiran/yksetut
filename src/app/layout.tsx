@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import '@fontsource-variable/bricolage-grotesque/wght.css';
+import '@fontsource-variable/instrument-sans/wght.css';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'ETÜT | Gece Haritası',
-  description: 'YKS çalışma salonunu keşfet, bir masaya otur ve kendi çalışma turunu başlat.',
+  title: { default: 'ETÜT | Birlikte çalış', template: '%s | ETÜT' },
+  description: 'YKS’ye hazırlanırken ekibini kur. Gece Haritası’ndan bir oda seç, aynı sayaçla çalış ve günlük hedeflerini takip et.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

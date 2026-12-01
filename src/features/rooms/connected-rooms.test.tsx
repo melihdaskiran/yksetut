@@ -58,7 +58,7 @@ let database: ConnectedRoom[];
 
 beforeEach(() => {
   vi.resetAllMocks();
-  window.history.replaceState({}, '', '/');
+  window.history.replaceState({}, '', '/salon');
   vi.stubGlobal('matchMedia', () => ({
     matches: false,
     addEventListener: vi.fn(),
@@ -114,6 +114,16 @@ it('waits for an account, lists current rooms, and removes room data at sign-out
   await screen.findByText(/Ortak odaları görmek/);
 });
 
+it('keeps the room invitation on the link to sign in', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  gateway.getAccount.mockResolvedValue(null);
+  render(<EtutApp />);
+
+  const signIn = await screen.findByRole('link', { name: 'Giriş yap' });
+  expect(signIn.getAttribute('href')).toBe(`/giris?davet=${token}`);
+  expect(gateway.getInvite).not.toHaveBeenCalled();
+});
+
 it('takes the requested available seat, resumes membership, and frees the seat on leave', async () => {
   gateway.joinRoom.mockImplementation(async () => {
     const joined = { ...publicRoom, participants: 3, occupiedSeats: [1, 3, 4], mySeat: 3 };
@@ -151,7 +161,7 @@ it('updates chairs when the shared directory changes and retries on a rejected j
 });
 
 it('joins a private invitation using the exact password and clears it from the address', async () => {
-  window.history.replaceState({}, '', `/?davet=${token}`);
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
   gateway.getInvite.mockResolvedValue(invitation);
   gateway.joinRoom.mockImplementation(async () => {
     const joined: ConnectedRoom = {
@@ -192,6 +202,7 @@ it('makes an owner invitation available without showing credentials in its URL',
   fireEvent.click(screen.getByText('Davet bağlantısı'));
   const input = screen.getByLabelText('Özel oda davet bağlantısı') as HTMLInputElement;
   const url = new URL(input.value);
+  expect(url.pathname).toBe('/salon');
   expect([...url.searchParams.entries()]).toEqual([['davet', token]]);
   fireEvent.click(screen.getByRole('button', { name: 'Kopyala' }));
   await screen.findByText(/Bağlantıyı alandan seçerek/);

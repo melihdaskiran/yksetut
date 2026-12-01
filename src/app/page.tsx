@@ -1,5 +1,11 @@
-import EtutApp from '../features/rooms/etut-app';
+import { LegacyInviteRedirect } from '../features/auth/legacy-invite-redirect';
+import LandingPage from '../features/landing/landing-page';
 
 export default function HomePage() {
-  return <EtutApp />;
+  return (
+    <>
+      <LegacyInviteRedirect />
+      <LandingPage />
+    </>
+  );
 }

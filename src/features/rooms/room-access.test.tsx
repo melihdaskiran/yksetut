@@ -2,7 +2,6 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AccountDialog } from './account-dialog';
 import { InviteDialog } from './invite-dialog';
 import { CreateRoomForm } from './room-form';
 
@@ -33,53 +32,6 @@ afterEach(() => {
     const descriptor = originalMethods[index];
     if (descriptor) Object.defineProperty(dialogPrototype, method, descriptor);
     else Reflect.deleteProperty(dialogPrototype, method);
-  });
-});
-
-describe('AccountDialog', () => {
-  it('opens on sign-in, forwards the password unchanged, and waits for authentication', async () => {
-    const onClose = vi.fn();
-    const onAuthenticate = vi.fn().mockRejectedValueOnce(new Error('Hatalı giriş.')).mockResolvedValueOnce('signed-in');
-    render(<AccountDialog onAuthenticate={onAuthenticate} onClose={onClose} />);
-
-    const dialog = screen.getByRole('dialog', { name: 'ETÜT hesabı' });
-    const email = screen.getByRole('textbox', { name: 'E-posta' });
-    expect(document.activeElement).toBe(email);
-    fireEvent.change(email, { target: { value: ' user@example.com ' } });
-    fireEvent.change(screen.getByLabelText('Parola'), { target: { value: ' örnek parola ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Giriş yap' }));
-
-    expect(onAuthenticate).toHaveBeenCalledExactlyOnceWith('sign-in', 'user@example.com', ' örnek parola ');
-    expect((screen.getByRole('button', { name: 'Bekleniyor…' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent(dialog, new Event('cancel', { cancelable: true }));
-    expect(onClose).not.toHaveBeenCalled();
-
-    expect((await screen.findByRole('alert')).textContent).toBe('Hatalı giriş.');
-    fireEvent.click(screen.getByRole('button', { name: 'Giriş yap' }));
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  });
-
-  it('keeps sign-up confirmation visible and brings the email back into sign-in', async () => {
-    const onClose = vi.fn();
-    const onAuthenticate = vi.fn().mockResolvedValue('confirm-email');
-    render(<AccountDialog onAuthenticate={onAuthenticate} onClose={onClose} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Kayıt' }));
-    const email = screen.getByRole('textbox', { name: 'E-posta' });
-    fireEvent.change(email, { target: { value: 'user@example.com' } });
-    fireEvent.change(screen.getByLabelText('Parola'), { target: { value: 'örnek parola' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Hesap oluştur' }));
-
-    expect(onAuthenticate).toHaveBeenCalledExactlyOnceWith('sign-up', 'user@example.com', 'örnek parola');
-    expect((await screen.findByRole('status')).textContent).toContain('user@example.com');
-    expect(onClose).not.toHaveBeenCalled();
-    const returnButton = screen.getByRole('button', { name: 'Girişe dön' });
-    expect(document.activeElement).toBe(returnButton);
-    fireEvent.click(returnButton);
-    const signInEmail = screen.getByRole('textbox', { name: 'E-posta' }) as HTMLInputElement;
-    expect(signInEmail.value).toBe('user@example.com');
-    expect(document.activeElement).toBe(signInEmail);
-    expect((screen.getByLabelText('Parola') as HTMLInputElement).value).toBe('');
   });
 });
 

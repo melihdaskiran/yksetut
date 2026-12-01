@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { accessError } from './account-dialog';
+import { accessError } from './access-error';
 import { validateRoom } from './model';
 import type { RoomInput } from './model';
 import './rooms.css';

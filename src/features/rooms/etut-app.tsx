@@ -19,10 +19,11 @@ import {
   UsersRound,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
 
-import { AccountDialog } from "./account-dialog";
+import { accountPath, readInvite, salonPath } from "../auth/auth-navigation";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
@@ -95,7 +96,7 @@ function getSeat(room: Room): number | null {
 }
 
 function readInviteToken() {
-  return new URLSearchParams(window.location.search).get("davet");
+  return readInvite(window.location.search);
 }
 
 function subscribeToInvite(listener: () => void) {
@@ -138,7 +139,6 @@ export default function EtutApp() {
   });
   const [session, setSession] = useState<SeatSelection | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [showAccount, setShowAccount] = useState(false);
   const [progressAccount, setProgressAccount] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [pending, setPending] = useState(false);
@@ -267,10 +267,10 @@ export default function EtutApp() {
     <div className="etut-shell" style={themeStyle}>
       <header className="etut-topbar">
         <div className="etut-top-inner">
-          <div className="etut-brand">
+          <Link className="etut-brand" href="/" aria-label="ETÜT ana sayfa">
             <span className="etut-brand-mark" aria-hidden="true"><Layers3 size={20} /></span>
             <span>ETÜT<span className="etut-brand-period">.</span></span>
-          </div>
+          </Link>
           <p className="etut-top-caption">YKS çalışma alanı</p>
           <div className="etut-top-actions">
             <div className="etut-theme">
@@ -296,9 +296,12 @@ export default function EtutApp() {
                 </div>
               )}
             </div>
-            {directory.configured && !accessPending && (
-              <button type="button" className="etut-theme-trigger" disabled={pending} onClick={directory.account ? signOut : () => setShowAccount(true)}>
-                {directory.account ? "Çıkış yap" : "Giriş yap"}
+            {directory.configured && !accessPending && !directory.account && (
+              <Link className="etut-theme-trigger" href={accountPath("/giris", inviteToken)}>Giriş yap</Link>
+            )}
+            {directory.account && (
+              <button type="button" className="etut-theme-trigger" disabled={pending} onClick={signOut}>
+                Çıkış yap
               </button>
             )}
             {directory.account && !joinedRoom && !showingProgress && (
@@ -468,10 +471,7 @@ export default function EtutApp() {
       )}
 
       {showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
-      {showAccount && (
-        <AccountDialog onAuthenticate={directory.authenticate} onClose={() => setShowAccount(false)} />
-      )}
-      {!showAccount && directory.invite?.invite && (
+      {directory.invite?.invite && (
         <InviteDialog invite={directory.invite.invite} onJoin={acceptInvite} onClose={clearInvite} />
       )}
     </div>
@@ -607,8 +607,7 @@ function Desk({ room, label, selected, seat, onSelect }: DeskProps) {
 
 function InviteLink({ token }: { token: string }) {
   const [status, setStatus] = useState("");
-  const url = new URL(window.location.pathname, window.location.origin);
-  url.searchParams.set("davet", token);
+  const url = new URL(salonPath(token), window.location.origin);
 
   async function copyInvite() {
     try {

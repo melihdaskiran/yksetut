@@ -12,11 +12,11 @@ YKS öğrencileri için ortak çalışma odaları. Gece Haritası, odaları bir 
 - Bağlantılı odalarda sunucu saatine dayanan ortak sayaç ve yalnızca molada açık sohbet.
 - Günlük çalışma hedefi, tur sonu pozitif ekip değerlendirmesi ve haftalık puan tablosu.
 
-Supabase ayarları olmadan uygulama örnek odalarla açılır. Bu modda oda oluşturma ve katılım sayfa oturumunda tutulur.
+`/salon`, Supabase ayarları olmadan örnek odalarla açılır. Örnek salonda oda oluşturma ve katılım sayfa oturumunda tutulur.
 
 Supabase bağlandığında e-posta ile kayıt ve giriş, kalıcı odalar, sunucuda doğrulanan koltuk seçimi ve özel davetler açılır. Her hesap bir odada aktif koltuk tutar. Sayfa yenilenince mevcut üyelik yeniden açılır. Üyelikten çıkmak koltuğu tekrar kullanılabilir yapar.
 
-Oda sahibi turu başlatır. Veritabanı başlangıç anını ve çalışma/mola sürelerini kaydeder. Üyeler Realtime güncellemeleriyle aynı turu görür. Sahibin bağlantısı koptuğunda başlayan tur devam eder. Sohbet mesajları yalnızca veritabanının doğruladığı mola sırasında gönderilebilir. Öğrenciler mesaj bildirebilir ve sohbet için birbirini engelleyebilir. Bildirimler, proje yöneticilerinin inceleyebileceği `etut_chat_reports` tablosunda tutulur.
+Oda sahibi turu başlatır. Veritabanı başlangıç anını ve çalışma/mola sürelerini kaydeder. Üyeler Realtime güncellemeleriyle aynı turu görür. Sahibin bağlantısı koptuğunda başlayan tur devam eder. Sohbet mesajları yalnızca veritabanının doğruladığı mola sırasında gönderilebilir. Öğrenciler mesaj bildirebilir ve sohbet için birbirini engelleyebilir. Proje yöneticileri bildirimleri SQL Editor’da `etut_chat_reports` tablosundan inceler.
 
 Çalışma süresi bittikten sonra, turun en az %80’i boyunca kesintisiz koltuk üyeliği olan öğrenci etüdü kaydedebilir. Günlük hedefe sunucunun hesapladığı tam dakikalar eklenir. Aynı turu kaydeden öğrenciler birbirine **Zamanında geldi**, **Oturuma odaklandı** veya **Molada yardımcı oldu** etiketi verebilir.
 
@@ -24,23 +24,30 @@ Haftalık sıralama, tamamlanan ilk 10 tur için tur başına 10 puan verir. Al�
 
 ## Yerelde çalıştırma
 
-Node.js 24.15 veya daha yeni bir Node.js 24 sürümü kullan.
+Node.js 24.15 veya daha yeni bir 24.x ya da desteklenen 26.x kullan.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Uygulama `http://localhost:3000` adresinde çalışır.
+Tanıtım sayfası `http://localhost:3000` adresinde, Gece Haritası `/salon` yolunda açılır. Geçerli eski `/?davet=…` bağlantıları daveti koruyarak salona yönlenir.
 
-## Supabase bağlantısı
+## Sayfalar
 
-1. Bir Supabase projesi oluştur. `supabase/migrations/` altındaki göçleri tarih sırasıyla SQL Editor veya Supabase CLI ile uygula. Önceden bağlanmış projede yalnızca henüz uygulanmamış göçleri çalıştır.
-2. `.env.example` dosyasını `.env.local` olarak kopyala. `NEXT_PUBLIC_SUPABASE_URL` alanına proje URL’sini, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` alanına yayınlanabilir anahtarı yaz. Eski `anon` anahtarı da kullanılabilir. `service_role` anahtarını istemci ortamına ekleme.
-3. Supabase Auth ayarlarında **Email** sağlayıcısını etkinleştir. **Site URL** ve izinli yönlendirme adreslerini uygulamanın adresine göre yapılandır. Özel davetten gelen öğrencilerin e-posta onayından sonra aynı davete dönebilmesi için uygulamanın ana sayfa adresini izinli yönlendirmelere ekle.
-4. Geliştirme sunucusunu yeniden başlat. Üretimde bu iki değişkeni derlemeden önce tanımla.
+| Yol | İçerik |
+| --- | --- |
+| `/` | ETÜT tanıtımı |
+| `/salon` | Gece Haritası ve çalışma odaları |
+| `/giris` ve `/uye-ol` | Giriş ve üyelik |
+| `/sifremi-unuttum` ve `/sifre-yenile` | Parola kurtarma ve yenileme |
+| `/gizlilik` | Gizlilik bilgileri |
 
-Bağlantıyı iki ayrı hesapla kontrol et. İlk hesap özel oda açıp turu başlatır. İkinci hesap davet üzerinden katılır ve sayfayı yenilediğinde aynı turu görür. Mola başladığında iki hesap da mesaj gönderebilir. İkinci hesap ayrıldığında ilk hesabın ekranındaki doluluk düşer.
+## Supabase ve üretim
+
+Bağlantıyı yerelde açmak için `.env.example` dosyasını `.env.local` olarak kopyala. `NEXT_PUBLIC_SUPABASE_URL` alanına proje URL’sini, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` alanına yayınlanabilir anahtarı veya eski `anon` anahtarını yaz. Ayarları değiştirdiğinde geliştirme sunucusunu yeniden başlat.
+
+Supabase göçleri, Auth e-posta ve parola kurtarma ayarları, özel GitHub deposunu Vercel’e bağlama ve iki hesapla üretim doğrulaması [yayımlama rehberinde](docs/deployment.md).
 
 ## Kodlama planı
 
@@ -60,6 +67,6 @@ Arayüz Next.js, TypeScript, Tailwind CSS ve Motion for React kullanır. Oda do�
 npm run quality
 ```
 
-Bu komut ESLint, TypeScript tip kontrolü, Vitest kapsam raporu, oda ve oturum kurallarının yerel PostgreSQL testleri ve üretim derlemesini çalıştırır. PostgreSQL testleri (`npm run test:db`) ayrı Supabase projesi gerektirmez. İlk kapsama eşiği oda modülleri için %80. GitHub Actions aynı kontrolleri PR ve `main` güncellemelerinde çalıştırır.
+Bu komut ESLint, TypeScript tip kontrolü, Vitest kapsam raporu, PGlite üzerinde PostgreSQL testleri ve üretim derlemesini çalıştırır. `npm run test:db` veritabanı senaryolarını yerelde çalıştırır. Hesap ve oda modülleri için kapsam eşiği %80. GitHub Actions aynı kontrolleri PR ve `main` güncellemelerinde çalıştırır.
 
 SonarQube için depoda `SONAR_HOST_URL` ve `SONAR_TOKEN` Actions secret değerleri tanımlanır. Yapılandırıldığında `main` taraması LCOV raporunu kullanır ve iş akışı Quality Gate sonucunu bekler. Quality Gate hedefi yeni kodda sıfır yeni bulgu, en az %80 test kapsamı ve en fazla %3 tekrar. Uygulanacak profil SonarQube projesinde ayarlanır.

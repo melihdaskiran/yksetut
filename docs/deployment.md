@@ -1,0 +1,37 @@
+# ETÜT’ü Vercel’de yayımlama
+
+## Supabase
+
+1. Üretim projesini seç. [`supabase/migrations/`](../supabase/migrations) altındaki SQL dosyalarını ad sırasıyla uygula. Yeni projede tüm dosyaları, mevcut projede yalnızca henüz uygulanmamış dosyaları çalıştır. Supabase SQL Editor’da her dosyayı ayrı çalıştırabilir veya migration geçmişini yöneten bağlı bir CLI çalışma alanında `supabase db push` kullanabilirsin.
+2. Realtime yayını `supabase_realtime` içinde `public.etut_rooms` tablosunun yer aldığını doğrula. Oda hareketleri bu tablo üzerinden diğer istemcilere bildirilir. [Supabase Postgres Changes](https://supabase.com/docs/guides/realtime/postgres-changes)
+3. **Authentication → URL Configuration** altında **Site URL** değerini herkese açacağın HTTPS adresiyle, örneğin `https://etut.example.com` ile eşleştir. **Redirect URLs** listesine aynı adresin `/salon` ve `/sifre-yenile` yollarını ekle. Üyelik onayı salona, parola kurtarma e-postası parola yenileme ekranına döner. Davetle başlayan akışlar `?davet=` değerini korur. [Supabase yönlendirme adresleri](https://supabase.com/docs/guides/auth/redirect-urls)
+4. Üretimde davet akışı için tam alan adı ve yol ile `\?davet=*` kalıbını da ekle. Örneğin `https://etut.example.com/salon\?davet=*` ve `https://etut.example.com/sifre-yenile\?davet=*`. Auth’u yerelde veya önizlemede sınayacaksan o ortam için de yalın yolları ve davet kalıplarını ekle. [Supabase yönlendirme eşleştirmesi](https://github.com/supabase/auth/blob/master/internal/utilities/request.go)
+5. **Authentication** altında e-posta sağlayıcısını etkinleştir. Öğrencilere onay ve kurtarma e-postası göndermek için özel SMTP ayarla. Supabase’in varsayılan e-posta gönderimi proje ekibinin adresleriyle sınırlıdır. E-posta şablonlarında Auth’un ürettiği `{{ .ConfirmationURL }}` bağlantısını kullan. [Supabase özel SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
+
+## Vercel
+
+1. **Add New → Project** üzerinden mevcut özel ETÜT GitHub deposunu içe aktar. Depo görünmüyorsa GitHub’daki Vercel uygulamasına bu depo için erişim ver. Üretim dalı olarak `main`, proje kökü olarak depo kökü ve framework olarak **Next.js** seç. [Vercel GitHub entegrasyonu](https://vercel.com/docs/git/vercel-for-github)
+2. Node.js 24.15 veya daha yeni bir 24.x ya da desteklenen 26.x kullan. Vercel, `package.json` içindeki Node sürüm aralığını kullanabilir. Derleme kaydından seçilen sürümü kontrol et. Projenin kurulum komutu `npm ci`, derleme komutu `npm run build`. [Vercel Node.js sürümleri](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions)
+3. **Settings → Environment Variables** altında Production için iki değeri gir. Önizleme de Supabase kullanacaksa Preview değerlerini ilgili test projesinden al. Bu değerler derleme sırasında istemciye eklenir. Değişiklikten sonra yeniden dağıtım başlat. [Vercel ortam değişkenleri](https://vercel.com/docs/environment-variables)
+
+   | Değişken | Değer |
+   | --- | --- |
+   | `NEXT_PUBLIC_SUPABASE_URL` | Supabase projesinin HTTPS URL’si |
+   | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Projenin yayınlanabilir anahtarı veya eski `anon` anahtarı |
+
+   İstemci değişkenlerinde yalnızca yayınlanabilir erişim anahtarlarını kullan.
+4. Vercel üretim derlemesi eksik veya geçersiz Supabase yapılandırmasında durur. Örnek salon, Supabase’siz yerel geliştirme ve önizleme için kullanılabilir. Üretim dağıtımını aç ve Supabase **Site URL** ayarının kullanıcıların eriştiği son alan adıyla eşleştiğini kontrol et.
+
+## Üretim kontrolü
+
+- Kullanıcılara açmadan önce gizlilik sayfasına işletmecinin iletişim bilgilerini ve hesap silme başvurularının nasıl alınacağını ekle.
+- Dağıtımdaki `/`, `/salon`, `/giris`, `/uye-ol`, `/sifremi-unuttum`, `/sifre-yenile` ve `/gizlilik` yollarını aç.
+- İki ayrı tarayıcı oturumunda üyelik e-postasını onayla ve giriş yap. Bir hesapla parola kurtarmayı dene. E-postadaki bağlantı `/sifre-yenile` ekranını açmalı ve yeni parolayla giriş yapılabilmeli.
+- İlk hesapla özel bir oda aç ve daveti ikinci hesapta kullan. Geçerli eski `/?davet=…` bağlantısı aynı davetle `/salon` yoluna gitmeli. Katılan hesap sayfayı yenilediğinde koltuğunu ve ortak turu görmeli. Ayrıldığında diğer ekranda doluluk güncellenmeli.
+- Ortak tur başlat. Molada iki hesaptan da mesaj gönder, bir mesajı bildir ve iki hesabın karşılıklı mesaj görünürlüğünü engelleme ayarıyla kontrol et. Yeterli süre katılan hesapla etüdü kaydet ve ilerleme ekranını doğrula.
+
+`npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
+
+## Sohbet bildirimlerini inceleme
+
+Proje yöneticileri bildirimleri Supabase SQL Editor’da `public.etut_chat_reports` tablosundan inceler. Mesaj metni gerektiğinde `message_id` üzerinden `public.etut_chat_messages.id` ile eşleştirilir. Bildirim inceleme akışı şu anda veritabanı üzerinden yürütülür.

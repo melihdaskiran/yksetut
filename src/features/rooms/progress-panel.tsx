@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { accessError } from './account-dialog';
+import { accessError } from './access-error';
 import { peerTagLabels } from './peer-review';
 import type { ProgressSummary } from './rooms-gateway';
 import './progress.css';

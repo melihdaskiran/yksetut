@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { accessError, AccessDialog } from './account-dialog';
+import { AccessDialog } from './access-dialog';
+import { accessError } from './access-error';
 
 type InviteDialogProps = {
   invite: {

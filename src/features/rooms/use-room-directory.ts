@@ -147,10 +147,6 @@ export function useRoomDirectory(inviteToken: string | null) {
     void refresh();
   }
 
-  async function authenticate(mode: "sign-in" | "sign-up", email: string, password: string) {
-    return requireGateway().authenticate(mode, email, password);
-  }
-
   async function signOut() {
     await requireGateway().signOut();
   }
@@ -167,7 +163,6 @@ export function useRoomDirectory(inviteToken: string | null) {
     createRoom,
     joinRoom,
     leaveRoom,
-    authenticate,
     signOut,
   };
 }
