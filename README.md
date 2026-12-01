@@ -9,10 +9,13 @@ YKS öğrencileri için ortak çalışma odaları. Gece Haritası, odaları bir 
 - Oda adı, kapasite, görünürlük ve çalışma/mola süreleriyle oda oluşturma.
 - Etüt başlatma, otomatik mola ve sonraki tur. Sayaç bitiş anından kalan süreyi hesaplar.
 - Çalışma odasında isteğe bağlı yağmur sesi.
+- Bağlantılı odalarda sunucu saatine dayanan ortak sayaç ve yalnızca molada açık sohbet.
 
 Supabase ayarları olmadan uygulama örnek odalarla açılır. Bu modda oda oluşturma ve katılım sayfa oturumunda tutulur.
 
-Supabase bağlandığında e-posta ile kayıt ve giriş, kalıcı odalar, sunucuda doğrulanan koltuk seçimi ve özel davetler açılır. Oda sahibi isteğe bağlı bir parola ayarlayabilir ve oda içinden davet bağlantısını kopyalayabilir. Her hesap bir odada aktif koltuk tutar. Sayfa yenilenince mevcut üyelik yeniden açılır. Üyelikten çıkmak koltuğu tekrar kullanılabilir yapar. Oda doluluğu Realtime güncellemeleriyle yenilenir. Çalışma sayacı bu aşamada her cihazda ayrı çalışır.
+Supabase bağlandığında e-posta ile kayıt ve giriş, kalıcı odalar, sunucuda doğrulanan koltuk seçimi ve özel davetler açılır. Her hesap bir odada aktif koltuk tutar. Sayfa yenilenince mevcut üyelik yeniden açılır. Üyelikten çıkmak koltuğu tekrar kullanılabilir yapar.
+
+Oda sahibi turu başlatır. Veritabanı başlangıç anını ve çalışma/mola sürelerini kaydeder. Üyeler Realtime güncellemeleriyle aynı turu görür. Sahibin bağlantısı koptuğunda başlayan tur devam eder. Sohbet mesajları yalnızca veritabanının doğruladığı mola sırasında gönderilebilir. Öğrenciler mesaj bildirebilir ve sohbet için birbirini engelleyebilir. Bildirimler, proje yöneticilerinin inceleyebileceği `etut_chat_reports` tablosunda tutulur.
 
 ## Yerelde çalıştırma
 
@@ -27,12 +30,12 @@ Uygulama `http://localhost:3000` adresinde çalışır.
 
 ## Supabase bağlantısı
 
-1. Bir Supabase projesi oluştur. `supabase/migrations/` altındaki göçü SQL Editor veya Supabase CLI ile uygula. Göç, oda erişim kurallarını, oda RPC’lerini ve Realtime yayınını kurar.
+1. Bir Supabase projesi oluştur. `supabase/migrations/` altındaki göçleri tarih sırasıyla SQL Editor veya Supabase CLI ile uygula. Önceden bağlanmış projede yalnızca yeni oturum göçünü uygula.
 2. `.env.example` dosyasını `.env.local` olarak kopyala. `NEXT_PUBLIC_SUPABASE_URL` alanına proje URL’sini, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` alanına yayınlanabilir anahtarı yaz. Eski `anon` anahtarı da kullanılabilir. `service_role` anahtarını istemci ortamına ekleme.
 3. Supabase Auth ayarlarında **Email** sağlayıcısını etkinleştir. **Site URL** ve izinli yönlendirme adreslerini uygulamanın adresine göre yapılandır. Özel davetten gelen öğrencilerin e-posta onayından sonra aynı davete dönebilmesi için uygulamanın ana sayfa adresini izinli yönlendirmelere ekle.
 4. Geliştirme sunucusunu yeniden başlat. Üretimde bu iki değişkeni derlemeden önce tanımla.
 
-Bağlantıyı iki ayrı hesapla kontrol et. İlk hesap özel oda açar. İkinci hesap daveti açıp doğru parolayla bir koltuk alır. İkinci hesap ayrıldığında ilk hesabın ekranındaki doluluk düşer.
+Bağlantıyı iki ayrı hesapla kontrol et. İlk hesap özel oda açıp turu başlatır. İkinci hesap davet üzerinden katılır ve sayfayı yenilediğinde aynı turu görür. Mola başladığında iki hesap da mesaj gönderebilir. İkinci hesap ayrıldığında ilk hesabın ekranındaki doluluk düşer.
 
 ## Kodlama planı
 
@@ -52,6 +55,6 @@ Arayüz Next.js, TypeScript, Tailwind CSS ve Motion for React kullanır. Oda do�
 npm run quality
 ```
 
-Bu komut ESLint, TypeScript tip kontrolü, Vitest kapsam raporu, oda erişim kurallarının yerel PostgreSQL testi ve üretim derlemesini çalıştırır. PostgreSQL testi (`npm run test:db`) ayrı Supabase projesi gerektirmez. İlk kapsama eşiği oda modülleri için %80. GitHub Actions aynı kontrolleri PR ve `main` güncellemelerinde çalıştırır.
+Bu komut ESLint, TypeScript tip kontrolü, Vitest kapsam raporu, oda ve oturum kurallarının yerel PostgreSQL testleri ve üretim derlemesini çalıştırır. PostgreSQL testleri (`npm run test:db`) ayrı Supabase projesi gerektirmez. İlk kapsama eşiği oda modülleri için %80. GitHub Actions aynı kontrolleri PR ve `main` güncellemelerinde çalıştırır.
 
 SonarQube için depoda `SONAR_HOST_URL` ve `SONAR_TOKEN` Actions secret değerleri tanımlanır. Yapılandırıldığında `main` taraması LCOV raporunu kullanır ve iş akışı Quality Gate sonucunu bekler. Quality Gate hedefi yeni kodda sıfır yeni bulgu, en az %80 test kapsamı ve en fazla %3 tekrar. Uygulanacak profil SonarQube projesinde ayarlanır.

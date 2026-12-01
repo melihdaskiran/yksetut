@@ -334,7 +334,10 @@ export default function EtutApp() {
             room={joinedRoom}
             onLeave={leaveRoom}
             leavePending={pending}
-            connected={directory.configured}
+            shared={activeRoom && directory.account ? {
+              accountId: directory.account.id,
+              canStart: activeRoom.ownerId === directory.account.id,
+            } : undefined}
             seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
           />
         </>

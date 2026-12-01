@@ -428,3 +428,9 @@
     animation: none;
   }
 }
+
+.study-timer-error {
+  display: grid;
+  justify-items: center;
+  gap: .75rem;
+}

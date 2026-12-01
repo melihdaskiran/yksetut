@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatFeed, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
   const channel = {
@@ -184,6 +185,86 @@ describe('Supabase room gateway', () => {
     stop();
     onUpdate();
     expect(listener).toHaveBeenCalledTimes(2);
+    expect(supabase.client.removeChannel).toHaveBeenCalledExactlyOnceWith(supabase.channel);
+  });
+
+  it('reads and starts server-timed rounds and converts permission errors', async () => {
+    const gateway = await browserGateway();
+    const waiting: SharedRound = {
+      round: 0,
+      startedAt: null,
+      serverNow: 1796100000000,
+      workMinutes: 25,
+      breakMinutes: 5,
+    };
+    const started: SharedRound = { ...waiting, round: 1, startedAt: waiting.serverNow };
+    supabase.client.rpc
+      .mockResolvedValueOnce({ data: waiting, error: null })
+      .mockResolvedValueOnce({ data: started, error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'etut_host_required' } });
+
+    await expect(gateway.getRound('room-1')).resolves.toEqual(waiting);
+    await expect(gateway.startRound('room-1')).resolves.toEqual(started);
+    expect(supabase.client.rpc).toHaveBeenNthCalledWith(1, 'etut_get_round', { p_room_id: 'room-1' });
+    expect(supabase.client.rpc).toHaveBeenNthCalledWith(2, 'etut_start_round', { p_room_id: 'room-1' });
+    await expect(gateway.startRound('room-1')).rejects.toThrow('Çalışma turunu yalnızca oda sahibi başlatabilir.');
+  });
+
+  it('relays chat reads, idempotent sends, reports, and block changes', async () => {
+    const gateway = await browserGateway();
+    const feed: ChatFeed = {
+      messages: [{
+        id: 'message-1',
+        senderId: 'member-1',
+        senderLabel: 'Üye A',
+        body: 'İyi çalışmalar!',
+        createdAt: '2026-12-01T12:00:00Z',
+      }],
+      blockedUsers: [{ id: 'member-2', label: 'Üye B' }],
+    };
+    const success = { data: null, error: null };
+    supabase.client.rpc
+      .mockResolvedValueOnce({ data: feed, error: null })
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce({ data: null, error: { message: 'etut_chat_closed' } });
+
+    await expect(gateway.getChat('room-1')).resolves.toEqual(feed);
+    await expect(gateway.sendMessage('room-1', 'İyi çalışmalar!', 'message-2')).resolves.toBeUndefined();
+    await expect(gateway.reportMessage('room-1', 'message-1')).resolves.toBeUndefined();
+    await expect(gateway.setChatBlock('room-1', 'member-2', false)).resolves.toBeUndefined();
+    expect(supabase.client.rpc.mock.calls).toEqual([
+      ['etut_get_chat', { p_room_id: 'room-1' }],
+      ['etut_send_message', { p_room_id: 'room-1', p_body: 'İyi çalışmalar!', p_message_id: 'message-2' }],
+      ['etut_report_message', { p_room_id: 'room-1', p_message_id: 'message-1' }],
+      ['etut_set_chat_block', { p_room_id: 'room-1', p_user_id: 'member-2', p_blocked: false }],
+    ]);
+    await expect(gateway.sendMessage('room-1', 'Bir mesaj', 'message-3')).rejects.toThrow('Sohbet mola sırasında açık.');
+  });
+
+  it('listens only to updates for the specified room, including subscription recovery', async () => {
+    const gateway = await browserGateway();
+    const listener = vi.fn();
+    const close = gateway.subscribeSession('room-1', listener);
+    expect(supabase.channel.on).toHaveBeenCalledExactlyOnceWith('postgres_changes', {
+      event: 'UPDATE',
+      schema: 'public',
+      table: 'etut_rooms',
+      filter: 'id=eq.room-1',
+    }, expect.any(Function));
+
+    const [[, , onUpdate]] = supabase.channel.on.mock.calls;
+    const [[onStatus]] = supabase.channel.subscribe.mock.calls;
+    onStatus('SUBSCRIBED');
+    onUpdate();
+    onStatus('CHANNEL_ERROR');
+    onStatus('SUBSCRIBED');
+    expect(listener).toHaveBeenCalledTimes(3);
+    close();
+    onStatus('SUBSCRIBED');
+    onUpdate();
+    expect(listener).toHaveBeenCalledTimes(3);
     expect(supabase.client.removeChannel).toHaveBeenCalledExactlyOnceWith(supabase.channel);
   });
 });

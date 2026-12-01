@@ -16,6 +16,27 @@ export type RoomInvite = Pick<Room, 'id' | 'name' | 'subject' | 'capacity'> & {
   requiresPassword: boolean;
 };
 
+export type SharedRound = {
+  round: number;
+  startedAt: number | null;
+  serverNow: number;
+  workMinutes: number;
+  breakMinutes: number;
+};
+
+export type ChatMessage = {
+  id: string;
+  senderId: string;
+  senderLabel: string;
+  body: string;
+  createdAt: string;
+};
+
+export type ChatFeed = {
+  messages: ChatMessage[];
+  blockedUsers: { id: string; label: string }[];
+};
+
 type AuthMode = 'sign-in' | 'sign-up';
 type JoinRoomInput = { roomId?: string; seat?: number; inviteToken?: string; password?: string };
 type JoinRoomResult = ConnectedRoom | { error: string };
@@ -31,6 +52,13 @@ export type RoomsGateway = {
   leaveRoom(roomId: string): Promise<void>;
   getInvite(token: string): Promise<RoomInvite | null>;
   subscribeRooms(listener: () => void): () => void;
+  getRound(roomId: string): Promise<SharedRound>;
+  startRound(roomId: string): Promise<SharedRound>;
+  getChat(roomId: string): Promise<ChatFeed>;
+  sendMessage(roomId: string, body: string, messageId: string): Promise<void>;
+  reportMessage(roomId: string, messageId: string): Promise<void>;
+  setChatBlock(roomId: string, userId: string, blocked: boolean): Promise<void>;
+  subscribeSession(roomId: string, listener: () => void): () => void;
 };
 
 type RoomsDatabase = {
@@ -62,6 +90,21 @@ type RoomsDatabase = {
       };
       etut_leave_room: { Args: { p_room_id: string }; Returns: null };
       etut_get_invite: { Args: { p_token: string }; Returns: RoomInvite | null };
+      etut_get_round: { Args: { p_room_id: string }; Returns: SharedRound };
+      etut_start_round: { Args: { p_room_id: string }; Returns: SharedRound };
+      etut_get_chat: { Args: { p_room_id: string }; Returns: ChatFeed };
+      etut_send_message: {
+        Args: { p_room_id: string; p_body: string; p_message_id: string };
+        Returns: null;
+      };
+      etut_report_message: {
+        Args: { p_room_id: string; p_message_id: string };
+        Returns: null;
+      };
+      etut_set_chat_block: {
+        Args: { p_room_id: string; p_user_id: string; p_blocked: boolean };
+        Returns: null;
+      };
     };
   };
 };
@@ -76,6 +119,13 @@ const roomErrors: Readonly<Record<string, string>> = {
   etut_room_full: 'Oda doldu. Başka bir oda seçebilirsin.',
   etut_seat_taken: 'Bu sandalye doldu. Başka bir sandalye seç.',
   etut_active_room: 'Başka bir odaya katılmadan önce bulunduğun odadan ayrıl.',
+  etut_host_required: 'Çalışma turunu yalnızca oda sahibi başlatabilir.',
+  etut_round_active: 'Bu odada bir tur zaten devam ediyor.',
+  etut_chat_closed: 'Sohbet mola sırasında açık.',
+  etut_invalid_message: 'Mesajı kontrol edip tekrar dene.',
+  etut_message_not_found: 'Bu mesaj artık bulunamıyor.',
+  etut_invalid_block: 'Bu kullanıcı için engelleme ayarı değiştirilemedi.',
+  etut_chat_rate_limited: 'Kısa bir süre bekleyip tekrar mesaj gönder.',
 };
 
 const authErrors: Readonly<Record<string, string>> = {
@@ -171,6 +221,25 @@ function authRedirectUrl() {
 function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway {
   let subscriptionId = 0;
 
+  function subscribeRoomChanges(listener: () => void, roomId?: string) {
+    let active = true;
+    function invalidate() {
+      if (active) listener();
+    }
+
+    const filter = roomId === undefined ? { event: '*' as const } : { event: 'UPDATE' as const, filter: `id=eq.${roomId}` };
+    const channel = client.channel(`etut-room-events-${++subscriptionId}`)
+      .on('postgres_changes', { schema: 'public', table: 'etut_rooms', ...filter }, invalidate)
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') invalidate();
+      });
+
+    return () => {
+      active = false;
+      void client.removeChannel(channel).catch(() => {});
+    };
+  }
+
   return {
     async getAccount() {
       const { data, error } = await client.auth.getUser();
@@ -250,21 +319,52 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     subscribeRooms(listener) {
-      let active = true;
-      function invalidate() {
-        if (active) listener();
-      }
+      return subscribeRoomChanges(listener);
+    },
 
-      const channel = client.channel(`etut-room-events-${++subscriptionId}`)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'etut_rooms' }, invalidate)
-        .subscribe((status) => {
-          if (status === 'SUBSCRIBED') invalidate();
-        });
+    async getRound(roomId) {
+      const { data, error } = await client.rpc('etut_get_round', { p_room_id: roomId });
+      return requireResult(data, error, 'Çalışma turu yüklenemedi. Tekrar dene.');
+    },
 
-      return () => {
-        active = false;
-        void client.removeChannel(channel).catch(() => {});
-      };
+    async startRound(roomId) {
+      const { data, error } = await client.rpc('etut_start_round', { p_room_id: roomId });
+      return requireResult(data, error, 'Çalışma turu başlatılamadı. Tekrar dene.');
+    },
+
+    async getChat(roomId) {
+      const { data, error } = await client.rpc('etut_get_chat', { p_room_id: roomId });
+      return requireResult(data, error, 'Sohbet yüklenemedi. Tekrar dene.');
+    },
+
+    async sendMessage(roomId, body, messageId) {
+      const { error } = await client.rpc('etut_send_message', {
+        p_room_id: roomId,
+        p_body: body,
+        p_message_id: messageId,
+      });
+      checkRoomError(error, 'Mesaj gönderilemedi. Tekrar dene.');
+    },
+
+    async reportMessage(roomId, messageId) {
+      const { error } = await client.rpc('etut_report_message', {
+        p_room_id: roomId,
+        p_message_id: messageId,
+      });
+      checkRoomError(error, 'Mesaj bildirilemedi. Tekrar dene.');
+    },
+
+    async setChatBlock(roomId, userId, blocked) {
+      const { error } = await client.rpc('etut_set_chat_block', {
+        p_room_id: roomId,
+        p_user_id: userId,
+        p_blocked: blocked,
+      });
+      checkRoomError(error, 'Engelleme ayarı değiştirilemedi. Tekrar dene.');
+    },
+
+    subscribeSession(roomId, listener) {
+      return subscribeRoomChanges(listener, roomId);
     },
   };
 }

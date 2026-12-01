@@ -16,6 +16,13 @@ const gateway = vi.hoisted(() => ({
   leaveRoom: vi.fn(),
   getInvite: vi.fn(),
   subscribeRooms: vi.fn(),
+  getRound: vi.fn(),
+  startRound: vi.fn(),
+  getChat: vi.fn(),
+  sendMessage: vi.fn(),
+  reportMessage: vi.fn(),
+  setChatBlock: vi.fn(),
+  subscribeSession: vi.fn(),
 }));
 
 vi.mock('./rooms-gateway', () => ({
@@ -74,6 +81,14 @@ beforeEach(() => {
     return vi.fn();
   });
   gateway.listRooms.mockImplementation(async () => database);
+  gateway.getRound.mockImplementation(async () => ({
+    round: 0,
+    startedAt: null,
+    serverNow: Date.now(),
+    workMinutes: 30,
+    breakMinutes: 5,
+  }));
+  gateway.subscribeSession.mockReturnValue(vi.fn());
 });
 
 afterEach(() => {
@@ -113,7 +128,7 @@ it('takes the requested available seat, resumes membership, and frees the seat o
   original.unmount();
   render(<EtutApp />);
   await screen.findByRole('heading', { name: 'Matematik etüdü', level: 1 });
-  expect(screen.getByText('Kişisel sayaç · Bu cihazda çalışır')).toBeTruthy();
+  expect(screen.getByText('Ortak sayaç')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
   expect(await screen.findByRole('button', { name: /Matematik etüdü, A3 sandalyesi/ })).toBeTruthy();
   expect(gateway.leaveRoom).toHaveBeenCalledWith(publicRoom.id);
@@ -212,4 +227,24 @@ it('creates a server-backed private room and claims the owner seat', async () =>
     name: invitation.name, subject: 'Fizik', visibility: 'private', capacity: 6,
     workMinutes: 25, breakMinutes: 5, password: 'fizik-2026',
   });
+});
+
+it('lets the room owner start the shared timer and shows members the waiting state', async () => {
+  database = [{ ...publicRoom, mySeat: 1 }];
+  const member = render(<EtutApp />);
+  await screen.findByText('Oda sahibinin turu başlatması bekleniyor.');
+  expect(screen.queryByRole('button', { name: 'Odaklanmayı başlat' })).toBeNull();
+  member.unmount();
+
+  database = [{ ...publicRoom, ownerId: account.id, mySeat: 1 }];
+  gateway.startRound.mockImplementation(async () => {
+    const now = Date.now();
+    return { round: 1, startedAt: now, serverNow: now, workMinutes: 30, breakMinutes: 5 };
+  });
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Odaklanmayı başlat' }));
+
+  await screen.findByText('Odaklanma');
+  expect(gateway.startRound).toHaveBeenCalledExactlyOnceWith(publicRoom.id);
+  expect(screen.getByText('Sohbet molada açılır.')).toBeTruthy();
 });

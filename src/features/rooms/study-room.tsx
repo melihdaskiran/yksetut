@@ -2,13 +2,15 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { formatRemaining, getRoundState } from './model';
 import type { Room } from './model';
+import { BreakChat } from './break-chat';
+import { useSharedSession } from './use-shared-session';
 import './rooms.css';
 
 type StudyRoomProps = {
   room: Room;
   onLeave: () => void;
   seatLabel?: string;
-  connected?: boolean;
+  shared?: { accountId: string; canStart: boolean };
   leavePending?: boolean;
 };
 
@@ -48,21 +50,29 @@ function createRain(context: AudioContext) {
   source.start();
 }
 
-export function StudyRoom({ room, onLeave, seatLabel, connected = false, leavePending = false }: StudyRoomProps) {
+export function StudyRoom({ room, onLeave, seatLabel, shared, leavePending = false }: StudyRoomProps) {
   const titleId = useId();
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
-  const [round, setRound] = useState(0);
+  const [localRound, setLocalRound] = useState(0);
   const [rainState, setRainState] = useState<'off' | 'loading' | 'on'>('off');
   const [rainError, setRainError] = useState(false);
   const audio = useRef<AudioContext | null>(null);
-  const { phase, remainingMs } = getRoundState(startedAt, now, room.workMinutes, room.breakMinutes);
+  const session = useSharedSession(shared ? room.id : null);
+  const workMinutes = session.round?.workMinutes ?? room.workMinutes;
+  const breakMinutes = session.round?.breakMinutes ?? room.breakMinutes;
+  const localTimer = getRoundState(startedAt, now, workMinutes, breakMinutes);
+  const { phase, remainingMs } = shared && session.timer ? session.timer : localTimer;
+  const round = shared ? (session.round?.round ?? 0) : localRound;
   const running = phase === 'focus' || phase === 'break';
-  const totalMs = (phase === 'break' ? room.breakMinutes : room.workMinutes) * 60_000;
+  const totalMs = (phase === 'break' ? breakMinutes : workMinutes) * 60_000;
   const progress = phase === 'waiting' ? 0 : Math.max(0, Math.min(1, 1 - remainingMs / totalMs));
+  const ready = !shared || Boolean(session.timer);
+  const canStart = ready && (!shared || shared.canStart);
+  const clockLabel = ready ? phaseLabels[phase] : (session.error ? 'Sayaç yüklenemedi' : 'Sayaç yükleniyor…');
 
   useEffect(() => {
-    if (!running) return;
+    if (shared || !running) return;
     const tick = () => setNow(Date.now());
     const interval = window.setInterval(tick, 250);
     document.addEventListener('visibilitychange', tick);
@@ -70,7 +80,7 @@ export function StudyRoom({ room, onLeave, seatLabel, connected = false, leavePe
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [running]);
+  }, [running, shared]);
 
   useEffect(() => () => {
     const context = audio.current;
@@ -79,10 +89,14 @@ export function StudyRoom({ room, onLeave, seatLabel, connected = false, leavePe
   }, []);
 
   function startRound() {
+    if (shared) {
+      void session.startRound();
+      return;
+    }
     const timestamp = Date.now();
     setNow(timestamp);
     setStartedAt(timestamp);
-    setRound(previous => previous + 1);
+    setLocalRound(previous => previous + 1);
   }
 
   async function toggleRain() {
@@ -130,22 +144,30 @@ export function StudyRoom({ room, onLeave, seatLabel, connected = false, leavePe
       <div className="study-room-grid">
         <div className={`study-timer study-timer-${phase}`}>
           <div className="study-timer-info">
-            <span role="status">{phaseLabels[phase]}</span>
+            <span role="status">{clockLabel}</span>
             {round > 0 && <span>Tur {round}</span>}
           </div>
-          {connected && <p className="study-timer-note">Kişisel sayaç · Bu cihazda çalışır</p>}
+          {shared && <p className="study-timer-note">Ortak sayaç</p>}
           <div className="study-timer-ring" style={{ '--room-progress': `${progress * 100}%` } as CSSProperties}>
             <div className="study-timer-face">
-              <span className="study-timer-time" role="timer" aria-label="Kalan süre">{formatRemaining(remainingMs)}</span>
-              <span>{room.workMinutes} dk odak · {room.breakMinutes} dk mola</span>
+              <span className="study-timer-time" role="timer" aria-label="Kalan süre">{ready ? formatRemaining(remainingMs) : '--:--'}</span>
+              <span>{workMinutes} dk odak · {breakMinutes} dk mola</span>
             </div>
           </div>
           {running ? (
-            <p className="study-timer-note">{phase === 'focus' ? 'Mola otomatik başlayacak.' : 'Mola bitince yeni bir tur başlatabilirsin.'}</p>
-          ) : (
-            <button className="room-button room-button-primary" type="button" onClick={startRound}>
+            <p className="study-timer-note">
+              {phase === 'focus' ? 'Mola otomatik başlayacak.' : 'Mola sonunda bu tur tamamlanır.'}
+            </p>
+          ) : canStart ? (
+            <button className="room-button room-button-primary" type="button" onClick={startRound} disabled={session.starting}>
               {phase === 'finished' ? 'Yeni tur başlat' : 'Odaklanmayı başlat'}
             </button>
+          ) : ready && <p className="study-timer-note">Oda sahibinin turu başlatması bekleniyor.</p>}
+          {session.error && (
+            <div className="study-timer-error">
+              <p className="room-error" role="alert">{session.error}</p>
+              <button className="room-button room-button-quiet" type="button" onClick={() => { void session.refreshRound(); }}>Sayacı yenile</button>
+            </div>
           )}
         </div>
 
@@ -153,7 +175,7 @@ export function StudyRoom({ room, onLeave, seatLabel, connected = false, leavePe
           <div className="study-side-card">
             <div className="study-side-heading">
               <h2>Katılımcılar</h2>
-              <span>{connected ? room.participants : 1} / {room.capacity}</span>
+              <span>{shared ? room.participants : 1} / {room.capacity}</span>
             </div>
             <div className="study-person">
               <span className="study-person-avatar" aria-hidden="true">S</span>
@@ -176,6 +198,18 @@ export function StudyRoom({ room, onLeave, seatLabel, connected = false, leavePe
             </button>
             {rainError && <p className="room-error" role="alert">Yağmur sesi açılamadı.</p>}
           </div>
+          {shared && (
+            <BreakChat
+              key={round}
+              accountId={shared.accountId}
+              open={phase === 'break'}
+              feed={session.chat}
+              error={session.chatError}
+              onSend={session.sendMessage}
+              onReport={session.reportMessage}
+              onBlock={session.setChatBlock}
+            />
+          )}
         </aside>
       </div>
     </main>
