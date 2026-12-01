@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const supabase = vi.hoisted(() => {
+  const channel = {
+    on: vi.fn().mockReturnThis(),
+    subscribe: vi.fn().mockReturnThis(),
+  };
+  const unsubscribe = vi.fn();
+  const client = {
+    auth: {
+      getUser: vi.fn(),
+      onAuthStateChange: vi.fn(() => ({ data: { subscription: { unsubscribe } } })),
+      signInWithPassword: vi.fn(),
+      signUp: vi.fn(),
+      signOut: vi.fn(),
+    },
+    rpc: vi.fn(),
+    channel: vi.fn(() => channel),
+    removeChannel: vi.fn().mockResolvedValue('ok'),
+  };
+  return { client, channel, unsubscribe, createClient: vi.fn(() => client) };
+});
+
+vi.mock('@supabase/supabase-js', () => ({ createClient: supabase.createClient }));
+
+const localSite = new URL('https://etut.test/odalar?davet=abc123#access_token=ignore');
+const projectUrl = 'https://etut-test.supabase.co';
+const publishableKey = 'sb_publishable_test-project';
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.resetModules();
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', projectUrl);
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', publishableKey);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+async function browserGateway() {
+  vi.stubGlobal('window', { location: localSite });
+  const { getRoomsGateway } = await import('./rooms-gateway');
+  const gateway = getRoomsGateway();
+  if (!gateway) throw new Error('Expected the configured gateway');
+  expect(getRoomsGateway()).toBe(gateway);
+  return gateway;
+}
+
+describe('Supabase room configuration', () => {
+  it('validates configuration on the server without creating a client', async () => {
+    const { isRoomsGatewayConfigured, getRoomsGateway } = await import('./rooms-gateway');
+    expect(isRoomsGatewayConfigured()).toBe(true);
+    expect(getRoomsGateway()).toBeNull();
+    expect(supabase.createClient).not.toHaveBeenCalled();
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', undefined);
+    expect(isRoomsGatewayConfigured()).toBe(false);
+  });
+
+  it('accepts a legacy anon key only without a privileged role', async () => {
+    const { isRoomsGatewayConfigured } = await import('./rooms-gateway');
+    const roleKey = (role: string) => `header.${Buffer.from(JSON.stringify({ role })).toString('base64url')}.sig`;
+
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', roleKey('anon'));
+    expect(isRoomsGatewayConfigured()).toBe(true);
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', roleKey('service_role'));
+    expect(isRoomsGatewayConfigured()).toBe(false);
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'sb_secret_do-not-use');
+    expect(isRoomsGatewayConfigured()).toBe(false);
+  });
+
+  it('accepts loopback development URLs and rejects HTTP remote URLs and credentials', async () => {
+    const { isRoomsGatewayConfigured } = await import('./rooms-gateway');
+
+    for (const url of ['http://127.0.0.1:54321', 'http://localhost:54321', 'http://[::1]:54321']) {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', url);
+      expect(isRoomsGatewayConfigured(), url).toBe(true);
+    }
+    for (const url of ['http://remote.test', 'https://u:p@remote.test', 'https://remote.test?a=b']) {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', url);
+      expect(isRoomsGatewayConfigured(), url).toBe(false);
+    }
+  });
+});
+
+describe('Supabase room gateway', () => {
+  it('reuses its browser client and sends the exact verified room arguments', async () => {
+    const gateway = await browserGateway();
+    const room = {
+      id: 'oda-1',
+      name: 'Deneme',
+      subject: 'Matematik',
+      capacity: 4,
+      visibility: 'private' as const,
+      participants: 1,
+      workMinutes: 25,
+      breakMinutes: 5,
+      status: 'waiting' as const,
+      occupiedSeats: [1],
+      ownerId: 'ogrenci-1',
+      mySeat: 1,
+      inviteToken: 'token-1',
+    };
+
+    expect(supabase.createClient).toHaveBeenCalledExactlyOnceWith(projectUrl, publishableKey);
+    supabase.client.rpc.mockResolvedValueOnce({ data: room, error: null });
+    await expect(gateway.createRoom({ ...room, password: ' sifre123 ' })).resolves.toEqual(room);
+    expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_create_room', {
+      p_name: 'Deneme',
+      p_subject: 'Matematik',
+      p_capacity: 4,
+      p_visibility: 'private',
+      p_work_minutes: 25,
+      p_break_minutes: 5,
+      p_password: ' sifre123 ',
+    });
+
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_seat_taken' } });
+    await expect(gateway.joinRoom({ roomId: room.id, seat: 1 })).rejects.toThrow('Bu sandalye doldu.');
+    expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_join_room', {
+      p_room_id: room.id,
+      p_seat: 1,
+      p_invite_token: null,
+      p_password: null,
+    });
+
+    supabase.client.rpc.mockResolvedValueOnce({ data: room, error: null });
+    await expect(gateway.joinRoom({ inviteToken: 'token-1', password: ' Şifre123 ' })).resolves.toEqual(room);
+    expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_join_room', {
+      p_room_id: null,
+      p_seat: null,
+      p_invite_token: 'token-1',
+      p_password: ' Şifre123 ',
+    });
+
+    supabase.client.rpc.mockResolvedValueOnce({ data: { error: 'etut_bad_password' }, error: null });
+    await expect(gateway.joinRoom({ inviteToken: 'token-1', password: 'yanlis' })).rejects.toThrow('Oda şifresi yanlış.');
+    supabase.client.rpc.mockResolvedValueOnce({ data: { error: 'etut_password_rate_limited' }, error: null });
+    await expect(gateway.joinRoom({ inviteToken: 'token-1', password: 'yanlis' })).rejects.toThrow('Çok fazla yanlış şifre denedin.');
+
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: null });
+    await expect(gateway.getInvite('expired')).resolves.toBeNull();
+  });
+
+  it('preserves the invite when awaiting account confirmation and maps auth errors', async () => {
+    const gateway = await browserGateway();
+    const { auth } = supabase.client;
+    auth.signUp.mockResolvedValueOnce({ data: { session: null }, error: null });
+
+    await expect(gateway.authenticate('sign-up', ' okul@example.test ', 'gucluSifre1')).resolves.toBe('confirm-email');
+    expect(auth.signUp).toHaveBeenCalledExactlyOnceWith({
+      email: 'okul@example.test',
+      password: 'gucluSifre1',
+      options: { emailRedirectTo: 'https://etut.test/odalar?davet=abc123' },
+    });
+
+    auth.signInWithPassword.mockResolvedValueOnce({ error: { code: 'invalid_credentials' } });
+    await expect(gateway.authenticate('sign-in', 'okul@example.test', 'yanlis')).rejects.toThrow('E-posta adresi veya şifre yanlış.');
+
+    auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: { name: 'AuthSessionMissingError' } });
+    await expect(gateway.getAccount()).resolves.toBeNull();
+    const stop = gateway.subscribeAccount(vi.fn());
+    stop();
+    expect(supabase.unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it('invalidates after room changes and reconnect, and stops after cleanup', async () => {
+    const gateway = await browserGateway();
+    const listener = vi.fn();
+    const stop = gateway.subscribeRooms(listener);
+
+    expect(supabase.channel.on).toHaveBeenCalledExactlyOnceWith('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'etut_rooms',
+    }, expect.any(Function));
+    const [[, , onUpdate]] = supabase.channel.on.mock.calls;
+    const [[onStatus]] = supabase.channel.subscribe.mock.calls;
+    onStatus('SUBSCRIBED');
+    onUpdate();
+    onStatus('CHANNEL_ERROR');
+    expect(listener).toHaveBeenCalledTimes(2);
+    stop();
+    onUpdate();
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(supabase.client.removeChannel).toHaveBeenCalledExactlyOnceWith(supabase.channel);
+  });
+});

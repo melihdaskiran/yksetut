@@ -1,0 +1,183 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { RoomInput } from "./model";
+import { getRoomsGateway, isRoomsGatewayConfigured } from "./rooms-gateway";
+import type { Account, ConnectedRoom, RoomInvite, RoomsGateway } from "./rooms-gateway";
+
+type RoomSnapshot = { accountId: string; rooms: ConnectedRoom[] };
+type DirectoryError = { accountId: string; message: string };
+type InviteSnapshot = { accountId: string; token: string; invite: RoomInvite | null; error?: string };
+
+export function useRoomDirectory(inviteToken: string | null) {
+  const configured = isRoomsGatewayConfigured();
+  const [account, setAccount] = useState<Account | null>();
+  const [authError, setAuthError] = useState("");
+  const [snapshot, setSnapshot] = useState<RoomSnapshot>();
+  const [directoryError, setDirectoryError] = useState<DirectoryError>();
+  const [inviteSnapshot, setInviteSnapshot] = useState<InviteSnapshot>();
+  const readVersion = useRef(0);
+  const accountId = account?.id;
+  const invalidateReads = useCallback(() => { readVersion.current++; }, []);
+
+  useEffect(() => {
+    const gateway = getRoomsGateway();
+    if (!gateway) return;
+
+    let active = true;
+    let authChanged = false;
+    const unsubscribe = gateway.subscribeAccount((next) => {
+      authChanged = true;
+      if (active) {
+        setAuthError("");
+        setAccount(next);
+      }
+    });
+
+    void gateway.getAccount().then((next) => {
+      if (active && !authChanged) setAccount(next);
+    }).catch(() => {
+      if (active && !authChanged) {
+        setAuthError("Oturum bilgisi yüklenemedi. Yeniden giriş yapabilirsin.");
+        setAccount(null);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const gateway = getRoomsGateway();
+    if (!accountId || !gateway) return;
+
+    const version = ++readVersion.current;
+    try {
+      const rooms = await gateway.listRooms();
+      if (version !== readVersion.current) return;
+      setSnapshot({ accountId, rooms });
+      setDirectoryError(undefined);
+    } catch (error) {
+      if (version === readVersion.current) {
+        setDirectoryError({ accountId, message: errorMessage(error, "Odalar yüklenemedi.") });
+      }
+    }
+  }, [accountId]);
+
+  useEffect(() => {
+    const gateway = getRoomsGateway();
+    if (!accountId || !gateway) return;
+
+    const invalidate = () => { void refresh(); };
+    invalidate();
+    const unsubscribe = gateway.subscribeRooms(invalidate);
+    const poll = window.setInterval(invalidate, 30_000);
+    window.addEventListener("focus", invalidate);
+    return () => {
+      invalidateReads();
+      unsubscribe();
+      window.clearInterval(poll);
+      window.removeEventListener("focus", invalidate);
+    };
+  }, [accountId, invalidateReads, refresh]);
+
+  useEffect(() => {
+    const gateway = getRoomsGateway();
+    if (!inviteToken || !accountId || !gateway) return;
+
+    let active = true;
+    void gateway.getInvite(inviteToken).then((invite) => {
+      if (active) setInviteSnapshot({ accountId, token: inviteToken, invite });
+    }).catch((error) => {
+      if (active) {
+        setInviteSnapshot({
+          accountId,
+          token: inviteToken,
+          invite: null,
+          error: errorMessage(error, "Davet yüklenemedi."),
+        });
+      }
+    });
+    return () => { active = false; };
+  }, [accountId, inviteToken]);
+
+  const visibleSnapshot = snapshot?.accountId === accountId ? snapshot : undefined;
+  const visibleError = directoryError?.accountId === accountId ? directoryError?.message : undefined;
+  const currentInvite = inviteSnapshot?.accountId === accountId && inviteSnapshot?.token === inviteToken
+    ? inviteSnapshot
+    : undefined;
+
+  function showRoom(room: ConnectedRoom) {
+    if (!accountId) return;
+    invalidateReads();
+    setSnapshot((current) => {
+      const existingRooms = current?.accountId === accountId ? current.rooms : [];
+      const rooms = existingRooms.some(({ id }) => id === room.id)
+        ? existingRooms.map((entry) => entry.id === room.id ? room : entry)
+        : [room, ...existingRooms];
+      return { accountId, rooms };
+    });
+    void refresh();
+  }
+
+  async function createRoom(input: RoomInput) {
+    showRoom(await requireGateway().createRoom(input));
+  }
+
+  async function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[0]) {
+    showRoom(await requireGateway().joinRoom(join));
+  }
+
+  async function leaveRoom(room: ConnectedRoom) {
+    await requireGateway().leaveRoom(room.id);
+    invalidateReads();
+    setSnapshot((current) => {
+      if (!current || current.accountId !== accountId) return current;
+      return {
+        ...current,
+        rooms: current.rooms.flatMap((entry) => {
+          if (entry.id !== room.id) return [entry];
+          if (entry.visibility === "private" && entry.ownerId !== accountId) return [];
+          const occupiedSeats = entry.occupiedSeats.filter((seat) => seat !== entry.mySeat);
+          return [{ ...entry, occupiedSeats, participants: occupiedSeats.length, mySeat: null }];
+        }),
+      };
+    });
+    void refresh();
+  }
+
+  async function authenticate(mode: "sign-in" | "sign-up", email: string, password: string) {
+    return requireGateway().authenticate(mode, email, password);
+  }
+
+  async function signOut() {
+    await requireGateway().signOut();
+  }
+
+  return {
+    configured,
+    account,
+    authError,
+    rooms: visibleSnapshot?.rooms ?? [],
+    ready: Boolean(visibleSnapshot),
+    error: visibleError,
+    invite: currentInvite,
+    refresh,
+    createRoom,
+    joinRoom,
+    leaveRoom,
+    authenticate,
+    signOut,
+  };
+}
+
+function requireGateway() {
+  const gateway = getRoomsGateway();
+  if (!gateway) throw new Error("Oda bağlantısı yapılandırılmamış.");
+  return gateway;
+}
+
+export function errorMessage(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback;
+}

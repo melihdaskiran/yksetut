@@ -1,0 +1,215 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Account, ConnectedRoom, RoomInvite } from './rooms-gateway';
+import EtutApp from './etut-app';
+
+const gateway = vi.hoisted(() => ({
+  getAccount: vi.fn(),
+  subscribeAccount: vi.fn(),
+  authenticate: vi.fn(),
+  signOut: vi.fn(),
+  listRooms: vi.fn(),
+  createRoom: vi.fn(),
+  joinRoom: vi.fn(),
+  leaveRoom: vi.fn(),
+  getInvite: vi.fn(),
+  subscribeRooms: vi.fn(),
+}));
+
+vi.mock('./rooms-gateway', () => ({
+  isRoomsGatewayConfigured: () => true,
+  getRoomsGateway: () => gateway,
+}));
+
+const account: Account = { id: 'student', email: 'student@example.test' };
+const publicRoom: ConnectedRoom = {
+  id: 'public-room',
+  name: 'Matematik etüdü',
+  subject: 'Matematik',
+  capacity: 5,
+  participants: 2,
+  visibility: 'public',
+  workMinutes: 30,
+  breakMinutes: 5,
+  status: 'waiting',
+  occupiedSeats: [1, 4],
+  ownerId: 'host',
+  mySeat: null,
+  inviteToken: null,
+};
+const token = 'a'.repeat(48);
+const invitation: RoomInvite = {
+  id: 'private-room', name: 'Arkadaşlarla fizik', subject: 'Fizik', capacity: 6, requiresPassword: true,
+};
+let authUpdate: (account: Account | null) => void;
+let roomUpdate: () => void;
+let database: ConnectedRoom[];
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  window.history.replaceState({}, '', '/');
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  }));
+  for (const [method, value] of [
+    ['showModal', function (this: HTMLDialogElement) { this.setAttribute('open', ''); }],
+    ['close', function (this: HTMLDialogElement) { this.removeAttribute('open'); }],
+  ] as const) {
+    Object.defineProperty(HTMLDialogElement.prototype, method, { configurable: true, value });
+  }
+  database = [publicRoom];
+  gateway.getAccount.mockResolvedValue(account);
+  gateway.subscribeAccount.mockImplementation((listener: typeof authUpdate) => {
+    authUpdate = listener;
+    return vi.fn();
+  });
+  gateway.subscribeRooms.mockImplementation((listener: typeof roomUpdate) => {
+    roomUpdate = listener;
+    return vi.fn();
+  });
+  gateway.listRooms.mockImplementation(async () => database);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it('waits for an account, lists current rooms, and removes room data at sign-out', async () => {
+  gateway.getAccount.mockResolvedValue(null);
+  gateway.signOut.mockImplementation(async () => authUpdate(null));
+  render(<EtutApp />);
+  await screen.findByText(/Ortak odaları görmek/);
+  expect(gateway.listRooms).not.toHaveBeenCalled();
+
+  act(() => authUpdate(account));
+  await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
+  expect(screen.queryByRole('button', { name: /Matematik etüdü, A4 sandalyesi/ })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Çıkış yap' }));
+  await waitFor(() => expect(gateway.signOut).toHaveBeenCalledOnce());
+  await screen.findByText(/Ortak odaları görmek/);
+});
+
+it('takes the requested available seat, resumes membership, and frees the seat on leave', async () => {
+  gateway.joinRoom.mockImplementation(async () => {
+    const joined = { ...publicRoom, participants: 3, occupiedSeats: [1, 3, 4], mySeat: 3 };
+    database = [joined];
+    return joined;
+  });
+  gateway.leaveRoom.mockImplementation(async () => { database = [publicRoom]; });
+  const original = render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: /Matematik etüdü, A3 sandalyesi/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'A3 sandalyesine otur' }));
+  await screen.findByRole('heading', { name: 'Matematik etüdü', level: 1 });
+  expect(gateway.joinRoom).toHaveBeenCalledWith({ roomId: publicRoom.id, seat: 3 });
+
+  original.unmount();
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: 'Matematik etüdü', level: 1 });
+  expect(screen.getByText('Kişisel sayaç · Bu cihazda çalışır')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
+  expect(await screen.findByRole('button', { name: /Matematik etüdü, A3 sandalyesi/ })).toBeTruthy();
+  expect(gateway.leaveRoom).toHaveBeenCalledWith(publicRoom.id);
+});
+
+it('updates chairs when the shared directory changes and retries on a rejected join', async () => {
+  gateway.joinRoom.mockRejectedValue(new Error('Bu sandalye doldu.'));
+  render(<EtutApp />);
+  const next = await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
+  database = [{ ...publicRoom, participants: 3, occupiedSeats: [1, 2, 4] }];
+  fireEvent.click(next);
+  await screen.findByRole('alert');
+  await screen.findByRole('button', { name: 'A3 sandalyesine otur' });
+
+  database = [publicRoom];
+  act(() => roomUpdate());
+  await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
+});
+
+it('joins a private invitation using the exact password and clears it from the address', async () => {
+  window.history.replaceState({}, '', `/?davet=${token}`);
+  gateway.getInvite.mockResolvedValue(invitation);
+  gateway.joinRoom.mockImplementation(async () => {
+    const joined: ConnectedRoom = {
+      ...publicRoom,
+      id: invitation.id,
+      name: invitation.name,
+      subject: invitation.subject,
+      visibility: 'private',
+      mySeat: 2,
+      occupiedSeats: [1, 2],
+    };
+    database = [publicRoom, joined];
+    return joined;
+  });
+  render(<EtutApp />);
+  const dialog = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
+  fireEvent.change(dialog.getByLabelText('Oda parolası'), { target: { value: ' benimbiletim ' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Odaya katıl' }));
+
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  expect(gateway.getInvite).toHaveBeenCalledWith(token);
+  expect(gateway.joinRoom).toHaveBeenCalledWith({ inviteToken: token, password: ' benimbiletim ' });
+  expect(window.location.search).toBe('');
+});
+
+it('makes an owner invitation available without showing credentials in its URL', async () => {
+  database = [{
+    ...publicRoom,
+    id: invitation.id,
+    name: invitation.name,
+    visibility: 'private',
+    ownerId: account.id,
+    mySeat: 1,
+    inviteToken: token,
+  }];
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByText('Davet bağlantısı'));
+  const input = screen.getByLabelText('Özel oda davet bağlantısı') as HTMLInputElement;
+  const url = new URL(input.value);
+  expect([...url.searchParams.entries()]).toEqual([['davet', token]]);
+  fireEvent.click(screen.getByRole('button', { name: 'Kopyala' }));
+  await screen.findByText(/Bağlantıyı alandan seçerek/);
+});
+
+it('creates a server-backed private room and claims the owner seat', async () => {
+  gateway.createRoom.mockImplementation(async () => {
+    const owned: ConnectedRoom = {
+      ...publicRoom,
+      id: invitation.id,
+      name: invitation.name,
+      subject: 'Fizik',
+      visibility: 'private',
+      participants: 1,
+      capacity: 6,
+      ownerId: account.id,
+      mySeat: 1,
+      occupiedSeats: [1],
+      inviteToken: token,
+    };
+    database = [publicRoom, owned];
+    return owned;
+  });
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Oda kur' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Oda oluştur' }));
+  fireEvent.change(dialog.getByLabelText('Oda adı'), { target: { value: invitation.name } });
+  fireEvent.change(dialog.getByLabelText('Ders veya konu'), { target: { value: 'Fizik' } });
+  act(() => dialog.getByRole('radio', { name: 'Özel' }).click());
+  fireEvent.change(dialog.getByLabelText(/Oda parolası/), { target: { value: 'fizik-2026' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Odayı oluştur' }));
+
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  expect(gateway.createRoom).toHaveBeenCalledWith({
+    name: invitation.name, subject: 'Fizik', visibility: 'private', capacity: 6,
+    workMinutes: 25, breakMinutes: 5, password: 'fizik-2026',
+  });
+});

@@ -8,9 +8,12 @@ export type Room = {
   workMinutes: number;
   breakMinutes: number;
   status: 'waiting' | 'focus' | 'break';
+  occupiedSeats?: readonly number[];
 };
 
-export type RoomInput = Omit<Room, 'id' | 'participants' | 'status'>;
+export type RoomInput = Pick<Room, 'name' | 'subject' | 'capacity' | 'visibility' | 'workMinutes' | 'breakMinutes'> & {
+  password?: string;
+};
 
 export const initialRooms: Room[] = [
   {
@@ -85,6 +88,9 @@ export function validateRoom(input: RoomInput): string | null {
   if (!input.subject.trim()) {
     return 'Bir ders seç.';
   }
+  if (input.subject.trim().length > 80) {
+    return 'Ders adı en fazla 80 karakter olabilir.';
+  }
   if (!Number.isInteger(input.capacity) || input.capacity < 2 || input.capacity > 50) {
     return 'Oda kapasitesi 2–50 kişi arasında olmalı.';
   }
@@ -94,7 +100,22 @@ export function validateRoom(input: RoomInput): string | null {
   if (!Number.isInteger(input.breakMinutes) || input.breakMinutes < 1 || input.breakMinutes > 30) {
     return 'Mola süresi 1–30 dakika arasında olmalı.';
   }
+  if (input.visibility === 'private' && input.password) {
+    const passwordLength = new TextEncoder().encode(input.password).length;
+    if (passwordLength < 6 || passwordLength > 72) {
+      return 'Oda şifresi 6–72 bayt arasında olmalı.';
+    }
+  }
   return null;
+}
+
+export function isSeatTaken(room: Room, seat: number): boolean {
+  return room.occupiedSeats ? room.occupiedSeats.includes(seat) : seat <= room.participants;
+}
+
+export function openSeatsFor(room: Room): number[] {
+  return Array.from({ length: room.capacity }, (_, index) => index + 1)
+    .filter((seat) => !isSeatTaken(room, seat));
 }
 
 export function getRoundState(

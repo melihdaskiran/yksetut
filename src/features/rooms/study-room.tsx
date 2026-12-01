@@ -8,6 +8,8 @@ type StudyRoomProps = {
   room: Room;
   onLeave: () => void;
   seatLabel?: string;
+  connected?: boolean;
+  leavePending?: boolean;
 };
 
 const phaseLabels = {
@@ -46,7 +48,7 @@ function createRain(context: AudioContext) {
   source.start();
 }
 
-export function StudyRoom({ room, onLeave, seatLabel }: StudyRoomProps) {
+export function StudyRoom({ room, onLeave, seatLabel, connected = false, leavePending = false }: StudyRoomProps) {
   const titleId = useId();
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -113,7 +115,7 @@ export function StudyRoom({ room, onLeave, seatLabel }: StudyRoomProps) {
 
   return (
     <main className="study-room" aria-labelledby={titleId}>
-      <button className="room-button room-button-quiet room-back-button" type="button" onClick={onLeave}>
+      <button className="room-button room-button-quiet room-back-button" type="button" disabled={leavePending} onClick={onLeave}>
         <span aria-hidden="true">←</span> Haritaya dön
       </button>
 
@@ -131,6 +133,7 @@ export function StudyRoom({ room, onLeave, seatLabel }: StudyRoomProps) {
             <span role="status">{phaseLabels[phase]}</span>
             {round > 0 && <span>Tur {round}</span>}
           </div>
+          {connected && <p className="study-timer-note">Kişisel sayaç · Bu cihazda çalışır</p>}
           <div className="study-timer-ring" style={{ '--room-progress': `${progress * 100}%` } as CSSProperties}>
             <div className="study-timer-face">
               <span className="study-timer-time" role="timer" aria-label="Kalan süre">{formatRemaining(remainingMs)}</span>
@@ -150,7 +153,7 @@ export function StudyRoom({ room, onLeave, seatLabel }: StudyRoomProps) {
           <div className="study-side-card">
             <div className="study-side-heading">
               <h2>Katılımcılar</h2>
-              <span>1 / {room.capacity}</span>
+              <span>{connected ? room.participants : 1} / {room.capacity}</span>
             </div>
             <div className="study-person">
               <span className="study-person-avatar" aria-hidden="true">S</span>

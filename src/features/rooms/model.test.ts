@@ -30,6 +30,7 @@ describe('validateRoom', () => {
     [{ name: ' A ' }, 'Oda adı'],
     [{ name: 'A'.repeat(81) }, 'Oda adı'],
     [{ subject: ' ' }, 'Bir ders'],
+    [{ subject: 'A'.repeat(81) }, 'Ders adı'],
     [{ capacity: 1 }, 'Oda kapasitesi'],
     [{ capacity: 51 }, 'Oda kapasitesi'],
     [{ capacity: 8.5 }, 'Oda kapasitesi'],
@@ -45,6 +46,13 @@ describe('validateRoom', () => {
 
   it('accepts a private room with valid settings', () => {
     expect(validateRoom({ ...validRoom, visibility: 'private' })).toBeNull();
+  });
+
+  it('checks the UTF-8 byte limit of a private room password', () => {
+    const privateRoom = { ...validRoom, visibility: 'private' } as const;
+    expect(validateRoom({ ...privateRoom, password: 'ş'.repeat(3) })).toBeNull();
+    expect(validateRoom({ ...privateRoom, password: 'kısa' })).toContain('Oda şifresi');
+    expect(validateRoom({ ...privateRoom, password: 'ş'.repeat(37) })).toContain('Oda şifresi');
   });
 });
 

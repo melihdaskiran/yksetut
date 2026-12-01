@@ -10,6 +10,7 @@ import {
   Coffee,
   Compass,
   Layers3,
+  Link2,
   List,
   LockKeyhole,
   Plus,
@@ -20,10 +21,13 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
 
-import { initialRooms } from "./model";
+import { AccountDialog } from "./account-dialog";
+import { InviteDialog } from "./invite-dialog";
+import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
 import { CreateRoomForm } from "./room-form";
 import { StudyRoom } from "./study-room";
+import { errorMessage, useRoomDirectory } from "./use-room-directory";
 
 import "./etut-app.css";
 
@@ -47,6 +51,7 @@ type SeatSelection = { roomId: string; seat: number | null };
 const themeKey = "etut-theme";
 const themeChange = "etut-theme-change";
 const narrowViewport = "(max-width: 680px)";
+const inviteChange = "etut-invite-change";
 let unsavedTheme: Theme | undefined;
 
 function readTheme(): Theme {
@@ -84,26 +89,64 @@ function subscribeToViewport(listener: () => void) {
 }
 
 function getSeat(room: Room): number | null {
-  return room.participants < room.capacity ? room.participants + 1 : null;
+  return openSeatsFor(room)[0] ?? null;
+}
+
+function readInviteToken() {
+  return new URLSearchParams(window.location.search).get("davet");
+}
+
+function subscribeToInvite(listener: () => void) {
+  window.addEventListener("popstate", listener);
+  window.addEventListener(inviteChange, listener);
+  return () => {
+    window.removeEventListener("popstate", listener);
+    window.removeEventListener(inviteChange, listener);
+  };
+}
+
+function clearInvite() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("davet");
+  window.history.replaceState(window.history.state, "", url);
+  window.dispatchEvent(new Event(inviteChange));
 }
 
 function getDeskLabel(index: number): string {
   return index < 26 ? String.fromCharCode(65 + index) : `M${index + 1}`;
 }
 
+function currentSeat(room: Room, selection: SeatSelection | null) {
+  const seat = selection?.roomId === room.id ? selection.seat : null;
+  return seat !== null && !isSeatTaken(room, seat) ? seat : getSeat(room);
+}
+
+function emptyMessage(accountPending: boolean, connected: boolean, hasAccount: boolean, directoryReady: boolean) {
+  if (accountPending) return "Oturum yükleniyor…";
+  if (connected && !hasAccount) return "Ortak odaları görmek ve davetlere katılmak için giriş yap.";
+  if (connected && !directoryReady) return "Odalar yükleniyor…";
+  return "Henüz herkese açık oda yok. İlk çalışma odasını oluşturabilirsin.";
+}
+
 export default function EtutApp() {
-  const [rooms, setRooms] = useState<Room[]>(() => initialRooms.filter((room) => room.visibility === "public"));
+  const [demoRooms, setDemoRooms] = useState<Room[]>(() => initialRooms.filter((room) => room.visibility === "public"));
   const [selection, setSelection] = useState<SeatSelection | null>(() => {
     const room = initialRooms.find((candidate) => candidate.visibility === "public");
     return room ? { roomId: room.id, seat: getSeat(room) } : null;
   });
   const [session, setSession] = useState<SeatSelection | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [pending, setPending] = useState(false);
+  const operation = useRef(false);
   const [showThemes, setShowThemes] = useState(false);
   const [manualView, setManualView] = useState<"map" | "list" | null>(null);
   const nextRoomIndex = useRef(1);
   const theme = useSyncExternalStore(subscribeToTheme, readTheme, () => themes[0]);
   const isCompact = useSyncExternalStore(subscribeToViewport, () => window.matchMedia(narrowViewport).matches, () => false);
+  const inviteToken = useSyncExternalStore(subscribeToInvite, readInviteToken, () => null);
+  const directory = useRoomDirectory(inviteToken);
 
   useEffect(() => {
     if (!showThemes) return;
@@ -115,13 +158,19 @@ export default function EtutApp() {
   }, [showThemes]);
 
   const view = manualView ?? (isCompact ? "list" : "map");
+  const rooms = directory.configured ? directory.rooms : demoRooms;
   const publicRooms = rooms.filter((room) => room.visibility === "public");
   const privateRooms = rooms.filter((room) => room.visibility === "private");
   const openSeats = publicRooms.reduce((total, room) => total + room.capacity - room.participants, 0);
-  const selectedRoom = rooms.find((room) => room.id === selection?.roomId);
-  const joinedRoom = rooms.find((room) => room.id === session?.roomId);
+  const selectedRoom = publicRooms.find((room) => room.id === selection?.roomId) ?? publicRooms[0];
+  const selectedSeat = selectedRoom ? currentSeat(selectedRoom, selection) : null;
+  const activeRoom = directory.rooms.find((room) => room.mySeat !== null);
+  const joinedRoom = directory.configured ? activeRoom : demoRooms.find((room) => room.id === session?.roomId);
+  const joinedSeat = directory.configured ? activeRoom?.mySeat : session?.seat;
   const selectedDesk = publicRooms.findIndex((room) => room.id === selectedRoom?.id);
   const joinedDesk = publicRooms.findIndex((room) => room.id === joinedRoom?.id);
+  const accessPending = directory.configured && directory.account === undefined;
+  const canCreate = !joinedRoom && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
     "--et-tone": theme.background,
     "--et-accent": theme.accent,
@@ -149,11 +198,64 @@ export default function EtutApp() {
       participants: 0,
       status: "waiting",
     };
-    setRooms((current) => [...current, room]);
+    setDemoRooms((current) => [...current, room]);
     const next = { roomId: room.id, seat: 1 };
     if (room.visibility === "public") setSelection(next);
     setShowCreate(false);
     setSession(next);
+  }
+
+  async function runRoomAction(action: () => Promise<void>) {
+    if (operation.current) return;
+    operation.current = true;
+    setPending(true);
+    setActionError("");
+    try {
+      await action();
+    } catch (error) {
+      setActionError(errorMessage(error, "İşlem tamamlanamadı."));
+      void directory.refresh();
+    } finally {
+      operation.current = false;
+      setPending(false);
+    }
+  }
+
+  async function submitRoom(input: RoomInput) {
+    if (!directory.configured) {
+      createRoom(input);
+      return;
+    }
+    await directory.createRoom(input);
+    setShowCreate(false);
+  }
+
+  function enterRoom(room: Room, seat: number | null) {
+    if (seat === null) return;
+    if (directory.configured) {
+      void runRoomAction(() => directory.joinRoom({ roomId: room.id, seat }));
+    } else {
+      setSession({ roomId: room.id, seat });
+    }
+  }
+
+  function leaveRoom() {
+    if (activeRoom) void runRoomAction(() => directory.leaveRoom(activeRoom));
+    else setSession(null);
+  }
+
+  async function acceptInvite(password: string) {
+    if (!inviteToken) return;
+    await directory.joinRoom({ inviteToken, password });
+    clearInvite();
+  }
+
+  function signOut() {
+    void runRoomAction(async () => {
+      if (activeRoom) await directory.leaveRoom(activeRoom);
+      await directory.signOut();
+      clearInvite();
+    });
   }
 
   return (
@@ -189,7 +291,12 @@ export default function EtutApp() {
                 </div>
               )}
             </div>
-            {!joinedRoom && (
+            {directory.configured && !accessPending && (
+              <button type="button" className="etut-theme-trigger" disabled={pending} onClick={directory.account ? signOut : () => setShowAccount(true)}>
+                {directory.account ? "Çıkış yap" : "Giriş yap"}
+              </button>
+            )}
+            {canCreate && (
               <button type="button" className="etut-create-button" onClick={() => setShowCreate(true)}>
                 <Plus size={17} aria-hidden="true" /> Oda kur
               </button>
@@ -198,13 +305,39 @@ export default function EtutApp() {
         </div>
       </header>
 
+      {(actionError || directory.authError) && (
+        <div className="etut-notice" role="alert">{actionError || directory.authError}</div>
+      )}
+      {directory.error && (
+        <div className="etut-notice" role="alert">
+          {directory.error}
+          <button type="button" onClick={() => { void directory.refresh(); }}>Tekrar dene</button>
+        </div>
+      )}
+      {inviteToken && !directory.configured && (
+        <div className="etut-notice" role="status">Bu daveti açmak için Supabase bağlantısı gerekli.</div>
+      )}
+      {inviteToken && directory.account && !directory.invite && (
+        <div className="etut-notice" role="status">Davet yükleniyor…</div>
+      )}
+      {directory.invite && !directory.invite.invite && (
+        <div className="etut-notice" role="alert">
+          {directory.invite.error || "Bu davet bağlantısı geçersiz."}
+          <button type="button" onClick={clearInvite}>Kapat</button>
+        </div>
+      )}
       {joinedRoom ? (
-        <StudyRoom
-          key={joinedRoom.id}
-          room={joinedRoom}
-          onLeave={() => setSession(null)}
-          seatLabel={joinedDesk >= 0 && session?.seat ? `${getDeskLabel(joinedDesk)}${session.seat}` : undefined}
-        />
+        <>
+          {activeRoom?.inviteToken && <InviteLink token={activeRoom.inviteToken} />}
+          <StudyRoom
+            key={joinedRoom.id}
+            room={joinedRoom}
+            onLeave={leaveRoom}
+            leavePending={pending}
+            connected={directory.configured}
+            seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
+          />
+        </>
       ) : (
         <main className="etut-main">
           <div className="etut-heading">
@@ -235,13 +368,18 @@ export default function EtutApp() {
                   </div>
                   <div className="etut-floor">
                     <div className="etut-aisle" aria-hidden="true"><span /></div>
+                    {publicRooms.length === 0 && (
+                      <p className="etut-empty" role="status">
+                        {emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready)}
+                      </p>
+                    )}
                     {publicRooms.map((room, index) => (
                       <Desk
                         key={room.id}
                         room={room}
                         label={getDeskLabel(index)}
-                        selected={selection?.roomId === room.id}
-                        seat={selection?.roomId === room.id ? selection.seat : null}
+                        selected={selectedRoom?.id === room.id}
+                        seat={selectedRoom?.id === room.id ? selectedSeat : null}
                         onSelect={selectRoom}
                       />
                     ))}
@@ -250,12 +388,17 @@ export default function EtutApp() {
                 </div>
               ) : (
                 <div className="etut-room-list">
+                  {publicRooms.length === 0 && (
+                    <p className="etut-empty" role="status">
+                      {emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready)}
+                    </p>
+                  )}
                   {publicRooms.map((room, index) => (
                     <button
                       key={room.id}
                       type="button"
                       className="etut-room-row"
-                      aria-pressed={selection?.roomId === room.id}
+                      aria-pressed={selectedRoom?.id === room.id}
                       onClick={() => selectRoom(room)}
                     >
                       <span className="etut-room-row-label">{getDeskLabel(index)}</span>
@@ -274,7 +417,7 @@ export default function EtutApp() {
                     <span><i className="etut-key-selected" aria-hidden="true" /> Seçili</span>
                   </div>
                 ) : <span />}
-                <span className="etut-sample-note">Prototip · Örnek odalar</span>
+                <span className="etut-sample-note">{directory.configured ? "Ortak odalar" : "Prototip · Örnek odalar"}</span>
               </div>
             </div>
 
@@ -285,10 +428,11 @@ export default function EtutApp() {
                     key={selectedRoom.id}
                     room={selectedRoom}
                     deskLabel={selectedDesk >= 0 ? getDeskLabel(selectedDesk) : null}
-                    seat={selection?.seat ?? null}
+                    seat={selectedSeat}
                     showSeatPicker={view === "list"}
+                    pending={pending}
                     onSelectSeat={(seat) => selectRoom(selectedRoom, seat)}
-                    onJoin={() => selection?.seat != null && setSession(selection)}
+                    onJoin={() => enterRoom(selectedRoom, selectedSeat)}
                   />
                 )}
               </AnimatePresence>
@@ -297,9 +441,9 @@ export default function EtutApp() {
 
           {!!privateRooms.length && (
             <section className="etut-private" aria-labelledby="etut-private-heading">
-              <h2 id="etut-private-heading"><LockKeyhole size={16} aria-hidden="true" /> Bu oturumdaki özel odaların</h2>
+              <h2 id="etut-private-heading"><LockKeyhole size={16} aria-hidden="true" /> {directory.configured ? "Özel odaların" : "Bu oturumdaki özel odaların"}</h2>
               {privateRooms.map((room) => (
-                <button key={room.id} type="button" onClick={() => setSession({ roomId: room.id, seat: getSeat(room) })}>
+                <button key={room.id} type="button" disabled={pending || getSeat(room) === null} onClick={() => enterRoom(room, getSeat(room))}>
                   {room.name}<ArrowRight size={17} aria-hidden="true" />
                 </button>
               ))}
@@ -308,7 +452,13 @@ export default function EtutApp() {
         </main>
       )}
 
-      {showCreate && <CreateRoomForm onCreate={createRoom} onClose={() => setShowCreate(false)} />}
+      {showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
+      {showAccount && (
+        <AccountDialog onAuthenticate={directory.authenticate} onClose={() => setShowAccount(false)} />
+      )}
+      {!showAccount && directory.invite?.invite && (
+        <InviteDialog invite={directory.invite.invite} onJoin={acceptInvite} onClose={clearInvite} />
+      )}
     </div>
   );
 }
@@ -318,11 +468,12 @@ type RoomDetailsProps = {
   deskLabel: string | null;
   seat: number | null;
   showSeatPicker: boolean;
+  pending: boolean;
   onSelectSeat: (seat: number) => void;
   onJoin: () => void;
 };
 
-function RoomDetails({ room, deskLabel, seat, showSeatPicker, onSelectSeat, onJoin }: RoomDetailsProps) {
+function RoomDetails({ room, deskLabel, seat, showSeatPicker, pending, onSelectSeat, onJoin }: RoomDetailsProps) {
   const reduceMotion = useReducedMotion();
   return (
     <motion.div
@@ -360,8 +511,7 @@ function RoomDetails({ room, deskLabel, seat, showSeatPicker, onSelectSeat, onJo
 
       {showSeatPicker && deskLabel && seat !== null && (
         <div className="etut-list-seat-picker" aria-label="Boş sandalyeler" role="group">
-          {Array.from({ length: room.capacity - room.participants }, (_, index) => {
-            const chairNumber = room.participants + index + 1;
+          {openSeatsFor(room).map((chairNumber) => {
             const label = `${deskLabel}${chairNumber}`;
             return (
               <button
@@ -381,7 +531,7 @@ function RoomDetails({ room, deskLabel, seat, showSeatPicker, onSelectSeat, onJo
       <button
         type="button"
         className="etut-join"
-        disabled={seat === null}
+        disabled={pending || seat === null}
         onClick={onJoin}
       >
         <span>
@@ -408,7 +558,7 @@ function Desk({ room, label, selected, seat, onSelect }: DeskProps) {
   function renderSeats(group: number[]) {
     return group.map((number) => {
       const chairLabel = `${label}${number}`;
-      return number <= room.participants ? (
+      return isSeatTaken(room, number) ? (
         <span key={number} className="etut-chair etut-chair-taken" aria-label={`${chairLabel}, dolu`} role="img">
           <span aria-hidden="true"><i /></span>
         </span>
@@ -437,5 +587,31 @@ function Desk({ room, label, selected, seat, onSelect }: DeskProps) {
       </button>
       <div className="etut-seat-row etut-seat-row-bottom">{renderSeats(seats.slice(split))}</div>
     </div>
+  );
+}
+
+function InviteLink({ token }: { token: string }) {
+  const [status, setStatus] = useState("");
+  const url = new URL(window.location.pathname, window.location.origin);
+  url.searchParams.set("davet", token);
+
+  async function copyInvite() {
+    try {
+      await navigator.clipboard.writeText(url.href);
+      setStatus("Davet bağlantısı kopyalandı.");
+    } catch {
+      setStatus("Bağlantıyı alandan seçerek kopyalayabilirsin.");
+    }
+  }
+
+  return (
+    <details className="etut-invite-link">
+      <summary><Link2 size={16} aria-hidden="true" /> Davet bağlantısı</summary>
+      <div>
+        <input aria-label="Özel oda davet bağlantısı" value={url.href} readOnly onFocus={(event) => event.currentTarget.select()} />
+        <button type="button" onClick={() => { void copyInvite(); }}>Kopyala</button>
+      </div>
+      {status && <p role="status">{status}</p>}
+    </details>
   );
 }

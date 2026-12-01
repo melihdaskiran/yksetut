@@ -670,3 +670,62 @@
   .etut-map-header, .etut-map-footer { padding-inline: 10px; }
   .etut-legend { gap: 7px; }
 }
+
+.etut-notice,
+.etut-invite-link {
+  width: min(calc(100% - 2rem), 74rem);
+  margin: 1rem auto;
+  padding: .85rem 1rem;
+  border: 1px solid var(--et-line);
+  border-left: 3px solid var(--et-accent);
+  background: var(--et-panel);
+  color: var(--et-text);
+}
+
+.etut-notice button,
+.etut-invite-link button {
+  margin-inline-start: .75rem;
+  padding: .4rem .65rem;
+  border: 1px solid var(--et-accent);
+  color: var(--et-accent);
+  cursor: pointer;
+}
+
+.etut-invite-link summary {
+  display: list-item;
+  cursor: pointer;
+}
+
+.etut-invite-link summary svg {
+  display: inline;
+  vertical-align: -.2em;
+  margin-right: .35rem;
+}
+
+.etut-invite-link div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin-top: .7rem;
+}
+
+.etut-invite-link input {
+  min-width: min(100%, 15rem);
+  flex: 1;
+  padding: .5rem;
+  border: 1px solid var(--et-line);
+  background: var(--et-bg);
+}
+
+.etut-invite-link p {
+  margin-top: .6rem;
+}
+
+.etut-empty {
+  grid-column: 1 / -1;
+  align-self: center;
+  padding: 1.5rem;
+  color: var(--et-muted);
+  text-align: center;
+}

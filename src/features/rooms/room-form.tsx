@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { accessError } from './account-dialog';
 import { validateRoom } from './model';
 import type { RoomInput } from './model';
 import './rooms.css';
 
 type CreateRoomFormProps = {
-  onCreate: (input: RoomInput) => void;
+  onCreate: (input: RoomInput) => void | Promise<void>;
   onClose: () => void;
+  allowInvitePassword?: boolean;
 };
 
 const presets = [
@@ -15,12 +17,16 @@ const presets = [
   { value: 'long', workMinutes: 50, breakMinutes: 10 },
 ] as const;
 
-export function CreateRoomForm({ onCreate, onClose }: CreateRoomFormProps) {
+export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false }: CreateRoomFormProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
+  const passwordId = useId();
+  const passwordHintId = useId();
+  const [privateRoom, setPrivateRoom] = useState(false);
   const [preset, setPreset] = useState<string>(presets[0].value);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -37,8 +43,9 @@ export function CreateRoomForm({ onCreate, onClose }: CreateRoomFormProps) {
     };
   }, []);
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const data = new FormData(event.currentTarget);
     const duration = presets.find(option => option.value === preset);
     const input: RoomInput = {
@@ -50,12 +57,27 @@ export function CreateRoomForm({ onCreate, onClose }: CreateRoomFormProps) {
       breakMinutes: duration?.breakMinutes ?? Number(data.get('breakMinutes')),
     };
 
+    if (allowInvitePassword && input.visibility === 'private') {
+      const password = String(data.get('roomPassword') ?? '');
+      if (password) input.password = password;
+    }
+
     const validationError = validateRoom(input);
     if (validationError) {
       setError(validationError);
       return;
     }
-    onCreate(input);
+    setError(null);
+    setBusy(true);
+
+    try {
+      const pending = onCreate(input);
+      if (pending) await pending;
+    } catch (error) {
+      setError(accessError(error, 'Oda oluşturulamadı. Tekrar dene.'));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -65,50 +87,58 @@ export function CreateRoomForm({ onCreate, onClose }: CreateRoomFormProps) {
       aria-labelledby={titleId}
       onCancel={event => {
         event.preventDefault();
-        onClose();
+        if (!busy) onClose();
       }}
       onClick={event => {
-        if (event.target === event.currentTarget) onClose();
+        if (!busy && event.target === event.currentTarget) onClose();
       }}
     >
-      <form className="room-modal-content" onSubmit={submit} onChange={() => setError(null)}>
+      <form className="room-modal-content" onSubmit={submit} onChange={() => setError(null)} aria-busy={busy}>
         <div className="room-modal-header">
           <h2 id={titleId}>Oda oluştur</h2>
-          <button className="room-close-button" type="button" aria-label="Kapat" onClick={onClose}>
+          <button className="room-close-button" type="button" aria-label="Kapat" onClick={onClose} disabled={busy}>
             ×
           </button>
         </div>
 
         <label className="room-field">
           <span>Oda adı</span>
-          <input ref={nameRef} name="name" required minLength={2} maxLength={80} placeholder="Gece matematik etüdü" />
+          <input ref={nameRef} name="name" required minLength={2} maxLength={80} placeholder="Gece matematik etüdü" disabled={busy} />
         </label>
         <div className="room-form-grid">
           <label className="room-field">
             <span>Ders veya konu</span>
-            <input name="subject" required placeholder="Matematik" />
+            <input name="subject" required maxLength={80} placeholder="Matematik" disabled={busy} />
           </label>
           <label className="room-field">
             <span>Kapasite</span>
-            <input name="capacity" type="number" min={2} max={50} step={1} defaultValue={6} required />
+            <input name="capacity" type="number" min={2} max={50} step={1} defaultValue={6} required disabled={busy} />
           </label>
         </div>
 
-        <fieldset className="room-field room-fieldset">
+        <fieldset className="room-field room-fieldset" disabled={busy}>
           <legend>Görünürlük</legend>
           <div className="room-choice-group">
             <label className="room-choice">
-              <input type="radio" name="visibility" value="public" defaultChecked />
+              <input type="radio" name="visibility" value="public" defaultChecked onChange={() => setPrivateRoom(false)} />
               <span>Herkese açık</span>
             </label>
             <label className="room-choice">
-              <input type="radio" name="visibility" value="private" />
+              <input type="radio" name="visibility" value="private" onChange={() => setPrivateRoom(true)} />
               <span>Özel</span>
             </label>
           </div>
         </fieldset>
 
-        <fieldset className="room-field room-fieldset">
+        {allowInvitePassword && privateRoom && (
+          <div className="room-field">
+            <label htmlFor={passwordId}>Oda parolası <small>İsteğe bağlı</small></label>
+            <input id={passwordId} name="roomPassword" type="password" autoComplete="new-password" aria-describedby={passwordHintId} disabled={busy} />
+            <small id={passwordHintId}>Katılanlardan davet bağlantısına ek olarak bu parola istenir.</small>
+          </div>
+        )}
+
+        <fieldset className="room-field room-fieldset" disabled={busy}>
           <legend>Odak ve mola süreleri</legend>
           <div className="room-choice-group">
             {presets.map(option => (
@@ -128,19 +158,21 @@ export function CreateRoomForm({ onCreate, onClose }: CreateRoomFormProps) {
           <div className="room-form-grid room-form-grid-even">
             <label className="room-field">
               <span>Odak (dk)</span>
-              <input name="workMinutes" type="number" min={5} max={120} step={1} defaultValue={25} required />
+              <input name="workMinutes" type="number" min={5} max={120} step={1} defaultValue={25} required disabled={busy} />
             </label>
             <label className="room-field">
               <span>Mola (dk)</span>
-              <input name="breakMinutes" type="number" min={1} max={30} step={1} defaultValue={5} required />
+              <input name="breakMinutes" type="number" min={1} max={30} step={1} defaultValue={5} required disabled={busy} />
             </label>
           </div>
         )}
 
         {error && <p className="room-error" role="alert">{error}</p>}
         <div className="room-modal-actions">
-          <button className="room-button room-button-quiet" type="button" onClick={onClose}>Vazgeç</button>
-          <button className="room-button room-button-primary" type="submit">Odayı oluştur</button>
+          <button className="room-button room-button-quiet" type="button" onClick={onClose} disabled={busy}>Vazgeç</button>
+          <button className="room-button room-button-primary" type="submit" disabled={busy}>
+            {busy ? 'Oluşturuluyor…' : 'Odayı oluştur'}
+          </button>
         </div>
       </form>
     </dialog>

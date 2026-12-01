@@ -1,0 +1,69 @@
+.access-dialog {
+  width: min(434px, calc(100% - 32px));
+}
+
+.access-form {
+  display: grid;
+  gap: 16px;
+}
+
+.access-dialog .room-modal-header h2 {
+  font-size: clamp(22px, 5vw, 28px);
+}
+
+.access-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--room-line);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--room-panel), #080713 30%);
+}
+
+.access-dialog .access-modes button {
+  flex: 1;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--room-muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.access-modes button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--room-accent) 10%, transparent);
+  color: var(--room-accent);
+}
+
+.access-dialog button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.access-confirmation,
+.invite-room-heading {
+  padding: 14px 16px;
+  border: 1px solid var(--room-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--room-panel), #fff 4%);
+  overflow-wrap: anywhere;
+}
+
+.access-confirmation strong,
+.invite-room-heading h3 {
+  margin: 0;
+  color: var(--room-text);
+  font-family: var(--et-display, var(--et-font, system-ui, sans-serif));
+  font-size: 17px;
+  font-weight: 750;
+}
+
+.access-confirmation p,
+.invite-room-heading p {
+  margin: 5px 0 0;
+  color: var(--room-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
