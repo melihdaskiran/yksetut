@@ -29,6 +29,7 @@
 - İki ayrı tarayıcı oturumunda üyelik e-postasını onayla ve giriş yap. Bir hesapla parola kurtarmayı dene. E-postadaki bağlantı `/sifre-yenile` ekranını açmalı ve yeni parolayla giriş yapılabilmeli.
 - İlk hesapla özel bir oda aç ve daveti ikinci hesapta kullan. Geçerli eski `/?davet=…` bağlantısı aynı davetle `/salon` yoluna gitmeli. Katılan hesap sayfayı yenilediğinde koltuğunu ve ortak turu görmeli. Ayrıldığında diğer ekranda doluluk güncellenmeli.
 - Ortak tur başlat. Molada iki hesaptan da mesaj gönder, bir mesajı bildir ve iki hesabın karşılıklı mesaj görünürlüğünü engelleme ayarıyla kontrol et. Yeterli süre katılan hesapla etüdü kaydet ve ilerleme ekranını doğrula.
+- Müzik kuyruğuna iki hesaptan parça ekle. Oda sahibinin seçimi diğer ekranda da görünmeli. Gömülmesine izin verilen bir YouTube parçasını her hesapta oynatıcıyı açarak dene. Spotify bağlantısını, seçimi durdurmayı ve oda sahibinin silme işlemini kontrol et. Bu özellik için `20261203000100_etut_playlist.sql` göçü gereklidir.
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
 

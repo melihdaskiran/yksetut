@@ -4,6 +4,7 @@ import type { AuthError, PostgrestError, SupabaseClient, User } from '@supabase/
 import { accountPath, salonPath } from '../auth/auth-navigation';
 import { getSupabaseConfig } from '../auth/supabase-config';
 import type { Room, RoomInput } from './model';
+import type { RoomPlaylist, TrackInput } from './playlist-model';
 
 export type Account = { id: string; email: string };
 
@@ -82,6 +83,10 @@ export type RoomsGateway = {
   sendMessage(roomId: string, body: string, messageId: string): Promise<void>;
   reportMessage(roomId: string, messageId: string): Promise<void>;
   setChatBlock(roomId: string, userId: string, blocked: boolean): Promise<void>;
+  getPlaylist(roomId: string): Promise<RoomPlaylist>;
+  addTrack(roomId: string, input: TrackInput): Promise<void>;
+  selectTrack(roomId: string, trackId: string | null): Promise<void>;
+  removeTrack(roomId: string, trackId: string): Promise<void>;
   subscribeSession(roomId: string, listener: () => void): () => void;
   getProgress(): Promise<ProgressSummary>;
   setGoal(targetMinutes: number): Promise<ProgressSummary>;
@@ -134,6 +139,13 @@ type RoomsDatabase = {
         Args: { p_room_id: string; p_user_id: string; p_blocked: boolean };
         Returns: null;
       };
+      etut_get_playlist: { Args: { p_room_id: string }; Returns: RoomPlaylist };
+      etut_add_track: {
+        Args: { p_room_id: string; p_provider: TrackInput['provider']; p_media_id: string; p_title: string };
+        Returns: null;
+      };
+      etut_select_track: { Args: { p_room_id: string; p_track_id: string | null }; Returns: null };
+      etut_remove_track: { Args: { p_room_id: string; p_track_id: string }; Returns: null };
       etut_get_progress: { Args: never; Returns: ProgressSummary };
       etut_set_goal: { Args: { p_target_minutes: number }; Returns: ProgressSummary };
       etut_get_round_progress: {
@@ -169,6 +181,10 @@ const roomErrors: Readonly<Record<string, string>> = {
   etut_message_not_found: 'Bu mesaj artık bulunamıyor.',
   etut_invalid_block: 'Bu kullanıcı için engelleme ayarı değiştirilemedi.',
   etut_chat_rate_limited: 'Kısa bir süre bekleyip tekrar mesaj gönder.',
+  etut_invalid_track: 'Parça bağlantısını ve adını kontrol edip tekrar dene.',
+  etut_playlist_full: 'Oda kuyruğu dolu. Oda sahibi bir parça kaldırabilir.',
+  etut_track_not_found: 'Bu parça artık oda kuyruğunda bulunmuyor.',
+  etut_music_host_required: 'Parça seçimini ve kaldırmayı oda sahibi yapabilir.',
   etut_invalid_goal: 'Günlük hedef için geçerli bir dakika değeri gir.',
   etut_round_not_found: 'Bu çalışma turu bulunamadı.',
   etut_round_ineligible: 'Bu çalışma turu hesabına eklenemiyor.',
@@ -397,6 +413,31 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
         p_blocked: blocked,
       });
       checkRoomError(error, 'Engelleme ayarı değiştirilemedi. Tekrar dene.');
+    },
+
+    async getPlaylist(roomId) {
+      const { data, error } = await client.rpc('etut_get_playlist', { p_room_id: roomId });
+      return requireResult(data, error, 'Müzik kuyruğu yüklenemedi. Tekrar dene.');
+    },
+
+    async addTrack(roomId, input) {
+      const { error } = await client.rpc('etut_add_track', {
+        p_room_id: roomId,
+        p_provider: input.provider,
+        p_media_id: input.mediaId,
+        p_title: input.title.trim(),
+      });
+      checkRoomError(error, 'Parça eklenemedi. Tekrar dene.');
+    },
+
+    async selectTrack(roomId, trackId) {
+      const { error } = await client.rpc('etut_select_track', { p_room_id: roomId, p_track_id: trackId });
+      checkRoomError(error, 'Oda parçası değiştirilemedi. Tekrar dene.');
+    },
+
+    async removeTrack(roomId, trackId) {
+      const { error } = await client.rpc('etut_remove_track', { p_room_id: roomId, p_track_id: trackId });
+      checkRoomError(error, 'Parça kaldırılamadı. Tekrar dene.');
     },
 
     subscribeSession(roomId, listener) {

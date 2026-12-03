@@ -4,6 +4,7 @@ import { formatRemaining, getRoundState } from './model';
 import type { Room } from './model';
 import { BreakChat } from './break-chat';
 import { PeerReview } from './peer-review';
+import { RoomPlaylistPanel } from './room-playlist';
 import { useSharedSession } from './use-shared-session';
 import './rooms.css';
 
@@ -222,6 +223,17 @@ export function StudyRoom({ room, onLeave, seatLabel, shared, leavePending = fal
           )}
         </aside>
       </div>
+      <RoomPlaylistPanel
+        playlist={session.music.playlist}
+        error={session.music.error}
+        pending={session.music.pending}
+        canManage={!shared || shared.canStart}
+        onRefresh={session.music.refresh}
+        onAdd={session.music.addTrack}
+        onSelect={session.music.selectTrack}
+        onRemove={session.music.removeTrack}
+        getStartSeconds={session.music.getStartSeconds}
+      />
     </main>
   );
 }

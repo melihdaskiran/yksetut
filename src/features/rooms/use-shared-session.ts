@@ -5,6 +5,7 @@ import { getRoundState } from "./model";
 import { getRoomsGateway } from "./rooms-gateway";
 import type { ChatFeed, SharedRound } from "./rooms-gateway";
 import { errorMessage } from "./use-room-directory";
+import { useRoomPlaylist } from "./use-room-playlist";
 import { useRoundProgress } from "./use-round-progress";
 
 type RoundClock = {
@@ -48,6 +49,8 @@ export function useSharedSession(roomId: string | null) {
   const timer = round ? getRoundState(round.startedAt, now, round.workMinutes, round.breakMinutes) : null;
   const breakRound = round && timer?.phase === "break" ? round.round : null;
   const reviewRound = round && (timer?.phase === "break" || timer?.phase === "finished") ? round.round : null;
+  const music = useRoomPlaylist(roomId);
+  const { refresh: refreshPlaylist, invalidate: invalidatePlaylist } = music;
   const progress = useRoundProgress(roomId, reviewRound);
   const { refresh: refreshProgress, invalidate: invalidateProgress } = progress;
   const currentChat = chat?.roomId === roomId && chat?.round === breakRound ? chat : undefined;
@@ -102,6 +105,7 @@ export function useSharedSession(roomId: string | null) {
       void refreshRound();
       void refreshChat();
       void refreshProgress();
+      void refreshPlaylist();
     }
 
     synchronize();
@@ -116,12 +120,13 @@ export function useSharedSession(roomId: string | null) {
     return () => {
       invalidateReads();
       invalidateProgress();
+      invalidatePlaylist();
       unsubscribe();
       window.clearInterval(poll);
       window.removeEventListener("focus", synchronize);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [roomId, breakRound, invalidateReads, invalidateProgress, refreshRound, refreshChat, refreshProgress]);
+  }, [roomId, breakRound, invalidateReads, invalidateProgress, invalidatePlaylist, refreshRound, refreshChat, refreshProgress, refreshPlaylist]);
 
   const running = timer?.phase === "focus" || timer?.phase === "break";
   useEffect(() => {
@@ -192,5 +197,6 @@ export function useSharedSession(roomId: string | null) {
     reportMessage,
     setChatBlock,
     progress,
+    music,
   };
 }

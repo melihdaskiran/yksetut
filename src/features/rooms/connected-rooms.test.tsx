@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { RoomPlaylist } from './playlist-model';
 import type { Account, ConnectedRoom, ProgressSummary, RoomInvite } from './rooms-gateway';
 import EtutApp from './etut-app';
 
@@ -22,6 +23,7 @@ const gateway = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   reportMessage: vi.fn(),
   setChatBlock: vi.fn(),
+  getPlaylist: vi.fn(),
   subscribeSession: vi.fn(),
   getProgress: vi.fn(),
   setGoal: vi.fn(),
@@ -54,6 +56,7 @@ const invitation: RoomInvite = {
 };
 let authUpdate: (account: Account | null) => void;
 let roomUpdate: () => void;
+let sessionUpdate: () => void;
 let database: ConnectedRoom[];
 
 beforeEach(() => {
@@ -90,7 +93,11 @@ beforeEach(() => {
     workMinutes: 30,
     breakMinutes: 5,
   }));
-  gateway.subscribeSession.mockReturnValue(vi.fn());
+  gateway.getPlaylist.mockImplementation(async () => ({ tracks: [], selectedId: null, startedAt: null, serverNow: Date.now() }));
+  gateway.subscribeSession.mockImplementation((_roomId, listener: typeof sessionUpdate) => {
+    sessionUpdate = listener;
+    return vi.fn();
+  });
 });
 
 afterEach(() => {
@@ -260,6 +267,28 @@ it('lets the room owner start the shared timer and shows members the waiting sta
   await screen.findByText('Odaklanma');
   expect(gateway.startRound).toHaveBeenCalledExactlyOnceWith(publicRoom.id);
   expect(screen.getByText('Sohbet molada açılır.')).toBeTruthy();
+});
+
+it('refreshes a seated member’s music queue from room updates and clears it on leave', async () => {
+  database = [{ ...publicRoom, mySeat: 1 }];
+  gateway.leaveRoom.mockImplementation(async () => { database = [publicRoom]; });
+  render(<EtutApp />);
+  await screen.findByText('Oda sahibinin turu başlatması bekleniyor.');
+
+  const next: RoomPlaylist = {
+    tracks: [{ id: 'track-1', provider: 'spotify', mediaId: '0aB2cD4eF6gH8iJ0kLmNoP', title: 'Odadaki yeni parça' }],
+    selectedId: null,
+    startedAt: null,
+    serverNow: Date.now(),
+  };
+  gateway.getPlaylist.mockResolvedValue(next);
+  act(() => sessionUpdate());
+  await screen.findByText('Odadaki yeni parça');
+  expect(gateway.getPlaylist).toHaveBeenLastCalledWith(publicRoom.id);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
+  await screen.findByRole('heading', { name: 'Etüt salonu' });
+  expect(screen.queryByText('Odadaki yeni parça')).toBeNull();
 });
 
 it('opens personal progress, retries a failed load and shows the saved daily goal', async () => {

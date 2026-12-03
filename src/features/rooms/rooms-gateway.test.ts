@@ -94,6 +94,30 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  it('passes normalized playlist mutations and maps owner permission errors', async () => {
+    const gateway = await browserGateway();
+    const rpc = supabase.client.rpc;
+    const mediaId = 'M7lc1UVf-VE';
+    const track = { id: 'track-1', provider: 'youtube' as const, mediaId, title: 'Odak müziği' };
+    const playlist = { tracks: [track], selectedId: track.id, startedAt: 1_000, serverNow: 1_500 };
+    rpc.mockResolvedValueOnce({ data: playlist, error: null })
+      .mockResolvedValueOnce({ data: null, error: null })
+      .mockResolvedValueOnce({ data: null, error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'etut_music_host_required' } });
+
+    await expect(gateway.getPlaylist('room-1')).resolves.toEqual(playlist);
+    await gateway.addTrack('room-1', { ...track, title: '  Odak müziği  ' });
+    await gateway.selectTrack('room-1', null);
+    await expect(gateway.removeTrack('room-1', track.id)).rejects.toThrow('Parça seçimini ve kaldırmayı oda sahibi yapabilir.');
+
+    expect(rpc.mock.calls).toEqual([
+      ['etut_get_playlist', { p_room_id: 'room-1' }],
+      ['etut_add_track', { p_room_id: 'room-1', p_provider: 'youtube', p_media_id: mediaId, p_title: track.title }],
+      ['etut_select_track', { p_room_id: 'room-1', p_track_id: null }],
+      ['etut_remove_track', { p_room_id: 'room-1', p_track_id: track.id }],
+    ]);
+  });
+
   it('reuses its browser client and sends the exact verified room arguments', async () => {
     const gateway = await browserGateway();
     const room = {

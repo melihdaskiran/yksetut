@@ -21,6 +21,10 @@ export default function PrivacyPage() {
         <p>Mola mesajların o odanın üyelerine görünür. Bildirilen mesajı proje yöneticisi inceleyebilir. Haftalık sıralama, takma adını ve puanını gösterir.</p>
       </section>
       <section>
+        <h2>Oda müziği</h2>
+        <p>Kuyruğa eklediğin parça adı ve platform bağlantısı oda üyelerine görünür. YouTube oynatıcısını veya Spotify bağlantısını açtığında tarayıcın ilgili platforma bağlanır.</p>
+      </section>
+      <section>
         <h2>Tarayıcıda saklanan bilgiler</h2>
         <p>Tarayıcın giriş oturumunu ve seçtiğin renk temasını hatırlar. Oda sahibi, özel odaya kimin katılabileceğini davet bağlantısı ve isteğe bağlı oda parolasıyla belirler.</p>
       </section>

@@ -1,0 +1,293 @@
+.room-playlist {
+  --playlist-text: var(--room-text, #f2eff9);
+  --playlist-muted: var(--room-muted, #aaa5b9);
+  --playlist-line: var(--room-line, #342f52);
+  --playlist-panel: var(--room-panel, #19162f);
+  --playlist-accent: var(--room-accent, #e8fd57);
+  --playlist-ink: var(--room-accent-ink, #181824);
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: clamp(14px, 3vw, 22px);
+  border: 1px solid var(--playlist-line);
+  border-radius: 18px;
+  background: var(--playlist-panel);
+  color: var(--playlist-text);
+}
+
+.study-room > .room-playlist {
+  margin-block-start: 16px;
+}
+
+.room-playlist-header,
+.room-playlist-pane-heading,
+.room-playlist-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.room-playlist-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: 800 clamp(18px, 4vw, 22px)/1.2 var(--et-display, system-ui, sans-serif);
+}
+
+.room-playlist-header h2 svg {
+  color: var(--playlist-accent);
+}
+
+.room-playlist-muted,
+.room-playlist-notice {
+  margin: 0;
+  color: var(--playlist-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.room-playlist-notice {
+  color: var(--playlist-accent);
+}
+
+.room-playlist-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.room-playlist-pane,
+.room-playlist-player {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.room-playlist-pane {
+  padding: clamp(10px, 2.2vw, 15px);
+  border: 1px solid var(--playlist-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--playlist-panel), #000 13%);
+}
+
+.room-playlist-pane h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 750;
+}
+
+.room-playlist-count {
+  color: var(--playlist-muted);
+  font: 600 11px/1.25 var(--et-mono, monospace);
+}
+
+.room-playlist-selected-track {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.room-playlist-selected-track strong {
+  font: 750 clamp(16px, 3vw, 20px)/1.2 var(--et-display, system-ui, sans-serif);
+  overflow-wrap: anywhere;
+}
+
+.room-playlist-provider,
+.room-playlist-track-icon {
+  border: 1px solid var(--playlist-line);
+  background: color-mix(in srgb, var(--playlist-panel), #fff 6%);
+  color: #ffacb4;
+}
+
+.room-playlist-provider {
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.room-playlist-provider[data-provider="spotify"],
+.room-playlist-track-icon[data-provider="spotify"] {
+  color: #a5ebc0;
+}
+
+.room-playlist-iframe {
+  display: block;
+  width: 100%;
+  min-height: 200px;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: 9px;
+  background: #090812;
+}
+
+.room-playlist-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.room-playlist .room-playlist-button,
+.room-playlist .room-playlist-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--playlist-line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--playlist-panel), #fff 5%);
+  color: var(--playlist-text);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.room-playlist .room-playlist-primary {
+  border-color: transparent;
+  background: var(--playlist-accent);
+  color: var(--playlist-ink);
+}
+
+.room-playlist .room-playlist-button:hover:not(:disabled),
+.room-playlist .room-playlist-icon-button:hover:not(:disabled) {
+  border-color: var(--playlist-accent);
+}
+
+.room-playlist .room-playlist-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--playlist-accent), #fff 17%);
+}
+
+.room-playlist .room-playlist-icon-button {
+  width: 35px;
+  padding-inline: 0;
+}
+
+.room-playlist .room-playlist-button:disabled,
+.room-playlist .room-playlist-icon-button:disabled {
+  opacity: 0.56;
+  cursor: default;
+}
+
+.room-playlist-external {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  gap: 5px;
+  color: var(--playlist-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.room-playlist-external:hover,
+.room-playlist-track-text a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.room-playlist-queue {
+  display: grid;
+  gap: 6px;
+  max-height: 316px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+.room-playlist-track {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--playlist-line);
+  border-radius: 9px;
+}
+
+.room-playlist-track[data-selected="true"] {
+  border-color: color-mix(in srgb, var(--playlist-accent), var(--playlist-line) 72%);
+  background: color-mix(in srgb, var(--playlist-panel), var(--playlist-accent) 6%);
+}
+
+.room-playlist-track-icon {
+  display: grid;
+  width: 29px;
+  aspect-ratio: 1;
+  place-items: center;
+  border-radius: 7px;
+}
+
+.room-playlist-track-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.room-playlist-track-text strong {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.room-playlist-track-text > span {
+  color: var(--playlist-muted);
+  font-size: 11px;
+}
+
+.room-playlist-track-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.room-playlist-form {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--playlist-line);
+}
+
+.room-playlist-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.room-playlist-form small {
+  margin-inline-start: 4px;
+  color: var(--playlist-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.room-playlist-form input {
+  width: 100%;
+  min-width: 0;
+  min-height: 39px;
+  padding: 7px 9px;
+  border: 1px solid var(--playlist-line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--playlist-panel), #000 22%);
+  color: var(--playlist-text);
+  font-size: 16px;
+}
+
+.room-playlist-form input[aria-invalid="true"] {
+  border-color: #ffacb4;
+}
+
+@media (max-width: 720px) {
+  .room-playlist-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
