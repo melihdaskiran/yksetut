@@ -123,15 +123,49 @@ describe('AuthPage', () => {
     render(<AuthPage mode="sign-up" />);
     const email = screen.getByRole('textbox', { name: 'E-posta' }) as HTMLInputElement;
     await waitFor(() => expect(email.disabled).toBe(false));
-    expect(screen.getByRole('link', { name: 'Gizlilik' }).getAttribute('href')).toBe('/gizlilik');
+    expect(screen.getByRole('link', { name: /Aydınlatma metnini aç/ }).getAttribute('href')).toBe('/gizlilik');
 
     fireEvent.change(email, { target: { value: 'melih@example.com' } });
     fireEvent.change(screen.getByLabelText('Şifre'), { target: { value: 'gece-odasi' } });
+    fireEvent.change(screen.getByLabelText('Kullanıcı adı'), { target: { value: 'Ogrenci_17' } });
+    fireEvent.change(screen.getByLabelText('Yaş'), { target: { value: '17' } });
+    const checkbox = screen.getByRole('checkbox', { name: /aydınlatma metnini okudum/ });
+    expect(checkbox.getAttribute('aria-required')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: 'Hesap oluştur' }));
-    expect(gateway.authenticate).toHaveBeenCalledExactlyOnceWith('sign-up', 'melih@example.com', 'gece-odasi', invite);
+    expect(gateway.authenticate).not.toHaveBeenCalled();
+    const acknowledgementError = screen.getByRole('alert');
+    expect(acknowledgementError.textContent).toContain('kutucuğu işaretle');
+    expect(document.activeElement).toBe(checkbox);
+    expect(checkbox.getAttribute('aria-describedby')).toBe(acknowledgementError.id);
+    fireEvent.click(screen.getByText('Kişisel verilerin işlenmesine ilişkin aydınlatma metnini okudum.'));
+    expect(checkbox.getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Hesap oluştur' }));
+    expect(gateway.authenticate).toHaveBeenCalledExactlyOnceWith('sign-up', 'melih@example.com', 'gece-odasi', invite, {
+      username: 'ogrenci_17', age: 17, noticeVersion: '2026-12-03',
+    });
     expect((await screen.findByRole('status')).textContent).toContain('melih@example.com');
     expect(mocks.router.replace).not.toHaveBeenCalled();
     expect(screen.getByRole('link', { name: 'Girişe dön' }).getAttribute('href')).toBe(`/giris?davet=${invite}`);
+  });
+
+  it('rejects a non-ASCII username even when native form validation is bypassed', async () => {
+    const { gateway } = makeGateway();
+    render(<AuthPage mode="sign-up" />);
+    const email = screen.getByRole('textbox', { name: 'E-posta' }) as HTMLInputElement;
+    await waitFor(() => expect(email.disabled).toBe(false));
+
+    fireEvent.change(email, { target: { value: 'melih@example.com' } });
+    fireEvent.change(screen.getByLabelText('Şifre'), { target: { value: 'gece-odasi' } });
+    fireEvent.change(screen.getByLabelText('Kullanıcı adı'), { target: { value: 'Kullanici' } });
+    fireEvent.change(screen.getByLabelText('Yaş'), { target: { value: '17' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /aydınlatma metnini okudum/ }));
+    const form = email.form;
+    if (!form) throw new Error('Expected a signup form.');
+    fireEvent.submit(form);
+
+    expect(screen.getByRole('alert').textContent).toContain('İngilizce harf');
+    expect(gateway.authenticate).not.toHaveBeenCalled();
   });
 
   it('sends a password reset request without revealing account existence', async () => {

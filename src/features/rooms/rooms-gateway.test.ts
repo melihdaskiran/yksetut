@@ -12,6 +12,7 @@ const supabase = vi.hoisted(() => {
   const client = {
     auth: {
       getUser: vi.fn(),
+      getSession: vi.fn(),
       onAuthStateChange: vi.fn<(callback: (event: AuthChangeEvent, session: Session | null) => void) => typeof authState>(
         () => authState,
       ),
@@ -41,6 +42,15 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', projectUrl);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', publishableKey);
+  supabase.client.auth.getSession.mockResolvedValue({ data: { session: { access_token: 'test-access' } }, error: null });
+  vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
+    expect(path).toMatch(/^\/api\/etut\//);
+    expect(options).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer test-access' } });
+    const action = 'etut_' + path.split('/').at(-1)?.replaceAll('-', '_');
+    const args = JSON.parse(String(options.body));
+    const result = Object.keys(args).length ? await supabase.client.rpc(action, args) : await supabase.client.rpc(action);
+    return Response.json(result);
+  });
 });
 
 afterEach(() => {

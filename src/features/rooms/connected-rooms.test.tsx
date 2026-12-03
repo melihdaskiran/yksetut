@@ -8,6 +8,9 @@ import EtutApp from './etut-app';
 
 const gateway = vi.hoisted(() => ({
   getAccount: vi.fn(),
+  getProfile: vi.fn(),
+  completeProfile: vi.fn(),
+  isAdmin: vi.fn(),
   subscribeAccount: vi.fn(),
   authenticate: vi.fn(),
   signOut: vi.fn(),
@@ -35,6 +38,7 @@ vi.mock('./rooms-gateway', () => ({
 }));
 
 const account: Account = { id: 'student', email: 'student@example.test' };
+const profile = { username: 'ogrenci_17', age: 17, noticeVersion: '2026-12-03', acknowledgedAt: '2026-12-03T15:00:00Z' };
 const publicRoom: ConnectedRoom = {
   id: 'public-room',
   name: 'Matematik etüdü',
@@ -77,6 +81,8 @@ beforeEach(() => {
   }
   database = [publicRoom];
   gateway.getAccount.mockResolvedValue(account);
+  gateway.getProfile.mockResolvedValue(profile);
+  gateway.isAdmin.mockResolvedValue(false);
   gateway.subscribeAccount.mockImplementation((listener: typeof authUpdate) => {
     authUpdate = listener;
     return vi.fn();
@@ -121,6 +127,23 @@ it('waits for an account, lists current rooms, and removes room data at sign-out
   await screen.findByText(/Ortak odaları görmek/);
 });
 
+it('lets an existing account complete its private profile before showing the salon', async () => {
+  gateway.getProfile.mockResolvedValue(null);
+  gateway.completeProfile.mockResolvedValue(profile);
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: 'Profilini tamamla' });
+  expect(screen.queryByRole('heading', { name: 'Etüt salonu' })).toBeNull();
+  expect(gateway.listRooms).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Kullanıcı adı'), { target: { value: profile.username } });
+  fireEvent.change(screen.getByLabelText('Yaş'), { target: { value: String(profile.age) } });
+  fireEvent.click(screen.getByRole('checkbox', { name: /aydınlatma metnini okudum/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Kaydet ve salona geç' }));
+  await screen.findByRole('heading', { name: 'Etüt salonu' });
+  expect(gateway.completeProfile).toHaveBeenCalledWith({
+    username: profile.username, age: profile.age, noticeVersion: profile.noticeVersion,
+  });
+});
+
 it('keeps the room invitation on the link to sign in', async () => {
   window.history.replaceState({}, '', `/salon?davet=${token}`);
   gateway.getAccount.mockResolvedValue(null);
@@ -142,6 +165,9 @@ it('takes the requested available seat, resumes membership, and frees the seat o
   fireEvent.click(await screen.findByRole('button', { name: /Matematik etüdü, A3 sandalyesi/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'A3 sandalyesine otur' }));
   await screen.findByRole('heading', { name: 'Matematik etüdü', level: 1 });
+  const table = within(screen.getByRole('region', { name: 'Masa düzeni' }));
+  expect(table.getByText('3. sandalye · Sen')).toBeTruthy();
+  expect(table.getByText(profile.username)).toBeTruthy();
   expect(gateway.joinRoom).toHaveBeenCalledWith({ roomId: publicRoom.id, seat: 3 });
 
   original.unmount();

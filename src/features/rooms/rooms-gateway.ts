@@ -1,72 +1,36 @@
 import { createClient } from '@supabase/supabase-js';
-import type { AuthError, PostgrestError, SupabaseClient, User } from '@supabase/supabase-js';
+import type { AuthError, SupabaseClient, User } from '@supabase/supabase-js';
 
 import { accountPath, salonPath } from '../auth/auth-navigation';
+import type { AdminMembers, AdminSummary, ModerationEvent } from '../admin/admin-model';
+import type { AccountProfile, ProfileInput } from '../auth/profile-model';
 import { getSupabaseConfig } from '../auth/supabase-config';
-import type { Room, RoomInput } from './model';
+import type { RoomInput } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
+import { actionPath } from './rooms-contract';
+import type {
+  Account, ChatFeed, ConnectedRoom, EtutAction, EtutFunctions, PeerTag, ProgressSummary,
+  RoomInvite, RoomsDatabase, RoundProgress, SharedRound,
+} from './rooms-contract';
 
-export type Account = { id: string; email: string };
-
-export type ConnectedRoom = Room & {
-  occupiedSeats: number[];
-  ownerId: string;
-  mySeat: number | null;
-  inviteToken: string | null;
-};
-
-export type RoomInvite = Pick<Room, 'id' | 'name' | 'subject' | 'capacity'> & {
-  requiresPassword: boolean;
-};
-
-export type SharedRound = {
-  round: number;
-  startedAt: number | null;
-  serverNow: number;
-  workMinutes: number;
-  breakMinutes: number;
-};
-
-export type ChatMessage = {
-  id: string;
-  senderId: string;
-  senderLabel: string;
-  body: string;
-  createdAt: string;
-};
-
-export type ChatFeed = {
-  messages: ChatMessage[];
-  blockedUsers: { id: string; label: string }[];
-};
-
-export type ProgressSummary = {
-  targetMinutes: number;
-  todayMinutes: number;
-  weekStart: string;
-  myRank: number | null;
-  myPoints: number;
-  leaderboard: { rank: number; label: string; points: number; isMe: boolean }[];
-  feedback: { tag: PeerTag; count: number }[];
-};
-
-export type RoundProgress = {
-  eligible: boolean;
-  completed: boolean;
-  minutes: number;
-  peers: { id: string; label: string; reviewed: boolean }[];
-};
-
-export type PeerTag = 'on-time' | 'focused' | 'helpful';
+export type {
+  Account, ChatFeed, ChatMessage, ConnectedRoom, PeerTag, ProgressSummary, RoomInvite, RoundProgress, SharedRound,
+} from './rooms-contract';
 
 type AuthMode = 'sign-in' | 'sign-up';
 type JoinRoomInput = { roomId?: string; seat?: number; inviteToken?: string; password?: string };
-type JoinRoomResult = ConnectedRoom | { error: string };
 
 export type RoomsGateway = {
   getAccount(): Promise<Account | null>;
   subscribeAccount(listener: (account: Account | null) => void): () => void;
-  authenticate(mode: AuthMode, email: string, password: string, inviteToken?: string | null): Promise<'signed-in' | 'confirm-email'>;
+  authenticate(mode: AuthMode, email: string, password: string, inviteToken?: string | null, profile?: ProfileInput): Promise<'signed-in' | 'confirm-email'>;
+  getProfile(): Promise<AccountProfile | null>;
+  completeProfile(profile: ProfileInput): Promise<AccountProfile>;
+  isAdmin(): Promise<boolean>;
+  getAdminSummary(): Promise<AdminSummary>;
+  getAdminMembers(search: string, offset: number): Promise<AdminMembers>;
+  setMemberBan(userId: string, banned: boolean): Promise<void>;
+  getModerationLog(): Promise<ModerationEvent[]>;
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
   subscribeRecovery(listener: () => void): () => void;
   updatePassword(password: string): Promise<void>;
@@ -95,76 +59,15 @@ export type RoomsGateway = {
   reviewPeer(roomId: string, round: number, userId: string, tag: PeerTag): Promise<void>;
 };
 
-type RoomsDatabase = {
-  public: {
-    Tables: Record<string, never>;
-    Views: Record<string, never>;
-    Functions: {
-      etut_list_rooms: { Args: never; Returns: ConnectedRoom[] };
-      etut_create_room: {
-        Args: {
-          p_name: string;
-          p_subject: string;
-          p_capacity: number;
-          p_visibility: Room['visibility'];
-          p_work_minutes: number;
-          p_break_minutes: number;
-          p_password: string | null;
-        };
-        Returns: ConnectedRoom;
-      };
-      etut_join_room: {
-        Args: {
-          p_room_id: string | null;
-          p_seat: number | null;
-          p_invite_token: string | null;
-          p_password: string | null;
-        };
-        Returns: JoinRoomResult;
-      };
-      etut_leave_room: { Args: { p_room_id: string }; Returns: null };
-      etut_get_invite: { Args: { p_token: string }; Returns: RoomInvite | null };
-      etut_get_round: { Args: { p_room_id: string }; Returns: SharedRound };
-      etut_start_round: { Args: { p_room_id: string }; Returns: SharedRound };
-      etut_get_chat: { Args: { p_room_id: string }; Returns: ChatFeed };
-      etut_send_message: {
-        Args: { p_room_id: string; p_body: string; p_message_id: string };
-        Returns: null;
-      };
-      etut_report_message: {
-        Args: { p_room_id: string; p_message_id: string };
-        Returns: null;
-      };
-      etut_set_chat_block: {
-        Args: { p_room_id: string; p_user_id: string; p_blocked: boolean };
-        Returns: null;
-      };
-      etut_get_playlist: { Args: { p_room_id: string }; Returns: RoomPlaylist };
-      etut_add_track: {
-        Args: { p_room_id: string; p_provider: TrackInput['provider']; p_media_id: string; p_title: string };
-        Returns: null;
-      };
-      etut_select_track: { Args: { p_room_id: string; p_track_id: string | null }; Returns: null };
-      etut_remove_track: { Args: { p_room_id: string; p_track_id: string }; Returns: null };
-      etut_get_progress: { Args: never; Returns: ProgressSummary };
-      etut_set_goal: { Args: { p_target_minutes: number }; Returns: ProgressSummary };
-      etut_get_round_progress: {
-        Args: { p_room_id: string; p_round: number };
-        Returns: RoundProgress;
-      };
-      etut_complete_round: {
-        Args: { p_room_id: string; p_round: number };
-        Returns: RoundProgress;
-      };
-      etut_review_peer: {
-        Args: { p_room_id: string; p_round: number; p_user_id: string; p_tag: PeerTag };
-        Returns: null;
-      };
-    };
-  };
-};
-
 const roomErrors: Readonly<Record<string, string>> = {
+  etut_invalid_profile: 'Kullanıcı adını, yaşını ve aydınlatma metni onayını kontrol et.',
+  etut_profile_required: 'Salonu kullanmak için önce profilini tamamla.',
+  etut_email_unverified: 'Devam etmek için e-posta adresini doğrula.',
+  etut_username_taken: 'Bu kullanıcı adı alınmış. Başka bir kullanıcı adı seç.',
+  etut_member_banned: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
+  etut_admin_required: 'Bu işlem için yönetici yetkisi gerekiyor.',
+  etut_admin_protected: 'Yönetici hesapları engellenemez.',
+  etut_admin_invalid_member: 'Üye bulunamadı.',
   etut_auth_required: 'Devam etmek için giriş yap.',
   etut_invalid_room: 'Oda bilgilerini kontrol edip tekrar dene.',
   etut_invalid_seat: 'Bu sandalye bu odada bulunmuyor. Başka bir sandalye seç.',
@@ -234,7 +137,7 @@ function toAuthError(error: AuthError, fallback: string): Error {
   return new Error(code && Object.hasOwn(authErrors, code) ? authErrors[code] : fallback);
 }
 
-function checkRoomError(error: PostgrestError | null, fallback: string) {
+function checkRoomError(error: { message: string } | null, fallback: string) {
   if (error) throw toRoomError(error.message, fallback);
 }
 
@@ -242,7 +145,7 @@ function toRoomError(code: string, fallback: string): Error {
   return new Error(Object.hasOwn(roomErrors, code) ? roomErrors[code] : fallback);
 }
 
-function requireResult<T>(data: T | null, error: PostgrestError | null, fallback: string): T {
+function requireResult<T>(data: T | null, error: { message: string } | null, fallback: string): T {
   checkRoomError(error, fallback);
   if (data === null) throw new Error(fallback);
   return data;
@@ -250,6 +153,28 @@ function requireResult<T>(data: T | null, error: PostgrestError | null, fallback
 
 function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway {
   let subscriptionId = 0;
+
+  async function rpc<Action extends EtutAction>(
+    action: Action, ...args: EtutFunctions[Action]['Args'] extends never ? [] : [EtutFunctions[Action]['Args']]
+  ): Promise<{ data: EtutFunctions[Action]['Returns'] | null; error: { message: string } | null }> {
+    const { data: sessionData, error } = await client.auth.getSession();
+    if (error || !sessionData.session) return { data: null, error: { message: 'etut_auth_required' } };
+
+    const result = await fetch(actionPath(action), {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: {
+        Authorization: `Bearer ${sessionData.session.access_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(args[0] ?? {}),
+    });
+    if (!result.headers.get('content-type')?.startsWith('application/json')) {
+      return { data: null, error: { message: 'etut_api_unavailable' } };
+    }
+    return result.json() as Promise<{ data: EtutFunctions[Action]['Returns'] | null; error: { message: string } | null }>;
+  }
 
   function subscribeRoomChanges(listener: () => void, roomId?: string) {
     let active = true;
@@ -285,7 +210,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return () => data.subscription.unsubscribe();
     },
 
-    async authenticate(mode, email, password, inviteToken) {
+    async authenticate(mode, email, password, inviteToken, profile) {
       const credentials = { email: email.trim(), password };
       if (mode === 'sign-in') {
         const { error } = await client.auth.signInWithPassword(credentials);
@@ -296,10 +221,57 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       const emailRedirectTo = window.location.origin + salonPath(inviteToken);
       const { data, error } = await client.auth.signUp({
         ...credentials,
-        options: { emailRedirectTo },
+        options: profile
+          ? { emailRedirectTo, data: { etut_profile: profile } }
+          : { emailRedirectTo },
       });
-      if (error) throw toAuthError(error, 'Hesap oluşturulamadı. Tekrar dene.');
+      if (error) {
+        const fallback = error.code === 'unexpected_failure' && profile
+          ? 'Hesap oluşturulamadı. Farklı bir kullanıcı adıyla tekrar dene.'
+          : 'Hesap oluşturulamadı. Tekrar dene.';
+        throw toAuthError(error, fallback);
+      }
       return data.session ? 'signed-in' : 'confirm-email';
+    },
+
+    async getProfile() {
+      const { data, error } = await rpc('etut_get_profile');
+      checkRoomError(error, 'Profil bilgisi yüklenemedi.');
+      return data;
+    },
+
+    async completeProfile(profile) {
+      const { data, error } = await rpc('etut_complete_profile', {
+        p_username: profile.username,
+        p_age: profile.age,
+        p_notice_version: profile.noticeVersion,
+      });
+      return requireResult(data, error, 'Profil bilgisi kaydedilemedi.');
+    },
+
+    async isAdmin() {
+      const { data, error } = await rpc('etut_is_admin');
+      return requireResult(data, error, 'Yönetici yetkisi kontrol edilemedi.');
+    },
+
+    async getAdminSummary() {
+      const { data, error } = await rpc('etut_admin_summary');
+      return requireResult(data, error, 'Site istatistikleri yüklenemedi.');
+    },
+
+    async getAdminMembers(search, offset) {
+      const { data, error } = await rpc('etut_admin_members', { p_search: search, p_offset: offset });
+      return requireResult(data, error, 'Üyeler yüklenemedi.');
+    },
+
+    async setMemberBan(userId, banned) {
+      const { error } = await rpc('etut_admin_set_ban', { p_user_id: userId, p_banned: banned });
+      checkRoomError(error, 'Üyenin erişimi güncellenemedi.');
+    },
+
+    async getModerationLog() {
+      const { data, error } = await rpc('etut_admin_log');
+      return requireResult(data, error, 'İşlem geçmişi yüklenemedi.');
     },
 
     async requestPasswordReset(email, inviteToken) {
@@ -329,12 +301,12 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async listRooms() {
-      const { data, error } = await client.rpc('etut_list_rooms');
+      const { data, error } = await rpc('etut_list_rooms');
       return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
     },
 
     async createRoom(input) {
-      const { data, error } = await client.rpc('etut_create_room', {
+      const { data, error } = await rpc('etut_create_room', {
         p_name: input.name.trim(),
         p_subject: input.subject.trim(),
         p_capacity: input.capacity,
@@ -347,7 +319,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async joinRoom(input) {
-      const { data, error } = await client.rpc('etut_join_room', {
+      const { data, error } = await rpc('etut_join_room', {
         p_room_id: input.roomId ?? null,
         p_seat: input.seat ?? null,
         p_invite_token: input.inviteToken ?? null,
@@ -360,12 +332,12 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async leaveRoom(roomId) {
-      const { error } = await client.rpc('etut_leave_room', { p_room_id: roomId });
+      const { error } = await rpc('etut_leave_room', { p_room_id: roomId });
       checkRoomError(error, 'Odadan ayrılamadın. Tekrar dene.');
     },
 
     async getInvite(token) {
-      const { data, error } = await client.rpc('etut_get_invite', { p_token: token });
+      const { data, error } = await rpc('etut_get_invite', { p_token: token });
       checkRoomError(error, 'Davet bağlantısı kontrol edilemedi. Tekrar dene.');
       return data;
     },
@@ -375,22 +347,22 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async getRound(roomId) {
-      const { data, error } = await client.rpc('etut_get_round', { p_room_id: roomId });
+      const { data, error } = await rpc('etut_get_round', { p_room_id: roomId });
       return requireResult(data, error, 'Çalışma turu yüklenemedi. Tekrar dene.');
     },
 
     async startRound(roomId) {
-      const { data, error } = await client.rpc('etut_start_round', { p_room_id: roomId });
+      const { data, error } = await rpc('etut_start_round', { p_room_id: roomId });
       return requireResult(data, error, 'Çalışma turu başlatılamadı. Tekrar dene.');
     },
 
     async getChat(roomId) {
-      const { data, error } = await client.rpc('etut_get_chat', { p_room_id: roomId });
+      const { data, error } = await rpc('etut_get_chat', { p_room_id: roomId });
       return requireResult(data, error, 'Sohbet yüklenemedi. Tekrar dene.');
     },
 
     async sendMessage(roomId, body, messageId) {
-      const { error } = await client.rpc('etut_send_message', {
+      const { error } = await rpc('etut_send_message', {
         p_room_id: roomId,
         p_body: body,
         p_message_id: messageId,
@@ -399,7 +371,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async reportMessage(roomId, messageId) {
-      const { error } = await client.rpc('etut_report_message', {
+      const { error } = await rpc('etut_report_message', {
         p_room_id: roomId,
         p_message_id: messageId,
       });
@@ -407,7 +379,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async setChatBlock(roomId, userId, blocked) {
-      const { error } = await client.rpc('etut_set_chat_block', {
+      const { error } = await rpc('etut_set_chat_block', {
         p_room_id: roomId,
         p_user_id: userId,
         p_blocked: blocked,
@@ -416,12 +388,12 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async getPlaylist(roomId) {
-      const { data, error } = await client.rpc('etut_get_playlist', { p_room_id: roomId });
+      const { data, error } = await rpc('etut_get_playlist', { p_room_id: roomId });
       return requireResult(data, error, 'Müzik kuyruğu yüklenemedi. Tekrar dene.');
     },
 
     async addTrack(roomId, input) {
-      const { error } = await client.rpc('etut_add_track', {
+      const { error } = await rpc('etut_add_track', {
         p_room_id: roomId,
         p_provider: input.provider,
         p_media_id: input.mediaId,
@@ -431,12 +403,12 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async selectTrack(roomId, trackId) {
-      const { error } = await client.rpc('etut_select_track', { p_room_id: roomId, p_track_id: trackId });
+      const { error } = await rpc('etut_select_track', { p_room_id: roomId, p_track_id: trackId });
       checkRoomError(error, 'Oda parçası değiştirilemedi. Tekrar dene.');
     },
 
     async removeTrack(roomId, trackId) {
-      const { error } = await client.rpc('etut_remove_track', { p_room_id: roomId, p_track_id: trackId });
+      const { error } = await rpc('etut_remove_track', { p_room_id: roomId, p_track_id: trackId });
       checkRoomError(error, 'Parça kaldırılamadı. Tekrar dene.');
     },
 
@@ -445,17 +417,17 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async getProgress() {
-      const { data, error } = await client.rpc('etut_get_progress');
+      const { data, error } = await rpc('etut_get_progress');
       return requireResult(data, error, 'Çalışma özeti yüklenemedi. Tekrar dene.');
     },
 
     async setGoal(targetMinutes) {
-      const { data, error } = await client.rpc('etut_set_goal', { p_target_minutes: targetMinutes });
+      const { data, error } = await rpc('etut_set_goal', { p_target_minutes: targetMinutes });
       return requireResult(data, error, 'Çalışma hedefi kaydedilemedi. Tekrar dene.');
     },
 
     async getRoundProgress(roomId, round) {
-      const { data, error } = await client.rpc('etut_get_round_progress', {
+      const { data, error } = await rpc('etut_get_round_progress', {
         p_room_id: roomId,
         p_round: round,
       });
@@ -463,7 +435,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async completeRound(roomId, round) {
-      const { data, error } = await client.rpc('etut_complete_round', {
+      const { data, error } = await rpc('etut_complete_round', {
         p_room_id: roomId,
         p_round: round,
       });
@@ -471,7 +443,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async reviewPeer(roomId, round, userId, tag) {
-      const { error } = await client.rpc('etut_review_peer', {
+      const { error } = await rpc('etut_review_peer', {
         p_room_id: roomId,
         p_round: round,
         p_user_id: userId,

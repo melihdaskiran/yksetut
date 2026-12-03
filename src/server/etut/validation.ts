@@ -1,0 +1,65 @@
+import { z } from 'zod';
+import { privacyNoticeVersion } from '@/features/auth/profile-model';
+import type { EtutAction } from '@/features/rooms/rooms-contract';
+
+const empty = z.strictObject({});
+const id = z.uuid();
+const token = z.string().regex(/^[0-9a-f]{48}$/);
+const room = { p_room_id: id };
+const round = { ...room, p_round: z.int().min(1).max(2_147_483_647) };
+const password = z.string().max(72).nullable();
+
+export const validators = {
+  etut_get_profile: empty,
+  etut_complete_profile: z.strictObject({
+    p_username: z.string().regex(/^[a-z0-9_]{3,24}$/),
+    p_age: z.int().min(1).max(120),
+    p_notice_version: z.literal(privacyNoticeVersion),
+  }),
+  etut_is_admin: empty,
+  etut_admin_summary: empty,
+  etut_admin_members: z.strictObject({ p_search: z.string().max(160), p_offset: z.int().min(0).max(2_147_483_647) }),
+  etut_admin_set_ban: z.strictObject({ p_user_id: id, p_banned: z.boolean() }),
+  etut_admin_log: empty,
+  etut_list_rooms: empty,
+  etut_create_room: z.strictObject({
+    p_name: z.string().min(2).max(80),
+    p_subject: z.string().min(1).max(80),
+    p_capacity: z.int().min(2).max(50),
+    p_visibility: z.enum(['private', 'public']),
+    p_work_minutes: z.int().min(5).max(120),
+    p_break_minutes: z.int().min(1).max(30),
+    p_password: password,
+  }),
+  etut_join_room: z.strictObject({
+    p_room_id: id.nullable(),
+    p_seat: z.int().min(1).max(50).nullable(),
+    p_invite_token: token.nullable(),
+    p_password: password,
+  }),
+  etut_leave_room: z.strictObject(room),
+  etut_get_invite: z.strictObject({ p_token: token }),
+  etut_get_round: z.strictObject(room),
+  etut_start_round: z.strictObject(room),
+  etut_get_chat: z.strictObject(room),
+  etut_send_message: z.strictObject({ ...room, p_body: z.string().min(1).max(1_000), p_message_id: id }),
+  etut_report_message: z.strictObject({ ...room, p_message_id: id }),
+  etut_set_chat_block: z.strictObject({ ...room, p_user_id: id, p_blocked: z.boolean() }),
+  etut_get_playlist: z.strictObject(room),
+  etut_add_track: z.strictObject({
+    ...room, p_provider: z.enum(['youtube', 'spotify']),
+    p_media_id: z.string().regex(/^[A-Za-z0-9_-]{11,22}$/), p_title: z.string().min(1).max(160),
+  }),
+  etut_select_track: z.strictObject({ ...room, p_track_id: id.nullable() }),
+  etut_remove_track: z.strictObject({ ...room, p_track_id: id }),
+  etut_get_progress: empty,
+  etut_set_goal: z.strictObject({ p_target_minutes: z.int().min(5).max(600) }),
+  etut_get_round_progress: z.strictObject(round),
+  etut_complete_round: z.strictObject(round),
+  etut_review_peer: z.strictObject({ ...round, p_user_id: id, p_tag: z.enum(['on-time', 'focused', 'helpful']) }),
+} satisfies Record<EtutAction, z.ZodType>;
+
+export function getAction(segment: string): EtutAction | null {
+  const action = 'etut_' + segment.replaceAll('-', '_');
+  return /^[a-z]+(-[a-z]+)*$/.test(segment) && Object.hasOwn(validators, action) ? action as EtutAction : null;
+}

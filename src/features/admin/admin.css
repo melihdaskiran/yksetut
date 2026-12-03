@@ -1,0 +1,260 @@
+.admin-shell {
+  min-height: 100dvh;
+  background: radial-gradient(ellipse at top right, #211d48, transparent 58%), var(--background);
+  color: var(--foreground);
+}
+
+.admin-wrap {
+  display: grid;
+  gap: 18px;
+  width: min(1160px, calc(100% - 32px));
+  margin-inline: auto;
+  padding-block: clamp(22px, 4vw, 44px) 55px;
+  font-family: var(--body);
+}
+
+.admin-wrap .admin-back {
+  width: fit-content;
+  color: var(--primary);
+}
+
+.admin-heading,
+.admin-wrap .admin-panel-header,
+.admin-search,
+.admin-wrap .admin-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.admin-heading h1,
+.admin-access-card h1 {
+  margin: 0;
+  font: 800 clamp(30px, 5vw, 49px)/1.05 var(--display);
+  letter-spacing: -0.045em;
+}
+
+.admin-heading h1,
+.admin-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-heading h1 svg,
+.admin-panel h2 svg,
+.admin-stat dt svg {
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+
+.admin-heading p {
+  margin: 7px 0 0;
+}
+
+.admin-heading p,
+.admin-panel small,
+.admin-pagination,
+.admin-empty,
+.admin-access-card p {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.admin-error,
+.admin-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.admin-error {
+  border-color: color-mix(in srgb, var(--destructive), var(--border) 45%);
+  background: color-mix(in srgb, var(--destructive) 18%, var(--card));
+  color: #ffc3bc;
+}
+
+.admin-notice {
+  border-color: color-mix(in srgb, var(--primary), var(--border) 75%);
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  color: var(--primary);
+}
+
+.admin-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.admin-wrap .admin-stat {
+  gap: 5px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.admin-stat dt {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.admin-stat dd {
+  margin: 0;
+  color: var(--primary);
+  font: 750 29px/1.2 var(--display);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-wrap .admin-panel {
+  gap: 0;
+  min-width: 0;
+  padding-block: 0;
+}
+
+.admin-wrap .admin-panel-header {
+  padding: 15px 18px;
+}
+
+.admin-panel h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.admin-search {
+  justify-content: flex-start;
+}
+
+.admin-search input {
+  width: min(248px, 54vw);
+}
+
+.admin-table-scroll {
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.admin-table-scroll table {
+  width: 100%;
+  min-width: 561px;
+  border-collapse: collapse;
+}
+
+.admin-table-scroll :is(th, td) {
+  border-top: 1px solid var(--border);
+  padding: 11px 12px;
+  text-align: left;
+}
+
+.admin-table-scroll :is(th, td):first-child {
+  padding-inline-start: 18px;
+}
+
+.admin-table-scroll :is(th, td):last-child {
+  padding-inline-end: 18px;
+}
+
+.admin-table-scroll thead {
+  background: color-mix(in srgb, var(--secondary) 65%, var(--card));
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.admin-table-scroll tbody :is(th, td) {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.admin-table-scroll tbody tr:hover {
+  background: color-mix(in srgb, var(--secondary) 42%, var(--card));
+}
+
+.admin-table-scroll small {
+  display: block;
+  font-weight: 400;
+}
+
+.admin-wrap .admin-pagination {
+  justify-content: flex-end;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+}
+
+.admin-pagination > span {
+  margin-inline-end: auto;
+}
+
+.admin-wrap .admin-empty,
+.admin-wrap .admin-audit-content {
+  margin: 0;
+  padding: 0 18px 14px;
+}
+
+.admin-audit-content .admin-empty {
+  padding: 0;
+}
+
+.admin-audit {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.admin-audit li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.admin-audit p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.admin-access-card {
+  width: min(100%, 500px);
+}
+
+.admin-access-card [data-slot="card-content"] {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+
+@media (max-width: 920px) {
+  .admin-stat-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 550px) {
+  .admin-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-panel-header .admin-search {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .admin-search input {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+  }
+}

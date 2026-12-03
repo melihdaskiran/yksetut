@@ -5,11 +5,20 @@ import { getSupabaseConfig } from './src/features/auth/supabase-config';
 const config: NextConfig = {
   poweredByHeader: false,
   async headers() {
+    const policy = [
+      "base-uri 'self'",
+      "form-action 'self'",
+      "object-src 'none'",
+      'frame-src https://www.youtube-nocookie.com',
+    ];
+    if (process.env.VERCEL_ENV === 'production') policy.push("frame-ancestors 'none'");
     return [{
       source: '/:path*',
       headers: [
         { key: 'Referrer-Policy', value: 'no-referrer' },
         { key: 'X-Content-Type-Options', value: 'nosniff' },
+        { key: 'Content-Security-Policy', value: policy.join('; ') },
+        { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=()' },
       ],
     }];
   },

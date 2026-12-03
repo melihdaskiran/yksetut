@@ -1,10 +1,15 @@
+import { ArrowLeft, Globe, LockKeyhole, Timer, Waves } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { formatRemaining, getRoundState } from './model';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { formatRemaining, getRoundState, isSeatTaken } from './model';
 import type { Room } from './model';
 import { BreakChat } from './break-chat';
 import { PeerReview } from './peer-review';
 import { RoomPlaylistPanel } from './room-playlist';
+import { StudyTable } from './study-table';
 import { useSharedSession } from './use-shared-session';
 import './rooms.css';
 
@@ -12,6 +17,8 @@ type StudyRoomProps = {
   room: Room;
   onLeave: () => void;
   seatLabel?: string;
+  ownSeat?: number;
+  username?: string;
   shared?: { accountId: string; canStart: boolean };
   leavePending?: boolean;
 };
@@ -52,7 +59,7 @@ function createRain(context: AudioContext) {
   source.start();
 }
 
-export function StudyRoom({ room, onLeave, seatLabel, shared, leavePending = false }: StudyRoomProps) {
+export function StudyRoom({ room, onLeave, seatLabel, ownSeat = 1, username, shared, leavePending = false }: StudyRoomProps) {
   const titleId = useId();
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -72,6 +79,8 @@ export function StudyRoom({ room, onLeave, seatLabel, shared, leavePending = fal
   const ready = !shared || Boolean(session.timer);
   const canStart = ready && (!shared || shared.canStart);
   const clockLabel = ready ? phaseLabels[phase] : (session.error ? 'Sayaç yüklenemedi' : 'Sayaç yükleniyor…');
+  const occupiedSeats = room.occupiedSeats ?? Array.from({ length: room.capacity }, (_, index) => index + 1)
+    .filter(seat => isSeatTaken(room, seat));
 
   useEffect(() => {
     if (shared || !running) return;
@@ -131,65 +140,68 @@ export function StudyRoom({ room, onLeave, seatLabel, shared, leavePending = fal
 
   return (
     <main className="study-room" aria-labelledby={titleId}>
-      <button className="room-button room-button-quiet room-back-button" type="button" disabled={leavePending} onClick={onLeave}>
-        <span aria-hidden="true">←</span> Haritaya dön
-      </button>
+      <Button variant="outline" className="room-button room-button-quiet room-back-button" type="button" disabled={leavePending} onClick={onLeave}>
+        <ArrowLeft aria-hidden="true" /> Haritaya dön
+      </Button>
 
       <header className="study-room-header">
         <div>
           <p>{room.subject}</p>
           <h1 id={titleId}>{room.name}</h1>
         </div>
-        <span className="study-room-visibility">{room.visibility === 'private' ? 'Özel oda' : 'Herkese açık'}</span>
+        <Badge variant="outline" className="study-room-visibility">
+          {room.visibility === 'private' ? <><LockKeyhole aria-hidden="true" /> Özel oda</> : <><Globe aria-hidden="true" /> Herkese açık</>}
+        </Badge>
       </header>
 
       <div className="study-room-grid">
-        <div className={`study-timer study-timer-${phase}`}>
+        <StudyTable
+          capacity={room.capacity}
+          occupiedSeats={occupiedSeats}
+          ownSeat={ownSeat}
+          username={username}
+          seatLabel={seatLabel}
+          currentPhase={phase}
+        />
+
+        <Card className={`study-timer study-timer-${phase}`}>
           <div className="study-timer-info">
-            <span role="status">{clockLabel}</span>
-            {round > 0 && <span>Tur {round}</span>}
+            <h2><Timer size={17} aria-hidden="true" /> {shared ? 'Ortak sayaç' : 'Çalışma sayacı'}</h2>
+            {round > 0 && <Badge variant="outline" className="study-timer-round">Tur {round}</Badge>}
           </div>
-          {shared && <p className="study-timer-note">Ortak sayaç</p>}
           <div className="study-timer-ring" style={{ '--room-progress': `${progress * 100}%` } as CSSProperties}>
             <div className="study-timer-face">
               <span className="study-timer-time" role="timer" aria-label="Kalan süre">{ready ? formatRemaining(remainingMs) : '--:--'}</span>
               <span>{workMinutes} dk odak · {breakMinutes} dk mola</span>
             </div>
           </div>
-          {running ? (
-            <p className="study-timer-note">
-              {phase === 'focus' ? 'Mola otomatik başlayacak.' : 'Mola sonunda bu tur tamamlanır.'}
-            </p>
-          ) : canStart ? (
-            <button className="room-button room-button-primary" type="button" onClick={startRound} disabled={session.starting}>
-              {phase === 'finished' ? 'Yeni tur başlat' : 'Odaklanmayı başlat'}
-            </button>
-          ) : ready && <p className="study-timer-note">Oda sahibinin turu başlatması bekleniyor.</p>}
+          <div className="study-timer-actions">
+            <Badge variant="outline" className="study-timer-phase" role="status">{clockLabel}</Badge>
+            {running ? (
+              <p className="study-timer-note">
+                {phase === 'focus' ? 'Mola otomatik başlayacak.' : 'Mola sonunda bu tur tamamlanır.'}
+              </p>
+            ) : canStart ? (
+              <Button className="room-button room-button-primary" type="button" onClick={startRound} disabled={session.starting}>
+                {phase === 'finished' ? 'Yeni tur başlat' : 'Odaklanmayı başlat'}
+              </Button>
+            ) : ready && <p className="study-timer-note">Oda sahibinin turu başlatması bekleniyor.</p>}
+          </div>
           {session.error && (
             <div className="study-timer-error">
               <p className="room-error" role="alert">{session.error}</p>
-              <button className="room-button room-button-quiet" type="button" onClick={() => { void session.refreshRound(); }}>Sayacı yenile</button>
+              <Button variant="outline" className="room-button room-button-quiet" type="button" onClick={() => { void session.refreshRound(); }}>Sayacı yenile</Button>
             </div>
           )}
-        </div>
+        </Card>
+      </div>
 
+      <div className="study-room-tools">
         <aside className="study-room-sidebar" aria-label="Oda bilgileri">
-          <div className="study-side-card">
-            <div className="study-side-heading">
-              <h2>Katılımcılar</h2>
-              <span>{shared ? room.participants : 1} / {room.capacity}</span>
-            </div>
-            <div className="study-person">
-              <span className="study-person-avatar" aria-hidden="true">S</span>
-              <div>
-                <span>Sen</span>
-                {seatLabel && <small>{seatLabel}</small>}
-              </div>
-            </div>
-          </div>
-          <div className="study-side-card">
-            <h2>Ortam sesi</h2>
-            <button
+          <Card className="study-side-card">
+            <h2><Waves size={17} aria-hidden="true" /> Ortam sesi</h2>
+            <Button
+              variant="outline"
               className="room-button room-button-quiet study-audio-button"
               type="button"
               aria-pressed={rainState === 'on'}
@@ -197,9 +209,9 @@ export function StudyRoom({ room, onLeave, seatLabel, shared, leavePending = fal
               onClick={toggleRain}
             >
               {rainState === 'on' ? 'Yağmur sesi · Açık' : 'Yağmur sesi · Kapalı'}
-            </button>
+            </Button>
             {rainError && <p className="room-error" role="alert">Yağmur sesi açılamadı.</p>}
-          </div>
+          </Card>
           {shared && (
             <BreakChat
               key={round}
@@ -222,18 +234,18 @@ export function StudyRoom({ room, onLeave, seatLabel, shared, leavePending = fal
             />
           )}
         </aside>
+        <RoomPlaylistPanel
+          playlist={session.music.playlist}
+          error={session.music.error}
+          pending={session.music.pending}
+          canManage={!shared || shared.canStart}
+          onRefresh={session.music.refresh}
+          onAdd={session.music.addTrack}
+          onSelect={session.music.selectTrack}
+          onRemove={session.music.removeTrack}
+          getStartSeconds={session.music.getStartSeconds}
+        />
       </div>
-      <RoomPlaylistPanel
-        playlist={session.music.playlist}
-        error={session.music.error}
-        pending={session.music.pending}
-        canManage={!shared || shared.canStart}
-        onRefresh={session.music.refresh}
-        onAdd={session.music.addTrack}
-        onSelect={session.music.selectTrack}
-        onRemove={session.music.removeTrack}
-        getStartSeconds={session.music.getStartSeconds}
-      />
     </main>
   );
 }

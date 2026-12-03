@@ -13,10 +13,7 @@
   border-radius: 18px;
   background: var(--playlist-panel);
   color: var(--playlist-text);
-}
-
-.study-room > .room-playlist {
-  margin-block-start: 16px;
+  container: room-playlist / inline-size;
 }
 
 .room-playlist-header,
@@ -286,7 +283,7 @@
   border-color: #ffacb4;
 }
 
-@media (max-width: 720px) {
+@container room-playlist (max-width: 475px) {
   .room-playlist-grid {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { AccessDialog } from './access-dialog';
 import { accessError } from './access-error';
 
@@ -49,15 +51,15 @@ export function InviteDialog({ invite, onJoin, onClose }: InviteDialogProps) {
         {invite.requiresPassword && (
           <label className="room-field">
             <span>Oda parolası</span>
-            <input name="roomPassword" type="password" ref={passwordRef} autoComplete="off" required disabled={busy} />
+            <Input name="roomPassword" type="password" ref={passwordRef} autoComplete="off" required disabled={busy} />
           </label>
         )}
         {error && <p className="room-error" role="alert">{error}</p>}
         <div className="room-modal-actions">
-          <button className="room-button room-button-quiet" type="button" onClick={onClose} disabled={busy}>Vazgeç</button>
-          <button className="room-button room-button-primary" type="submit" disabled={busy} ref={joinRef}>
+          <Button variant="outline" className="room-button room-button-quiet" type="button" onClick={onClose} disabled={busy}>Vazgeç</Button>
+          <Button className="room-button room-button-primary" type="submit" disabled={busy} ref={joinRef}>
             {busy ? 'Katılınıyor…' : 'Odaya katıl'}
-          </button>
+          </Button>
         </div>
       </form>
     </AccessDialog>

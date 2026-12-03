@@ -1,0 +1,75 @@
+import 'server-only';
+
+import { createClient } from '@supabase/supabase-js';
+import { getSupabaseConfig } from '@/features/auth/supabase-config';
+import type { EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
+import { RequestBodyError, readJson } from './body';
+import { getAction, validators } from './validation';
+
+const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
+const forbidden = new Set([
+  'etut_admin_required', 'etut_admin_protected', 'etut_member_banned', 'etut_profile_required', 'etut_email_unverified',
+]);
+const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+
+function reply(data: unknown, message: string | null = null, status = 200) {
+  return Response.json({ data, error: message ? { message } : null }, { status, headers: securityHeaders });
+}
+
+function matchesRequestOrigin(request: Request, origin: string) {
+  const url = new URL(request.url);
+  // Next.js can normalize the request URL to its internal listener address.
+  const host = request.headers.get('host') ?? url.host;
+  const forwardedProtocol = request.headers.get('x-forwarded-proto');
+  const protocol = process.env.VERCEL === '1' || forwardedProtocol === 'https' ? 'https:' : url.protocol;
+  if (!host || /[^a-z\d.:[\]-]/i.test(host)) return false;
+  return URL.parse(`${protocol}//${host}`)?.origin === origin;
+}
+
+export async function runAction(request: Request, segment: string): Promise<Response> {
+  const action = getAction(segment);
+  if (!action) return reply(null, 'etut_action_not_found', 404);
+
+  const origin = request.headers.get('origin');
+  if (origin && !matchesRequestOrigin(request, origin)) {
+    return reply(null, 'etut_origin_forbidden', 403);
+  }
+
+  const authorization = request.headers.get('authorization') ?? '';
+  const token = authorization.length <= 8_192 ? authHeader.exec(authorization)?.[1] : undefined;
+  if (!token) return reply(null, 'etut_auth_required', 401);
+
+  let input: unknown;
+  try {
+    input = await readJson(request);
+  } catch (error) {
+    return reply(null, 'etut_invalid_request', error instanceof RequestBodyError ? error.status : 400);
+  }
+  const parsed = validators[action].safeParse(input);
+  if (!parsed.success) return reply(null, 'etut_invalid_request', 400);
+
+  const config = getSupabaseConfig(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+  if (!config) return reply(null, 'etut_api_unavailable', 503);
+
+  try {
+    const db = createClient<RoomsDatabase>(config.url, config.key, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: { headers: { Authorization: authorization } },
+    });
+    const auth = await db.auth.getUser(token);
+    if (auth.error || !auth.data.user) return reply(null, 'etut_auth_required', 401);
+
+    if (action.startsWith('etut_admin_')) {
+      const admin = await db.rpc('etut_is_admin');
+      if (admin.error) return reply(null, 'etut_api_unavailable', 503);
+      if (admin.data !== true) return reply(null, 'etut_admin_required', 403);
+    }
+
+    const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
+    if (!error) return reply(data);
+    const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
+    return reply(null, code, forbidden.has(code) ? 403 : 400);
+  } catch {
+    return reply(null, 'etut_api_unavailable', 503);
+  }
+}

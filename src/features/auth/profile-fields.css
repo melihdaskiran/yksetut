@@ -1,0 +1,110 @@
+.profile-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.profile-fields-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(70px, 25%);
+  align-items: start;
+  gap: 6px 10px;
+}
+
+.profile-field-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--auth-muted, #aaa4c0);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.profile-privacy {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  padding: 10px 11px;
+  border: 1px solid var(--auth-line, #36324e);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--auth-line, #36324e) 22%, transparent);
+}
+
+.profile-privacy [data-slot="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  cursor: pointer;
+}
+
+.profile-privacy [data-slot="checkbox"]:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.profile-privacy-copy {
+  display: grid;
+  gap: 3px;
+  color: var(--auth-text, #f4f0ff);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.profile-privacy-copy label {
+  cursor: pointer;
+}
+
+.profile-privacy-error {
+  grid-column: 2;
+  margin: 0;
+  color: #ffcbc9;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.profile-privacy-copy a {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 4px;
+  min-height: 27px;
+  color: var(--auth-accent, #e8fd57);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.profile-completion {
+  --auth-text: var(--et-text, #f4f0ff);
+  --auth-muted: var(--et-muted, #aaa4c0);
+  --auth-line: var(--et-line, #36324e);
+  --auth-accent: var(--et-accent, #e8fd57);
+  --auth-ink: var(--et-accent-ink, #171724);
+  --auth-display: var(--et-display, "Bricolage Grotesque", "Trebuchet MS", Arial, sans-serif);
+  display: grid;
+  place-items: start center;
+  min-width: 0;
+  padding: clamp(22px, 7vw, 72px) 16px;
+}
+
+.profile-completion-card {
+  display: grid;
+  gap: 20px;
+  width: min(100%, 490px);
+  min-width: 0;
+  padding: clamp(18px, 5vw, 33px);
+  border: 1px solid var(--auth-line);
+  border-radius: 19px;
+  background: var(--et-panel, #19162f);
+  box-shadow: 0 24px 70px #07061644;
+}
+
+.profile-completion .auth-heading h1 {
+  font-size: clamp(27px, 5vw, 37px);
+}
+
+.profile-completion .auth-submit {
+  font-size: 14px;
+  font-weight: 800;
+}

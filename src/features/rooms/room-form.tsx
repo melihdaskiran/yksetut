@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { accessError } from './access-error';
 import { validateRoom } from './model';
 import type { RoomInput } from './model';
@@ -96,23 +98,23 @@ export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false 
       <form className="room-modal-content" onSubmit={submit} onChange={() => setError(null)} aria-busy={busy}>
         <div className="room-modal-header">
           <h2 id={titleId}>Oda oluştur</h2>
-          <button className="room-close-button" type="button" aria-label="Kapat" onClick={onClose} disabled={busy}>
+          <Button variant="ghost" size="icon" className="room-close-button" type="button" aria-label="Kapat" onClick={onClose} disabled={busy}>
             ×
-          </button>
+          </Button>
         </div>
 
         <label className="room-field">
           <span>Oda adı</span>
-          <input ref={nameRef} name="name" required minLength={2} maxLength={80} placeholder="Gece matematik etüdü" disabled={busy} />
+          <Input ref={nameRef} name="name" required minLength={2} maxLength={80} placeholder="Gece matematik etüdü" disabled={busy} />
         </label>
         <div className="room-form-grid">
           <label className="room-field">
             <span>Ders veya konu</span>
-            <input name="subject" required maxLength={80} placeholder="Matematik" disabled={busy} />
+            <Input name="subject" required maxLength={80} placeholder="Matematik" disabled={busy} />
           </label>
           <label className="room-field">
             <span>Kapasite</span>
-            <input name="capacity" type="number" min={2} max={50} step={1} defaultValue={6} required disabled={busy} />
+            <Input name="capacity" type="number" min={2} max={50} step={1} defaultValue={6} required disabled={busy} />
           </label>
         </div>
 
@@ -133,7 +135,7 @@ export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false 
         {allowInvitePassword && privateRoom && (
           <div className="room-field">
             <label htmlFor={passwordId}>Oda parolası <small>İsteğe bağlı</small></label>
-            <input id={passwordId} name="roomPassword" type="password" autoComplete="new-password" aria-describedby={passwordHintId} disabled={busy} />
+            <Input id={passwordId} name="roomPassword" type="password" autoComplete="new-password" aria-describedby={passwordHintId} disabled={busy} />
             <small id={passwordHintId}>Katılanlardan davet bağlantısına ek olarak bu parola istenir.</small>
           </div>
         )}
@@ -158,21 +160,21 @@ export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false 
           <div className="room-form-grid room-form-grid-even">
             <label className="room-field">
               <span>Odak (dk)</span>
-              <input name="workMinutes" type="number" min={5} max={120} step={1} defaultValue={25} required disabled={busy} />
+              <Input name="workMinutes" type="number" min={5} max={120} step={1} defaultValue={25} required disabled={busy} />
             </label>
             <label className="room-field">
               <span>Mola (dk)</span>
-              <input name="breakMinutes" type="number" min={1} max={30} step={1} defaultValue={5} required disabled={busy} />
+              <Input name="breakMinutes" type="number" min={1} max={30} step={1} defaultValue={5} required disabled={busy} />
             </label>
           </div>
         )}
 
         {error && <p className="room-error" role="alert">{error}</p>}
         <div className="room-modal-actions">
-          <button className="room-button room-button-quiet" type="button" onClick={onClose} disabled={busy}>Vazgeç</button>
-          <button className="room-button room-button-primary" type="submit" disabled={busy}>
+          <Button variant="outline" className="room-button room-button-quiet" type="button" onClick={onClose} disabled={busy}>Vazgeç</Button>
+          <Button className="room-button room-button-primary" type="submit" disabled={busy}>
             {busy ? 'Oluşturuluyor…' : 'Odayı oluştur'}
-          </button>
+          </Button>
         </div>
       </form>
     </dialog>

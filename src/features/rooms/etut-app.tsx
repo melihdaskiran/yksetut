@@ -14,6 +14,7 @@ import {
   List,
   LockKeyhole,
   Plus,
+  Shield,
   SwatchBook,
   Trophy,
   UsersRound,
@@ -22,8 +23,13 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 
 import { accountPath, readInvite, salonPath } from "../auth/auth-navigation";
+import { ProfileCompletion } from "../auth/profile-completion";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
@@ -150,6 +156,9 @@ export default function EtutApp() {
   const isCompact = useSyncExternalStore(subscribeToViewport, () => window.matchMedia(narrowViewport).matches, () => false);
   const inviteToken = useSyncExternalStore(subscribeToInvite, readInviteToken, () => null);
   const directory = useRoomDirectory(inviteToken);
+  const { accountProfile } = directory;
+  const profileState = accountProfile.state;
+  const profileBlocked = Boolean(directory.account && profileState.status !== "ready");
 
   useEffect(() => {
     if (!showThemes) return;
@@ -174,7 +183,7 @@ export default function EtutApp() {
   const joinedDesk = publicRooms.findIndex((room) => room.id === joinedRoom?.id);
   const accessPending = directory.configured && directory.account === undefined;
   const showingProgress = Boolean(directory.account && progressAccount === directory.account.id && !joinedRoom);
-  const canCreate = !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
+  const canCreate = !profileBlocked && !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
     "--et-tone": theme.background,
     "--et-accent": theme.accent,
@@ -274,16 +283,17 @@ export default function EtutApp() {
           <p className="etut-top-caption">YKS çalışma alanı</p>
           <div className="etut-top-actions">
             <div className="etut-theme">
-              <button
+              <Button
                 type="button"
                 className="etut-theme-trigger"
+                variant="outline"
                 aria-expanded={showThemes}
                 aria-controls="etut-themes"
                 onClick={() => setShowThemes(!showThemes)}
               >
                 <SwatchBook size={16} aria-hidden="true" />
                 <span>Tema</span>
-              </button>
+              </Button>
               {showThemes && (
                 <div id="etut-themes" className="etut-theme-picker" aria-label="Renk paleti">
                   {themes.map((choice) => (
@@ -297,22 +307,29 @@ export default function EtutApp() {
               )}
             </div>
             {directory.configured && !accessPending && !directory.account && (
-              <Link className="etut-theme-trigger" href={accountPath("/giris", inviteToken)}>Giriş yap</Link>
+              <Button asChild variant="outline" className="etut-theme-trigger">
+                <Link href={accountPath("/giris", inviteToken)}>Giriş yap</Link>
+              </Button>
             )}
             {directory.account && (
-              <button type="button" className="etut-theme-trigger" disabled={pending} onClick={signOut}>
+              <Button type="button" variant="ghost" className="etut-theme-trigger" disabled={pending} onClick={signOut}>
                 Çıkış yap
-              </button>
+              </Button>
             )}
-            {directory.account && !joinedRoom && !showingProgress && (
-              <button type="button" className="etut-theme-trigger" onClick={() => setProgressAccount(directory.account?.id ?? null)}>
+            {accountProfile.isAdmin && (
+              <Button asChild variant="outline" className="etut-theme-trigger">
+                <Link href="/yonetim"><Shield size={16} aria-hidden="true" /> Yönetim</Link>
+              </Button>
+            )}
+            {directory.account && !profileBlocked && !joinedRoom && !showingProgress && (
+              <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccount(directory.account?.id ?? null)}>
                 <Trophy size={16} aria-hidden="true" /> İlerleme
-              </button>
+              </Button>
             )}
             {canCreate && (
-              <button type="button" className="etut-create-button" onClick={() => setShowCreate(true)}>
+              <Button type="button" className="etut-create-button" onClick={() => setShowCreate(true)}>
                 <Plus size={17} aria-hidden="true" /> Oda kur
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -330,16 +347,29 @@ export default function EtutApp() {
       {inviteToken && !directory.configured && (
         <div className="etut-notice" role="status">Bu daveti açmak için Supabase bağlantısı gerekli.</div>
       )}
-      {inviteToken && directory.account && !directory.invite && (
+      {!profileBlocked && inviteToken && directory.account && !directory.invite && (
         <div className="etut-notice" role="status">Davet yükleniyor…</div>
       )}
-      {directory.invite && !directory.invite.invite && (
+      {!profileBlocked && directory.invite && !directory.invite.invite && (
         <div className="etut-notice" role="alert">
           {directory.invite.error || "Bu davet bağlantısı geçersiz."}
           <button type="button" onClick={clearInvite}>Kapat</button>
         </div>
       )}
-      {joinedRoom ? (
+      {profileBlocked ? (
+        profileState.status === "missing" ? (
+          <ProfileCompletion key={directory.account?.id} onComplete={accountProfile.complete} />
+        ) : (
+          <main className="etut-main">
+            {profileState.status === "error" ? (
+              <div className="etut-notice" role="alert">
+                {profileState.message}
+                <button type="button" onClick={() => { void accountProfile.refresh(); }}>Tekrar dene</button>
+              </div>
+            ) : <p role="status">Profil yükleniyor…</p>}
+          </main>
+        )
+      ) : joinedRoom ? (
         <>
           {activeRoom?.inviteToken && <InviteLink token={activeRoom.inviteToken} />}
           <StudyRoom
@@ -351,6 +381,8 @@ export default function EtutApp() {
               accountId: directory.account.id,
               canStart: activeRoom.ownerId === directory.account.id,
             } : undefined}
+            ownSeat={joinedSeat ?? 1}
+            username={profileState.status === "ready" ? profileState.profile.username : undefined}
             seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
           />
         </>
@@ -358,24 +390,24 @@ export default function EtutApp() {
         <ProgressView onClose={() => setProgressAccount(null)} />
       ) : (
         <main className="etut-main">
-          <div className="etut-heading">
+          <header className="etut-heading">
             <div>
               <h1>Etüt salonu<span aria-hidden="true">.</span></h1>
               <p>Bir sandalye seç ve etüde katıl.</p>
             </div>
             <div className="etut-overview">
-              <div className="etut-overview-metric"><span className="etut-status-dot" /> <strong>{publicRooms.length}</strong> açık oda</div>
-              <div className="etut-overview-metric"><Armchair size={15} aria-hidden="true" /> <strong>{openSeats}</strong> boş sandalye</div>
+              <Badge variant="outline" className="etut-overview-metric"><span className="etut-status-dot" aria-hidden="true" /> <strong>{publicRooms.length}</strong> açık oda</Badge>
+              <Badge variant="outline" className="etut-overview-metric"><Armchair size={15} aria-hidden="true" /> <strong>{openSeats}</strong> boş sandalye</Badge>
             </div>
-          </div>
+          </header>
 
           <section className="etut-workspace" aria-label="Etüt odalarını bul">
-            <div className="etut-map-section">
+            <Card className="etut-map-section">
               <div className="etut-map-header">
                 <h2><Compass size={17} aria-hidden="true" /> Salon planı</h2>
                 <div className="etut-view-tabs" aria-label="Görünüm" role="group">
-                  <button type="button" onClick={() => setManualView("map")} aria-pressed={view === "map"}><Layers3 size={15} aria-hidden="true" /> Plan</button>
-                  <button type="button" onClick={() => setManualView("list")} aria-pressed={view === "list"}><List size={15} aria-hidden="true" /> Liste</button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setManualView("map")} aria-pressed={view === "map"}><Layers3 size={15} aria-hidden="true" /> Plan</Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setManualView("list")} aria-pressed={view === "list"}><List size={15} aria-hidden="true" /> Liste</Button>
                 </div>
               </div>
               {view === "map" ? (
@@ -437,7 +469,7 @@ export default function EtutApp() {
                 ) : <span />}
                 <span className="etut-sample-note">{directory.configured ? "Ortak odalar" : "Prototip · Örnek odalar"}</span>
               </div>
-            </div>
+            </Card>
 
             <aside className="etut-selection" aria-label="Seçilen oda">
               <AnimatePresence mode="wait" initial={false}>
@@ -470,8 +502,8 @@ export default function EtutApp() {
         </main>
       )}
 
-      {showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
-      {directory.invite?.invite && (
+      {!profileBlocked && showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
+      {!profileBlocked && directory.invite?.invite && (
         <InviteDialog invite={directory.invite.invite} onJoin={acceptInvite} onClose={clearInvite} />
       )}
     </div>
@@ -492,68 +524,69 @@ function RoomDetails({ room, deskLabel, seat, showSeatPicker, pending, onSelectS
   const reduceMotion = useReducedMotion();
   return (
     <motion.div
-      className="etut-room-detail"
       initial={reduceMotion ? false : { opacity: 0, y: 5 }}
       animate={{ opacity: 1, y: 0 }}
       exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
       transition={{ duration: 0.15 }}
     >
-      <div className="etut-detail-topline">
-        {deskLabel ? (
-          <span>MASA {deskLabel}</span>
-        ) : (
-          <span><LockKeyhole size={13} aria-hidden="true" /> ÖZEL ODA</span>
+      <Card className="etut-room-detail">
+        <div className="etut-detail-topline">
+          {deskLabel ? (
+            <span>MASA {deskLabel}</span>
+          ) : (
+            <span><LockKeyhole size={13} aria-hidden="true" /> ÖZEL ODA</span>
+          )}
+          <Badge variant="outline" data-phase={room.status} className="etut-phase"><i aria-hidden="true" /> {phaseLabels[room.status]}</Badge>
+        </div>
+        <div className="etut-detail-heading" aria-live="polite">
+          <h2>{room.name}</h2>
+          <p>{room.subject}</p>
+        </div>
+
+        <div className="etut-capacity">
+          <div className="etut-capacity-label">
+            <span><UsersRound size={16} aria-hidden="true" /> Katılımcılar</span>
+            <strong>{room.participants} / {room.capacity}</strong>
+          </div>
+          <progress max={room.capacity} value={room.participants} aria-label="Oda doluluğu" />
+        </div>
+
+        <dl className="etut-room-rhythm">
+          <div><dt><Clock3 size={15} aria-hidden="true" /> Çalışma</dt><dd>{room.workMinutes} dk</dd></div>
+          <div><dt><Coffee size={15} aria-hidden="true" /> Mola</dt><dd>{room.breakMinutes} dk</dd></div>
+        </dl>
+
+        {showSeatPicker && deskLabel && seat !== null && (
+          <div className="etut-list-seat-picker" aria-label="Boş sandalyeler" role="group">
+            {openSeatsFor(room).map((chairNumber) => {
+              const label = `${deskLabel}${chairNumber}`;
+              return (
+                <button
+                  key={chairNumber}
+                  type="button"
+                  aria-pressed={seat === chairNumber}
+                  aria-label={`${label} sandalyesi`}
+                  onClick={() => onSelectSeat(chairNumber)}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         )}
-        <span data-phase={room.status} className="etut-phase"><i /> {phaseLabels[room.status]}</span>
-      </div>
-      <div className="etut-detail-heading" aria-live="polite">
-        <h2>{room.name}</h2>
-        <p>{room.subject}</p>
-      </div>
 
-      <div className="etut-capacity">
-        <div className="etut-capacity-label">
-          <span><UsersRound size={16} aria-hidden="true" /> Katılımcılar</span>
-          <strong>{room.participants} / {room.capacity}</strong>
-        </div>
-        <progress max={room.capacity} value={room.participants} aria-label="Oda doluluğu" />
-      </div>
-
-      <dl className="etut-room-rhythm">
-        <div><dt><Clock3 size={15} aria-hidden="true" /> Çalışma</dt><dd>{room.workMinutes} dk</dd></div>
-        <div><dt><Coffee size={15} aria-hidden="true" /> Mola</dt><dd>{room.breakMinutes} dk</dd></div>
-      </dl>
-
-      {showSeatPicker && deskLabel && seat !== null && (
-        <div className="etut-list-seat-picker" aria-label="Boş sandalyeler" role="group">
-          {openSeatsFor(room).map((chairNumber) => {
-            const label = `${deskLabel}${chairNumber}`;
-            return (
-              <button
-                key={chairNumber}
-                type="button"
-                aria-pressed={seat === chairNumber}
-                aria-label={`${label} sandalyesi`}
-                onClick={() => onSelectSeat(chairNumber)}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      <button
-        type="button"
-        className="etut-join"
-        disabled={pending || seat === null}
-        onClick={onJoin}
-      >
-        <span>
-          {seat === null ? "Oda dolu" : deskLabel ? `${deskLabel}${seat} sandalyesine otur` : "Odaya gir"}
-        </span>
-        <ArrowRight size={18} aria-hidden="true" />
-      </button>
+        <Button
+          type="button"
+          className="etut-join"
+          disabled={pending || seat === null}
+          onClick={onJoin}
+        >
+          <span>
+            {seat === null ? "Oda dolu" : deskLabel ? `${deskLabel}${seat} sandalyesine otur` : "Odaya gir"}
+          </span>
+          <ArrowRight size={18} aria-hidden="true" />
+        </Button>
+      </Card>
     </motion.div>
   );
 }
@@ -622,8 +655,8 @@ function InviteLink({ token }: { token: string }) {
     <details className="etut-invite-link">
       <summary><Link2 size={16} aria-hidden="true" /> Davet bağlantısı</summary>
       <div>
-        <input aria-label="Özel oda davet bağlantısı" value={url.href} readOnly onFocus={(event) => event.currentTarget.select()} />
-        <button type="button" onClick={() => { void copyInvite(); }}>Kopyala</button>
+        <Input aria-label="Özel oda davet bağlantısı" value={url.href} readOnly onFocus={(event) => event.currentTarget.select()} />
+        <Button variant="outline" type="button" onClick={() => { void copyInvite(); }}>Kopyala</Button>
       </div>
       {status && <p role="status">{status}</p>}
     </details>

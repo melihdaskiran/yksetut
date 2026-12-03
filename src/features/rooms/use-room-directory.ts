@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAccountProfile } from "../auth/use-account-profile";
 import type { RoomInput } from "./model";
 import { getRoomsGateway, isRoomsGatewayConfigured } from "./rooms-gateway";
 import type { Account, ConnectedRoom, RoomInvite, RoomsGateway } from "./rooms-gateway";
@@ -18,6 +19,8 @@ export function useRoomDirectory(inviteToken: string | null) {
   const [inviteSnapshot, setInviteSnapshot] = useState<InviteSnapshot>();
   const readVersion = useRef(0);
   const accountId = account?.id;
+  const accountProfile = useAccountProfile(accountId);
+  const roomAccountId = accountProfile.state.status === "ready" ? accountId : undefined;
   const invalidateReads = useCallback(() => { readVersion.current++; }, []);
 
   useEffect(() => {
@@ -50,24 +53,24 @@ export function useRoomDirectory(inviteToken: string | null) {
 
   const refresh = useCallback(async () => {
     const gateway = getRoomsGateway();
-    if (!accountId || !gateway) return;
+    if (!roomAccountId || !gateway) return;
 
     const version = ++readVersion.current;
     try {
       const rooms = await gateway.listRooms();
       if (version !== readVersion.current) return;
-      setSnapshot({ accountId, rooms });
+      setSnapshot({ accountId: roomAccountId, rooms });
       setDirectoryError(undefined);
     } catch (error) {
       if (version === readVersion.current) {
-        setDirectoryError({ accountId, message: errorMessage(error, "Odalar yüklenemedi.") });
+        setDirectoryError({ accountId: roomAccountId, message: errorMessage(error, "Odalar yüklenemedi.") });
       }
     }
-  }, [accountId]);
+  }, [roomAccountId]);
 
   useEffect(() => {
     const gateway = getRoomsGateway();
-    if (!accountId || !gateway) return;
+    if (!roomAccountId || !gateway) return;
 
     const invalidate = () => { void refresh(); };
     invalidate();
@@ -80,19 +83,19 @@ export function useRoomDirectory(inviteToken: string | null) {
       window.clearInterval(poll);
       window.removeEventListener("focus", invalidate);
     };
-  }, [accountId, invalidateReads, refresh]);
+  }, [roomAccountId, invalidateReads, refresh]);
 
   useEffect(() => {
     const gateway = getRoomsGateway();
-    if (!inviteToken || !accountId || !gateway) return;
+    if (!inviteToken || !roomAccountId || !gateway) return;
 
     let active = true;
     void gateway.getInvite(inviteToken).then((invite) => {
-      if (active) setInviteSnapshot({ accountId, token: inviteToken, invite });
+      if (active) setInviteSnapshot({ accountId: roomAccountId, token: inviteToken, invite });
     }).catch((error) => {
       if (active) {
         setInviteSnapshot({
-          accountId,
+          accountId: roomAccountId,
           token: inviteToken,
           invite: null,
           error: errorMessage(error, "Davet yüklenemedi."),
@@ -100,11 +103,11 @@ export function useRoomDirectory(inviteToken: string | null) {
       }
     });
     return () => { active = false; };
-  }, [accountId, inviteToken]);
+  }, [roomAccountId, inviteToken]);
 
-  const visibleSnapshot = snapshot?.accountId === accountId ? snapshot : undefined;
-  const visibleError = directoryError?.accountId === accountId ? directoryError?.message : undefined;
-  const currentInvite = inviteSnapshot?.accountId === accountId && inviteSnapshot?.token === inviteToken
+  const visibleSnapshot = snapshot?.accountId === roomAccountId ? snapshot : undefined;
+  const visibleError = directoryError?.accountId === roomAccountId ? directoryError?.message : undefined;
+  const currentInvite = inviteSnapshot?.accountId === roomAccountId && inviteSnapshot?.token === inviteToken
     ? inviteSnapshot
     : undefined;
 
@@ -154,6 +157,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   return {
     configured,
     account,
+    accountProfile,
     authError,
     rooms: visibleSnapshot?.rooms ?? [],
     ready: Boolean(visibleSnapshot),

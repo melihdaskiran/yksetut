@@ -1,0 +1,271 @@
+'use client';
+
+import { Activity, Armchair, ArrowLeft, ChevronLeft, ChevronRight, DoorOpen, MessageSquareWarning, RefreshCw, Search, ShieldCheck, UserRoundCheck, UserRoundX, UsersRound } from 'lucide-react';
+import Link from 'next/link';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { accessError } from '../rooms/access-error';
+import { getRoomsGateway } from '../rooms/rooms-gateway';
+import type { Account } from '../rooms/rooms-gateway';
+import type { AdminMember, AdminMembers, AdminSummary, ModerationEvent } from './admin-model';
+import './admin.css';
+
+const pageSize = 25;
+const dateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Istanbul' });
+const metrics = [
+  ['members', 'Toplam üye', UsersRound],
+  ['verifiedMembers', 'Doğrulanmış üye', UserRoundCheck],
+  ['bannedMembers', 'Engellenen üye', UserRoundX],
+  ['rooms', 'Çalışma odası', DoorOpen],
+  ['occupiedSeats', 'Dolu sandalye', Armchair],
+  ['reports', 'Sohbet bildirimi', MessageSquareWarning],
+] as const;
+type Query = { search: string; offset: number };
+type DashboardData = {
+  query: Query;
+  summary: AdminSummary;
+  members: AdminMembers;
+  audit: ModerationEvent[];
+};
+
+function AdminDashboard() {
+  const [query, setQuery] = useState<Query>({ search: '', offset: 0 });
+  const [data, setData] = useState<DashboardData>();
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [updating, setUpdating] = useState(false);
+  const version = useRef(0);
+  const mutation = useRef(false);
+  const current = data?.query === query ? data : undefined;
+  const invalidate = useCallback(() => { version.current++; }, []);
+
+  const refresh = useCallback(async () => {
+    const gateway = getRoomsGateway();
+    if (!gateway) return;
+    const read = ++version.current;
+    try {
+      const [summary, members, audit] = await Promise.all([
+        gateway.getAdminSummary(),
+        gateway.getAdminMembers(query.search, query.offset),
+        gateway.getModerationLog(),
+      ]);
+      if (read !== version.current) return;
+      setData({ query, summary, members, audit });
+      setError('');
+    } catch (reason) {
+      if (read === version.current) {
+        setData(undefined);
+        setError(accessError(reason, 'Yönetim bilgileri yüklenemedi.'));
+      }
+    }
+  }, [query]);
+
+  useEffect(() => {
+    const scheduled = window.setTimeout(() => { void refresh(); }, 0);
+    return () => {
+      window.clearTimeout(scheduled);
+      invalidate();
+    };
+  }, [invalidate, refresh]);
+
+  function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = String(new FormData(event.currentTarget).get('search') ?? '').trim();
+    setQuery({ search: value, offset: 0 });
+  }
+
+  async function moderate(member: AdminMember) {
+    const gateway = getRoomsGateway();
+    if (!gateway || mutation.current || member.isAdmin) return;
+    mutation.current = true;
+    setUpdating(true);
+    setNotice('');
+    const banned = !member.bannedAt;
+    try {
+      await gateway.setMemberBan(member.id, banned);
+      setNotice(banned ? 'Üyenin ETÜT erişimi engellendi.' : 'Üyenin erişim engeli kaldırıldı.');
+      await refresh();
+    } catch (reason) {
+      setError(accessError(reason, 'Üye durumu güncellenemedi.'));
+    } finally {
+      mutation.current = false;
+      setUpdating(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="admin-heading">
+        <div>
+          <h1><ShieldCheck aria-hidden="true" /> Yönetim</h1>
+          <p>ETÜT istatistikleri ve üye yönetimi</p>
+        </div>
+        <Button variant="outline" type="button" onClick={() => { void refresh(); }} disabled={updating}><RefreshCw aria-hidden="true" /> Yenile</Button>
+      </div>
+      {error && <p className="admin-error" role="alert">{error}</p>}
+      {notice && <p className="admin-notice" role="status">{notice}</p>}
+      {!current && !error && <p role="status">Yönetim bilgileri yükleniyor…</p>}
+      {current && (
+        <>
+          <section aria-label="Site istatistikleri">
+            <dl className="admin-stat-grid">
+              {metrics.map(([key, label, Icon]) => (
+                <Card className="admin-stat" key={key}>
+                  <dt><Icon size={14} aria-hidden="true" /> {label}</dt>
+                  <dd>{current.summary[key].toLocaleString('tr-TR')}</dd>
+                </Card>
+              ))}
+            </dl>
+          </section>
+          <section aria-labelledby="admin-members">
+            <Card className="admin-panel">
+              <CardHeader className="admin-panel-header">
+                <h2 id="admin-members">Üyeler</h2>
+                <form className="admin-search" onSubmit={search}>
+                  <Input name="search" type="search" aria-label="E-posta veya kullanıcı adı" placeholder="E-posta veya kullanıcı adı" maxLength={160} disabled={updating} />
+                  <Button type="submit" disabled={updating}><Search aria-hidden="true" /> Ara</Button>
+                </form>
+              </CardHeader>
+              {current.members.members.length ? (
+                <div className="admin-table-scroll" tabIndex={0} role="region" aria-label="Üye tablosu">
+                  <table>
+                    <thead><tr><th scope="col">Hesap</th><th scope="col">Durum</th><th scope="col">Üyelik tarihi</th><th scope="col">İşlem</th></tr></thead>
+                    <tbody>
+                      {current.members.members.map(member => (
+                        <tr key={member.id}>
+                          <th scope="row"><strong>{member.username ?? 'Profil tamamlanmadı'}</strong><small>{member.email ?? 'E-posta yok'}</small></th>
+                          <td>
+                            <Badge variant={member.bannedAt ? 'destructive' : member.verified ? 'secondary' : 'outline'}>
+                              {member.bannedAt ? 'Engelli' : member.verified ? 'Doğrulandı' : 'Onay bekliyor'}
+                            </Badge>
+                          </td>
+                          <td><time dateTime={member.createdAt}>{dateFormat.format(new Date(member.createdAt))}</time></td>
+                          <td>{member.isAdmin ? <Badge variant="outline">Yönetici</Badge> : (
+                            <Button
+                              variant={member.bannedAt ? 'secondary' : 'destructive'}
+                              size="sm"
+                              type="button"
+                              disabled={updating}
+                              aria-label={`${member.email ?? member.username ?? 'Üye'} için ${member.bannedAt ? 'engeli kaldır' : 'erişimi engelle'}`}
+                              onClick={() => { void moderate(member); }}
+                            >{member.bannedAt ? 'Engeli kaldır' : 'Engelle'}</Button>
+                          )}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <CardContent className="admin-empty">Aramaya uygun üye bulunamadı.</CardContent>}
+              <CardContent className="admin-pagination">
+                <span>{current.members.total} üye</span>
+                <Button type="button" variant="outline" size="sm" disabled={query.offset === 0 || updating} onClick={() => setQuery({ ...query, offset: query.offset - pageSize })}>
+                  <ChevronLeft aria-hidden="true" /> Önceki
+                </Button>
+                <Button type="button" variant="outline" size="sm" disabled={query.offset + pageSize >= current.members.total || updating} onClick={() => setQuery({ ...query, offset: query.offset + pageSize })}>
+                  Sonraki <ChevronRight aria-hidden="true" />
+                </Button>
+              </CardContent>
+            </Card>
+          </section>
+          <section aria-labelledby="admin-audit">
+            <Card className="admin-panel">
+              <CardHeader className="admin-panel-header">
+                <h2 id="admin-audit"><Activity size={18} aria-hidden="true" /> Son işlemler</h2>
+              </CardHeader>
+              <CardContent className="admin-audit-content">
+                {current.audit.length ? (
+                  <ul role="list" className="admin-audit">
+                    {current.audit.map(event => (
+                      <li key={event.id}>
+                        <div>
+                          <p><strong>{event.member ?? 'Silinmiş hesap'}</strong></p>
+                          <small>{event.admin ?? 'Silinmiş yönetici'} · <time dateTime={event.occurredAt}>{dateFormat.format(new Date(event.occurredAt))}</time></small>
+                        </div>
+                        <Badge variant={event.banned ? 'destructive' : 'secondary'}>{event.banned ? 'Engellendi' : 'Engel kaldırıldı'}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="admin-empty">Henüz üye işlemi yok.</p>}
+              </CardContent>
+            </Card>
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+export function AdminPage() {
+  const [account, setAccount] = useState<Account | null>();
+  const [access, setAccess] = useState<{ accountId: string; allowed: boolean }>();
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState('');
+  const accountId = account?.id;
+
+  useEffect(() => {
+    const gateway = getRoomsGateway();
+    let active = true;
+    let authChanged = false;
+    const scheduled = window.setTimeout(() => {
+      if (!active) return;
+      if (!gateway) {
+        setAccount(null);
+        return;
+      }
+      void gateway.getAccount().then(next => {
+        if (active && !authChanged) setAccount(next);
+      }).catch(reason => {
+        if (active && !authChanged) setError(accessError(reason, 'Oturum açılamadı.'));
+      });
+    }, 0);
+    const unsubscribe = gateway?.subscribeAccount(next => {
+      authChanged = true;
+      if (active) setAccount(next);
+    });
+    return () => { active = false; window.clearTimeout(scheduled); unsubscribe?.(); };
+  }, [attempt]);
+
+  useEffect(() => {
+    const gateway = getRoomsGateway();
+    if (!accountId || !gateway) return;
+    let active = true;
+    void gateway.isAdmin().then(allowed => {
+      if (active) setAccess({ accountId, allowed });
+    }).catch(reason => {
+      if (active) setError(accessError(reason, 'Yetki kontrol edilemedi.'));
+    });
+    return () => { active = false; };
+  }, [accountId, attempt]);
+
+  const current = accountId && access?.accountId === accountId ? access : undefined;
+
+  return (
+    <div className="admin-shell">
+      <main className="admin-wrap">
+        <Button variant="ghost" className="admin-back" asChild><Link href="/salon"><ArrowLeft aria-hidden="true" /> Etüt salonu</Link></Button>
+        {error ? (
+          <Card className="admin-access-card">
+            <CardContent>
+              <p className="admin-error" role="alert">{error}</p>
+              <Button type="button" variant="secondary" onClick={() => { setError(''); setAttempt(value => value + 1); }}>Tekrar dene</Button>
+            </CardContent>
+          </Card>
+        ) : current?.allowed ? (
+          <AdminDashboard key={accountId} />
+        ) : account === null || current ? (
+          <Card className="admin-access-card">
+            <CardContent>
+              <h1>Yönetim</h1>
+              <p>Bu panele yönetici hesabıyla erişebilirsin.</p>
+              {account === null && <Button asChild><Link href="/giris">Giriş yap</Link></Button>}
+            </CardContent>
+          </Card>
+        ) : <p role="status">Yönetici erişimi kontrol ediliyor…</p>}
+      </main>
+    </div>
+  );
+}

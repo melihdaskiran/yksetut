@@ -3,7 +3,7 @@ import Link from 'next/link';
 import './privacy.css';
 
 export const metadata: Metadata = {
-  title: 'Gizlilik',
+  title: 'Kişisel verilere ilişkin aydınlatma',
   description: 'ETÜT’te hangi hesap ve çalışma bilgilerinin kullanıldığını öğren.',
 };
 
@@ -11,10 +11,11 @@ export default function PrivacyPage() {
   return (
     <main className="privacy-page">
       <Link href="/" className="privacy-home">ETÜT ana sayfası</Link>
-      <h1>Gizlilik</h1>
+      <h1>Kişisel verilere ilişkin aydınlatma</h1>
       <section>
         <h2>Hesap ve oda bilgileri</h2>
-        <p>ETÜT, giriş ve hesap doğrulaması için e-posta adresini kullanır. Üyelik, seçtiğin sandalye ve tamamladığın turlar, etüt odalarını ve ilerlemeni göstermek için kaydedilir.</p>
+        <p>ETÜT, giriş ve hesap doğrulaması için e-posta adresini kullanır. Kullanıcı adın ve yaşın hesap profilini oluşturmak için kaydedilir. Aydınlatma metnini okuduğunu işaretlediğinde metnin sürümü ve kayıt zamanı saklanır.</p>
+        <p>Üyelik, seçtiğin sandalye ve tamamladığın turlar, etüt odalarını ve ilerlemeni göstermek için kaydedilir. Kullanıcı adını kendi masa görünümünde görebilirsin. Yaş bilgisi diğer üyelere gösterilmez.</p>
       </section>
       <section>
         <h2>Sohbet ve sıralama</h2>
@@ -23,6 +24,14 @@ export default function PrivacyPage() {
       <section>
         <h2>Oda müziği</h2>
         <p>Kuyruğa eklediğin parça adı ve platform bağlantısı oda üyelerine görünür. YouTube oynatıcısını veya Spotify bağlantısını açtığında tarayıcın ilgili platforma bağlanır.</p>
+      </section>
+      <section>
+        <h2>Üye yönetimi</h2>
+        <p>Yetkili yöneticiler hesapları bulmak ve erişim durumunu yönetmek için e-posta adresini, kullanıcı adını ve üyelik durumunu görebilir. Engelleme ve engeli kaldırma işlemleri hesap ve zaman bilgisiyle kaydedilir.</p>
+      </section>
+      <section>
+        <h2>Altyapı hizmetleri</h2>
+        <p>ETÜT arayüzü Vercel’de sunulur. Hesap doğrulama ve uygulama verileri Supabase üzerinden yönetilir.</p>
       </section>
       <section>
         <h2>Tarayıcıda saklanan bilgiler</h2>

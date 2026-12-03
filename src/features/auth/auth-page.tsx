@@ -1,6 +1,11 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, ArrowRight, Eye, EyeOff, Layers3, MailCheck } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -9,6 +14,8 @@ import { accessError } from '../rooms/access-error';
 import { getRoomsGateway } from '../rooms/rooms-gateway';
 import type { RoomsGateway } from '../rooms/rooms-gateway';
 import { accountPath, readInvite, salonPath } from './auth-navigation';
+import { ProfileFields } from './profile-fields';
+import { readProfileInput } from './profile-model';
 import './auth-page.css';
 
 type AuthMode = 'sign-in' | 'sign-up' | 'forgot' | 'reset';
@@ -190,7 +197,9 @@ export function AuthPage({ mode }: AuthPageProps) {
         recoveryAccount.current = false;
         setConfirmation({ kind: 'reset' });
       } else {
-        const result = await gateway.authenticate(mode, email, password, inviteToken);
+        const result = mode === 'sign-up'
+          ? await gateway.authenticate(mode, email, password, inviteToken, readProfileInput(data))
+          : await gateway.authenticate(mode, email, password, inviteToken);
         if (result === 'signed-in') goToSalon();
         else setConfirmation({ kind: 'sign-up', email });
       }
@@ -216,8 +225,12 @@ export function AuthPage({ mode }: AuthPageProps) {
       </header>
 
       <main className="auth-layout">
-        <FloorPlan />
-        <section className="auth-panel" aria-labelledby={headingId}>
+        <div className="auth-studio" aria-hidden="true">
+          <Image src="/etut-desk.webp" alt="" fill sizes="(max-width: 780px) 1px, 55vw" />
+          <FloorPlan />
+          <div className="auth-studio-brand">Gece<br />Haritası<span>.</span></div>
+        </div>
+        <Card className="auth-panel" role="region" aria-labelledby={headingId}>
           <div className="auth-panel-inner">
             <div className="auth-heading">
               <h1 id={headingId}>{copy.heading}</h1>
@@ -234,7 +247,7 @@ export function AuthPage({ mode }: AuthPageProps) {
             {gate.status === 'failed' && (
               <>
                 <p className="auth-error" role="alert">{gate.message}</p>
-                <button
+                <Button
                   type="button"
                   className="auth-submit"
                   onClick={() => {
@@ -243,7 +256,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                   }}
                 >
                   Tekrar dene <ArrowRight size={17} aria-hidden="true" />
-                </button>
+                </Button>
               </>
             )}
             {gate.status === 'invalid-recovery' && !confirmation && (
@@ -253,7 +266,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                     ? 'Bu şifre yenileme bağlantısı doğrulanamadı. Yeni bir bağlantı iste.'
                     : 'Şifreni yenilemek için e-postandaki yenileme bağlantısını aç.'}
                 </p>
-                <Link href={forgot} className="auth-submit">Yeni bağlantı iste <ArrowRight size={17} aria-hidden="true" /></Link>
+                <Button asChild className="auth-submit"><Link href={forgot}>Yeni bağlantı iste <ArrowRight size={17} aria-hidden="true" /></Link></Button>
               </>
             )}
 
@@ -262,7 +275,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                 {!resetting && (
                   <label className="auth-field">
                     <span>E-posta</span>
-                    <input
+                    <Input
                       name="email"
                       type="email"
                       autoComplete={mode === 'sign-in' ? 'username' : 'email'}
@@ -275,9 +288,9 @@ export function AuthPage({ mode }: AuthPageProps) {
                 )}
                 {asksPassword && (
                   <div className="auth-field">
-                    <label htmlFor={passwordId}>{resetting ? 'Yeni şifre' : 'Şifre'}</label>
+                    <Label htmlFor={passwordId}>{resetting ? 'Yeni şifre' : 'Şifre'}</Label>
                     <span className="auth-password-input">
-                      <input
+                      <Input
                         id={passwordId}
                         name="password"
                         type={reveal ? 'text' : 'password'}
@@ -289,9 +302,9 @@ export function AuthPage({ mode }: AuthPageProps) {
                         required
                         disabled={formDisabled}
                       />
-                      <button
+                      <Button
                         type="button"
-                        className="auth-password-toggle"
+                        variant="ghost" size="icon" className="auth-password-toggle"
                         aria-label="Şifreyi göster"
                         aria-pressed={reveal}
                         title={reveal ? 'Şifreyi gizle' : 'Şifreyi göster'}
@@ -299,7 +312,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                         onClick={() => setReveal(shown => !shown)}
                       >
                         {reveal ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
-                      </button>
+                      </Button>
                     </span>
                   </div>
                 )}
@@ -307,15 +320,15 @@ export function AuthPage({ mode }: AuthPageProps) {
                 {resetting && (
                   <label className="auth-field">
                     <span>Yeni şifreyi doğrula</span>
-                    <input name="passwordAgain" type="password" autoComplete="new-password" required disabled={formDisabled} />
+                    <Input name="passwordAgain" type="password" autoComplete="new-password" required disabled={formDisabled} />
                   </label>
                 )}
                 {mode === 'sign-in' && <Link href={forgot} className="auth-forgot">Şifremi unuttum</Link>}
-                {signingUp && <p className="auth-privacy"><Link href="/gizlilik">Gizlilik</Link></p>}
+                {signingUp && <ProfileFields disabled={formDisabled} />}
                 {error && <p className="auth-error" role="alert">{error}</p>}
-                <button className="auth-submit" type="submit" disabled={formDisabled}>
+                <Button className="auth-submit" type="submit" disabled={formDisabled}>
                   {busy ? 'Bekleniyor…' : copy.action} <ArrowRight size={17} aria-hidden="true" />
-                </button>
+                </Button>
               </form>
             )}
 
@@ -340,9 +353,9 @@ export function AuthPage({ mode }: AuthPageProps) {
                     </div>
                   )}
                 </div>
-                <Link href={confirmation.kind === 'reset' ? next : signIn} className="auth-submit">
+                <Button asChild className="auth-submit"><Link href={confirmation.kind === 'reset' ? next : signIn}>
                   {confirmation.kind === 'reset' ? 'Salona geç' : 'Girişe dön'} <ArrowRight size={17} aria-hidden="true" />
-                </Link>
+                </Link></Button>
               </>
             )}
 
@@ -356,7 +369,7 @@ export function AuthPage({ mode }: AuthPageProps) {
               </nav>
             )}
           </div>
-        </section>
+        </Card>
       </main>
     </div>
   );
