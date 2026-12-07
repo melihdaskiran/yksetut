@@ -40,6 +40,8 @@
 
 Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/[action]` üzerinden `src/server/etut` katmanına gider. Bu katman isteğin biçimini ve Supabase oturumunu doğrular. Veritabanı fonksiyonları ve satır erişim politikaları, gönderen hesabın yetkisini kendi işlem bağlamında denetler. Hesap oturumları ve Realtime abonelikleri için Supabase SDK’sı kullanılır. Uygulamanın çalışması için `service_role` anahtarı gerekmez.
 
+`20261207000200_etut_room_creation_quota.sql` göçü, bir hesabın son 30 dakikada en fazla beş oda açmasına izin verir. Herkese açık ve özel odalar aynı kotaya dâhildir. Kotayı aşan açma isteği API üzerinden `429` döndürür. Açık odalara katılma ve odaları kullanma kotadan etkilenmez.
+
 ## Sohbet bildirimlerini inceleme
 
 Proje yöneticileri bildirimleri Supabase SQL Editor’da `public.etut_chat_reports` tablosundan inceler. Mesaj metni gerektiğinde `message_id` üzerinden `public.etut_chat_messages.id` ile eşleştirilir. Bildirim inceleme akışı şu anda veritabanı üzerinden yürütülür.
