@@ -104,6 +104,17 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  it('shows the room creation limit from the API instead of a generic error', async () => {
+    const gateway = await browserGateway();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      data: null, error: { message: 'etut_room_creation_rate_limited' },
+    }, { status: 429 })));
+
+    await expect(gateway.createRoom({
+      name: 'Yeni etüt', subject: 'Matematik', capacity: 4, visibility: 'public', workMinutes: 25, breakMinutes: 5,
+    })).rejects.toThrow('Son 30 dakikada 5 oda açtın.');
+  });
+
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
     const gateway = await browserGateway();
     const rpc = supabase.client.rpc;
