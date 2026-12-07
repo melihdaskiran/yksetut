@@ -12,18 +12,28 @@ const migrationNames = [
   '20261203000300_etut_admin.sql',
 ];
 const accessMigration = '20261203000400_etut_room_access.sql';
+const adminMfaMigration = '20261207000100_etut_admin_mfa.sql';
 const users = Array.from({ length: 6 }, (_, index) => '00000000-0000-4000-8000-00000000000' + (index + 1));
 const noticeVersion = '2026-12-03';
 const db = new PGlite({ extensions: { pgcrypto } });
 
-async function setAccount(index, role = 'authenticated') {
+async function setAccount(index, role = 'authenticated', aal) {
   await db.exec('set role ' + role);
   await db.query("select set_config('request.jwt.claim.sub', $1, false)", [users[index] ?? '']);
+  await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ sub: users[index], role, aal })]);
 }
 
 async function rpc(name, ...args) {
   const parameters = args.map((_, index) => '$' + (index + 1)).join(', ');
   return (await db.query('select public.etut_' + name + '(' + parameters + ') as result', args)).rows[0].result;
+}
+
+async function assertAdminDenied(errorCode) {
+  for (const [action, ...args] of [
+    ['admin_summary'], ['admin_members', '', 0], ['admin_log'], ['admin_set_ban', users[3], true],
+  ]) {
+    await assert.rejects(rpc(action, ...args), errorCode);
+  }
 }
 
 async function register(index, metadata = null) {
@@ -58,8 +68,18 @@ try {
       id uuid primary key, raw_user_meta_data jsonb, email text,
       email_confirmed_at timestamptz, created_at timestamptz not null default now()
     );
+    create type auth.factor_type as enum ('totp', 'phone');
+    create type auth.factor_status as enum ('unverified', 'verified');
+    create table auth.mfa_factors (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid not null references auth.users(id) on delete cascade,
+      factor_type auth.factor_type not null,
+      status auth.factor_status not null
+    );
     create function auth.uid() returns uuid language sql stable
       as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+    create function auth.jwt() returns jsonb language sql stable
+      as $$ select nullif(current_setting('request.jwt.claims', true), '')::jsonb $$;
     grant usage on schema auth to authenticated, anon, supabase_auth_admin;
     grant execute on function auth.uid() to authenticated, anon;
     grant insert on auth.users to supabase_auth_admin;
@@ -78,6 +98,8 @@ try {
   await db.exec('reset role');
   await db.query('insert into public.etut_admins(user_id) values ($1)', [users[0]]);
   await db.exec(readFileSync(new URL('../migrations/' + accessMigration, import.meta.url), 'utf8'));
+  await db.query("insert into auth.mfa_factors(user_id, factor_type, status) values ($1, 'totp', 'verified'), ($1, 'phone', 'verified')", [users[0]]);
+  await db.exec(readFileSync(new URL('../migrations/' + adminMfaMigration, import.meta.url), 'utf8'));
 
   assert.deepEqual(
     (await db.query("select relrowsecurity from pg_class where oid = 'public.etut_profiles'::regclass")).rows,
@@ -97,13 +119,21 @@ try {
   await assert.rejects(rpc('get_profile'), /etut_auth_required/);
   await assert.rejects(rpc('complete_profile', 'ogrenci_1', 17, noticeVersion), /etut_auth_required/);
 
-  await setAccount(0);
+  for (const aal of [undefined, 'aal1']) {
+    await setAccount(0, 'authenticated', aal);
+    assert.equal(await rpc('is_admin'), true);
+    await assertAdminDenied(/etut_admin_mfa_required/);
+  }
+
+  await setAccount(0, 'authenticated', 'aal2');
   assert.equal(await rpc('get_profile'), null);
   assert.equal(await rpc('can_access'), true);
   assert.equal(await rpc('can_use_rooms'), false);
   assert.equal(await rpc('is_admin'), true);
   assert.equal((await rpc('admin_summary')).occupiedSeats, 1);
   await assert.rejects(db.query('select public._etut_app_uid()'), /permission denied/);
+  await assert.rejects(db.query('select public._etut_require_admin()'), /permission denied/);
+  await assert.rejects(db.query('select * from auth.mfa_factors'), /permission denied/);
   for (const [action, args] of [
     ['list_rooms', []], ['create_room', ['Yeni etüt', 'Matematik', 4, 'public', 25, 5, null]],
     ['join_room', [legacyRoom.id, 1, null, null]], ['get_invite', ['a'.repeat(48)]],
@@ -233,17 +263,14 @@ try {
   await db.query("update auth.users set email='admin@example.test', email_confirmed_at=now() where id=$1", [users[0]]);
   await db.query("update auth.users set email='member@example.test', email_confirmed_at=now() where id=$1", [users[3]]);
 
-  await setAccount(3);
+  await setAccount(3, 'authenticated', 'aal2');
   assert.equal(await rpc('is_admin'), false);
-  await assert.rejects(rpc('admin_summary'), /etut_admin_required/);
-  await assert.rejects(rpc('admin_members', '', 0), /etut_admin_required/);
-  await assert.rejects(rpc('admin_log'), /etut_admin_required/);
-  await assert.rejects(rpc('admin_set_ban', users[0], true), /etut_admin_required/);
+  await assertAdminDenied(/etut_admin_required/);
   await assert.rejects(db.query('insert into public.etut_admins(user_id) values ($1)', [users[3]]), /permission denied/);
   await rpc('complete_profile', 'uyelik_3', 17, noticeVersion);
   const targetRoom = await rpc('create_room', 'Matematik odası', 'Matematik', 4, 'public', 25, 5, null);
 
-  await setAccount(0);
+  await setAccount(0, 'authenticated', 'aal2');
   assert.equal(await rpc('is_admin'), true);
   assert.equal((await rpc('admin_summary')).occupiedSeats, 1);
   const matches = await rpc('admin_members', 'member@example.test', 0);
@@ -267,7 +294,7 @@ try {
   await assert.rejects(rpc('join_room', targetRoom.id, 1, null, null), /etut_member_banned/);
   assert.equal((await db.query('select id from public.etut_rooms')).rows.length, 0);
 
-  await setAccount(0);
+  await setAccount(0, 'authenticated', 'aal2');
   await rpc('admin_set_ban', users[3], false);
   const log = await rpc('admin_log');
   assert.deepEqual(log.map(event => event.banned), [false, true]);
@@ -275,7 +302,17 @@ try {
   await setAccount(3);
   assert.equal(await rpc('can_access'), true);
   await rpc('join_room', targetRoom.id, 1, null, null);
-  console.log('Profiles, verified administrator, access restrictions and moderation audit tests passed.');
+
+  await setAccount(0, 'authenticated', 'aal2');
+  assert.equal((await rpc('admin_summary')).occupiedSeats, 1);
+  await db.exec('reset role');
+  await db.query("delete from auth.mfa_factors where user_id = $1 and factor_type = 'totp'", [users[0]]);
+  await db.query("insert into auth.mfa_factors(user_id, factor_type, status) values ($1, 'totp', 'unverified')", [users[0]]);
+  // The previously issued claim is unchanged after the verified factor was removed.
+  await db.exec('set role authenticated');
+  assert.equal(await rpc('is_admin'), true);
+  await assertAdminDenied(/etut_admin_mfa_required/);
+  console.log('Profiles, administrator MFA, access restrictions and moderation audit tests passed.');
 } finally {
   await db.close();
 }
