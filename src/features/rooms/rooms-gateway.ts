@@ -10,11 +10,12 @@ import type { RoomPlaylist, TrackInput } from './playlist-model';
 import { actionPath } from './rooms-contract';
 import type {
   Account, ChatFeed, ConnectedRoom, EtutAction, EtutFunctions, PeerTag, ProgressSummary,
-  RoomInvite, RoomsDatabase, RoundProgress, SharedRound,
+  RoomDirectory, RoomDirectoryCursors, RoomInvite, RoomsDatabase, RoundProgress, SharedRound,
 } from './rooms-contract';
 
 export type {
-  Account, ChatFeed, ChatMessage, ConnectedRoom, PeerTag, ProgressSummary, RoomInvite, RoundProgress, SharedRound,
+  Account, ChatFeed, ChatMessage, ConnectedRoom, PeerTag, ProgressSummary,
+  RoomCursor, RoomDirectory, RoomDirectoryCursors, RoomInvite, RoomPage, RoundProgress, SharedRound,
 } from './rooms-contract';
 
 type AuthMode = 'sign-in' | 'sign-up';
@@ -36,6 +37,7 @@ export type RoomsGateway = {
   updatePassword(password: string): Promise<void>;
   signOut(): Promise<void>;
   listRooms(): Promise<ConnectedRoom[]>;
+  listRoomDirectory(cursors: RoomDirectoryCursors): Promise<RoomDirectory>;
   createRoom(input: RoomInput): Promise<ConnectedRoom>;
   joinRoom(input: JoinRoomInput): Promise<ConnectedRoom>;
   leaveRoom(roomId: string): Promise<void>;
@@ -70,6 +72,7 @@ const roomErrors: Readonly<Record<string, string>> = {
   etut_admin_invalid_member: 'Üye bulunamadı.',
   etut_auth_required: 'Devam etmek için giriş yap.',
   etut_invalid_room: 'Oda bilgilerini kontrol edip tekrar dene.',
+  etut_invalid_room_cursor: 'Oda listesindeki sayfa geçersiz. Listeyi yenile.',
   etut_invalid_seat: 'Bu sandalye bu odada bulunmuyor. Başka bir sandalye seç.',
   etut_bad_password: 'Oda şifresi yanlış. Tekrar dene.',
   etut_password_rate_limited: 'Çok fazla yanlış şifre denedin. Birkaç dakika bekleyip tekrar dene.',
@@ -302,6 +305,16 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
 
     async listRooms() {
       const { data, error } = await rpc('etut_list_rooms');
+      return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
+    },
+
+    async listRoomDirectory({ publicCursor, privateCursor }) {
+      const { data, error } = await rpc('etut_list_room_directory', {
+        p_public_created_at: publicCursor?.createdAt ?? null,
+        p_public_id: publicCursor?.id ?? null,
+        p_private_created_at: privateCursor?.createdAt ?? null,
+        p_private_id: privateCursor?.id ?? null,
+      });
       return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
     },
 

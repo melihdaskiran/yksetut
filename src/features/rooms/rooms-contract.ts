@@ -12,6 +12,11 @@ export type ConnectedRoom = Room & {
   inviteToken: string | null;
 };
 
+export type RoomCursor = { createdAt: string; id: string };
+export type RoomDirectoryCursors = { publicCursor: RoomCursor | null; privateCursor: RoomCursor | null };
+export type RoomPage = { rooms: ConnectedRoom[]; nextCursor: RoomCursor | null };
+export type RoomDirectory = { publicPage: RoomPage; privatePage: RoomPage; activeRoom: ConnectedRoom | null };
+
 export type RoomInvite = Pick<Room, 'id' | 'name' | 'subject' | 'capacity'> & {
   requiresPassword: boolean;
 };
@@ -74,6 +79,15 @@ export type RoomsDatabase = {
       etut_admin_set_ban: { Args: { p_user_id: string; p_banned: boolean }; Returns: null };
       etut_admin_log: { Args: never; Returns: ModerationEvent[] };
       etut_list_rooms: { Args: never; Returns: ConnectedRoom[] };
+      etut_list_room_directory: {
+        Args: {
+          p_public_created_at: string | null;
+          p_public_id: string | null;
+          p_private_created_at: string | null;
+          p_private_id: string | null;
+        };
+        Returns: RoomDirectory;
+      };
       etut_create_room: {
         Args: {
           p_name: string;

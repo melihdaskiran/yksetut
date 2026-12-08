@@ -176,6 +176,11 @@
   white-space: nowrap;
 }
 
+.etut-overview-scope {
+  color: var(--et-muted);
+  font-size: 12px;
+}
+
 .etut-overview-metric {
   display: flex;
   align-items: center;
@@ -646,7 +651,7 @@
 .etut-private h2 { display: flex; align-items: center; gap: 7px; margin: 0 0 7px; font-size: 14px; }
 .etut-private h2 svg { color: var(--et-muted); }
 
-.etut-private button {
+.etut-private > button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -659,7 +664,41 @@
   cursor: pointer;
 }
 
-.etut-private button:hover { background: var(--et-inset); }
+.etut-private > button:hover { background: var(--et-inset); }
+
+.etut-room-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
+  border-block-start: 1px solid var(--et-line);
+}
+
+.etut-map-section > .etut-room-pagination { padding: 8px 15px; }
+.etut-private > .etut-room-pagination { margin-block-start: 10px; padding-block-start: 9px; }
+
+.etut-room-pagination-status {
+  margin-inline-end: auto;
+  color: var(--et-muted);
+  font-size: 12px;
+}
+
+.etut-room-pagination button {
+  border-color: var(--et-line);
+  background: var(--et-bg);
+  color: var(--et-text);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.etut-room-pagination button:hover:not(:disabled) { background: var(--et-inset); }
+
+.etut-private-empty {
+  margin: 0;
+  color: var(--et-muted);
+  font-size: 13px;
+}
 
 @media (max-width: 990px) {
   .etut-workspace { grid-template-columns: minmax(0, 1fr) minmax(236px, 255px); }
