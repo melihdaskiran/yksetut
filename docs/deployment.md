@@ -40,6 +40,12 @@
 
 Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/[action]` üzerinden `src/server/etut` katmanına gider. Bu katman isteğin biçimini ve Supabase oturumunu doğrular. Veritabanı fonksiyonları ve satır erişim politikaları, gönderen hesabın yetkisini kendi işlem bağlamında denetler. Hesap oturumları ve Realtime abonelikleri için Supabase SDK’sı kullanılır. Uygulamanın çalışması için `service_role` anahtarı gerekmez.
 
+## İçerik güvenlik politikası
+
+- Üretim derlemesi varsayılan olarak `Content-Security-Policy-Report-Only` başlığını ekler. Yeni kuralların ihlallerini test tarayıcısının konsolundan izleyebilirsin. Mevcut çerçeve, form ve nesne kuralları `Content-Security-Policy` başlığında uygulanır.
+- Her sayfa yanıtı kendi betik anahtarıyla dinamik oluşturulur. Bu yanıtları CDN’de ortak önbelleğe alma. Supabase için izin verilen HTTPS ve WSS adresleri uygulamanın yapılandırmasından gelir. Özel çerçeve izni YouTube’un `youtube-nocookie.com` oynatıcısını kapsar.
+- Test projesinde üyelik, giriş, parola yenileme, salon, Realtime ve müzik akışlarında ihlal olmadığını doğruladıktan sonra ilgili Vercel ortamında `ETUT_CSP_MODE=enforce` ayarla ve yeni dağıtım oluştur. Bu değer sıkı politikayı uygulamaya alır. Tarayıcıda aynı akışları tekrar doğrula. Önizlemede Vercel araç çubuğu kullanılıyorsa politika uyumluluğunu araç çubuğu devre dışıyken sınayabilirsin.
+
 ## Sohbet bildirimlerini inceleme
 
 Proje yöneticileri bildirimleri Supabase SQL Editor’da `public.etut_chat_reports` tablosundan inceler. Mesaj metni gerektiğinde `message_id` üzerinden `public.etut_chat_messages.id` ile eşleştirilir. Bildirim inceleme akışı şu anda veritabanı üzerinden yürütülür.
