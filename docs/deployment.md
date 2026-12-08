@@ -43,4 +43,6 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 
 ## Sohbet bildirimlerini inceleme
 
-Proje yöneticileri bildirimleri Supabase SQL Editor’da `public.etut_chat_reports` tablosundan inceler. Mesaj metni gerektiğinde `message_id` üzerinden `public.etut_chat_messages.id` ile eşleştirilir. Bildirim inceleme akışı şu anda veritabanı üzerinden yürütülür.
+Yönetim paneli, iki adımlı doğrulamayı tamamlayan yöneticilere **Sohbet bildirimleri** bölümünü açar. Aynı mesaj için gelen bildirimler birleşir. İncelemede bildirilen mesaj, takma ad, oda ve bildirim sayısı görünür. Kararı veren yönetici ve işlem zamanı veritabanında kayıt altına alınır.
+
+Yayın için `20261207000100_etut_admin_mfa.sql` göçünün ardından `20261208000300_etut_chat_moderation.sql` göçünü uygula. Test projesinde normal üyenin ve tek adımlı yönetici oturumunun bildirim listesini ve karar işlemini kullanamadığını doğrula. Tam doğrulamalı yöneticiyle karar kaydının **İncelenen** listesinden görüntülenebildiğini kontrol et.

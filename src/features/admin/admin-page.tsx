@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { accessError } from '../rooms/access-error';
 import { getRoomsGateway } from '../rooms/rooms-gateway';
 import type { Account } from '../rooms/rooms-gateway';
+import { AdminChatReports } from './admin-chat-reports';
 import { cancelAdminTotp, enrollAdminTotp, getAdminMfaState, verifyAdminTotp } from './admin-mfa-gateway';
 import { AdminMfaPanel } from './admin-mfa-panel';
 import type { AdminMember, AdminMembers, AdminSummary, ModerationEvent } from './admin-model';
@@ -197,6 +198,7 @@ function AdminDashboard() {
           </section>
         </>
       )}
+      <AdminChatReports />
     </>
   );
 }

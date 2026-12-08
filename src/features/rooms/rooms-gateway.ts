@@ -2,7 +2,10 @@ import { createClient } from '@supabase/supabase-js';
 import type { AuthError, SupabaseClient, User } from '@supabase/supabase-js';
 
 import { accountPath, salonPath } from '../auth/auth-navigation';
-import type { AdminMembers, AdminSummary, ModerationEvent } from '../admin/admin-model';
+import type {
+  AdminMembers, AdminSummary, ChatReportCursor, ChatReportDecision, ChatReportReview, ChatReports, ChatReportStatus,
+  ModerationEvent,
+} from '../admin/admin-model';
 import type { AccountProfile, ProfileInput } from '../auth/profile-model';
 import { getSupabaseConfig } from '../auth/supabase-config';
 import type { RoomInput } from './model';
@@ -31,6 +34,8 @@ export type RoomsGateway = {
   getAdminMembers(search: string, offset: number): Promise<AdminMembers>;
   setMemberBan(userId: string, banned: boolean): Promise<void>;
   getModerationLog(): Promise<ModerationEvent[]>;
+  listAdminChatReports(status: ChatReportStatus, cursor?: ChatReportCursor | null): Promise<ChatReports>;
+  reviewAdminChatReport(messageId: string, decision: ChatReportDecision): Promise<ChatReportReview>;
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
   subscribeRecovery(listener: () => void): () => void;
   updatePassword(password: string): Promise<void>;
@@ -69,6 +74,8 @@ const roomErrors: Readonly<Record<string, string>> = {
   etut_admin_mfa_required: 'Yönetim panelini kullanmak için iki adımlı doğrulamayı tamamla.',
   etut_admin_protected: 'Yönetici hesapları engellenemez.',
   etut_admin_invalid_member: 'Üye bulunamadı.',
+  etut_invalid_report_review: 'Bildirim kararını kontrol edip tekrar dene.',
+  etut_invalid_report_cursor: 'Bildirim sayfası açılamadı. Listeyi yenile.',
   etut_auth_required: 'Devam etmek için giriş yap.',
   etut_invalid_room: 'Oda bilgilerini kontrol edip tekrar dene.',
   etut_invalid_seat: 'Bu sandalye bu odada bulunmuyor. Başka bir sandalye seç.',
@@ -283,6 +290,23 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     async getModerationLog() {
       const { data, error } = await rpc('etut_admin_log');
       return requireResult(data, error, 'İşlem geçmişi yüklenemedi.');
+    },
+
+    async listAdminChatReports(status, cursor = null) {
+      const { data, error } = await rpc('etut_admin_list_chat_reports', {
+        p_status: status,
+        p_before_created_at: cursor?.createdAt ?? null,
+        p_before_id: cursor?.id ?? null,
+      });
+      return requireResult(data, error, 'Sohbet bildirimleri yüklenemedi. Tekrar dene.');
+    },
+
+    async reviewAdminChatReport(messageId, decision) {
+      const { data, error } = await rpc('etut_admin_review_chat_report', {
+        p_message_id: messageId,
+        p_decision: decision,
+      });
+      return requireResult(data, error, 'Bildirim kararı kaydedilemedi. Tekrar dene.');
     },
 
     async requestPasswordReset(email, inviteToken) {
