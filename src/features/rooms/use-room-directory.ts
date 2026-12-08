@@ -18,6 +18,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   const [directoryError, setDirectoryError] = useState<DirectoryError>();
   const [inviteSnapshot, setInviteSnapshot] = useState<InviteSnapshot>();
   const readVersion = useRef(0);
+  const currentSession = useRef<{ id: string } | null>(null);
   const accountId = account?.id;
   const accountProfile = useAccountProfile(accountId);
   const roomAccountId = accountProfile.state.status === "ready" ? accountId : undefined;
@@ -29,24 +30,29 @@ export function useRoomDirectory(inviteToken: string | null) {
 
     let active = true;
     let authChanged = false;
+    function showAccount(next: Account | null) {
+      if (next?.id !== currentSession.current?.id) currentSession.current = next ? { id: next.id } : null;
+      setAccount(next);
+    }
     const unsubscribe = gateway.subscribeAccount((next) => {
       authChanged = true;
       if (active) {
         setAuthError("");
-        setAccount(next);
+        showAccount(next);
       }
     });
 
     void gateway.getAccount().then((next) => {
-      if (active && !authChanged) setAccount(next);
+      if (active && !authChanged) showAccount(next);
     }).catch(() => {
       if (active && !authChanged) {
         setAuthError("Oturum bilgisi yüklenemedi. Yeniden giriş yapabilirsin.");
-        setAccount(null);
+        showAccount(null);
       }
     });
     return () => {
       active = false;
+      currentSession.current = null;
       unsubscribe();
     };
   }, []);
@@ -150,6 +156,26 @@ export function useRoomDirectory(inviteToken: string | null) {
     void refresh();
   }
 
+  async function rotateRoomInvite(room: ConnectedRoom) {
+    const session = currentSession.current;
+    if (!session || session.id !== room.ownerId || !room.inviteToken) {
+      throw new Error("Davet bağlantısını yalnızca oda sahibi yenileyebilir.");
+    }
+
+    try {
+      const inviteToken = await requireGateway().rotateRoomInvite(room.id, room.inviteToken);
+      if (currentSession.current !== session) return;
+
+      invalidateReads();
+      setSnapshot((current) => current?.accountId === session.id ? {
+        ...current,
+        rooms: current.rooms.map((entry) => entry.id === room.id ? { ...entry, inviteToken } : entry),
+      } : current);
+    } finally {
+      if (currentSession.current === session) void refresh();
+    }
+  }
+
   async function signOut() {
     await requireGateway().signOut();
   }
@@ -167,6 +193,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     createRoom,
     joinRoom,
     leaveRoom,
+    rotateRoomInvite,
     signOut,
   };
 }

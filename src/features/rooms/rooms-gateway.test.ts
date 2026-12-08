@@ -104,6 +104,53 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  describe('private room invite rotation', () => {
+    const roomId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
+    const rotatedToken = 'b2'.repeat(24);
+    const failure = 'Davet bağlantısı yenilenemedi. Tekrar dene.';
+
+    it('forwards the current invite separately from the room ID and returns the new token', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: rotatedToken, error: null });
+
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).resolves.toBe(rotatedToken);
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', {
+        p_room_id: roomId,
+        p_expected_token: inviteToken,
+      });
+    });
+
+    it('rejects malformed room or token values before requesting rotation', async () => {
+      const gateway = await browserGateway();
+
+      await expect(gateway.rotateRoomInvite('not-a-room-id', inviteToken)).rejects.toThrow(failure);
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken.toUpperCase())).rejects.toThrow(failure);
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken.slice(1))).rejects.toThrow(failure);
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid token response and omits provider details from errors', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: rotatedToken.toUpperCase(), error: null })
+        .mockResolvedValueOnce({ data: { inviteToken: rotatedToken }, error: null })
+        .mockResolvedValueOnce({ data: null, error: { message: `Provider detail: ${inviteToken}` } });
+
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+    });
+
+    it('conceals details from an unexpected response body', async () => {
+      const gateway = await browserGateway();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(rotatedToken, {
+        headers: { 'Content-Type': 'application/json' },
+      })).mockResolvedValueOnce(Response.json(null)));
+
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+    });
+  });
+
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
     const gateway = await browserGateway();
     const rpc = supabase.client.rpc;
