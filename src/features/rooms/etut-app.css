@@ -704,8 +704,7 @@
   color: var(--et-text);
 }
 
-.etut-notice button,
-.etut-invite-link button {
+.etut-notice button {
   margin-inline-start: .75rem;
   padding: .4rem .65rem;
   border: 1px solid var(--et-accent);
@@ -724,15 +723,19 @@
   margin-right: .35rem;
 }
 
-.etut-invite-link div {
+.etut-invite-fields,
+.etut-invite-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: .5rem;
+}
+
+.etut-invite-fields {
   margin-top: .7rem;
 }
 
-.etut-invite-link input {
+.etut-invite-fields input {
   min-width: min(100%, 15rem);
   flex: 1;
   padding: .5rem;
@@ -740,9 +743,40 @@
   background: var(--et-bg);
 }
 
-.etut-invite-link p {
-  margin-top: .6rem;
+.etut-invite-link button {
+  font-size: 13px;
+  font-weight: 650;
 }
+
+.etut-invite-fields button {
+  border-color: var(--et-line);
+  background: var(--et-bg);
+}
+
+.etut-invite-fields button:hover:not(:disabled) { background: var(--et-inset); }
+
+.etut-invite-confirmation {
+  display: grid;
+  gap: .65rem;
+  margin-block-start: .75rem;
+  padding: .75rem;
+  border: 1px solid var(--et-line);
+  border-radius: 8px;
+  background: var(--et-inset);
+  font-size: 13px;
+}
+
+.etut-invite-confirmation p { margin: 0; }
+
+.etut-invite-status,
+.etut-invite-error {
+  margin-top: .6rem;
+  font-size: 13px;
+}
+
+.etut-invite-status:empty { margin: 0; }
+.etut-invite-status { color: var(--et-muted); }
+.etut-invite-error { color: #ffc3bc; }
 
 .etut-empty {
   grid-column: 1 / -1;

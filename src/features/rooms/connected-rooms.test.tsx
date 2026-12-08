@@ -19,6 +19,7 @@ const gateway = vi.hoisted(() => ({
   joinRoom: vi.fn(),
   leaveRoom: vi.fn(),
   getInvite: vi.fn(),
+  rotateRoomInvite: vi.fn(),
   subscribeRooms: vi.fn(),
   getRound: vi.fn(),
   startRound: vi.fn(),
@@ -239,6 +240,60 @@ it('makes an owner invitation available without showing credentials in its URL',
   expect([...url.searchParams.entries()]).toEqual([['davet', token]]);
   fireEvent.click(screen.getByRole('button', { name: 'Kopyala' }));
   await screen.findByText(/Bağlantıyı alandan seçerek/);
+});
+
+it('updates the owner link only after confirmation and keeps the current study session', async () => {
+  const owned: ConnectedRoom = {
+    ...publicRoom, id: invitation.id, name: invitation.name, visibility: 'private',
+    ownerId: account.id, mySeat: 1, inviteToken: token,
+  };
+  const replacement = 'b'.repeat(48);
+  database = [owned];
+  gateway.rotateRoomInvite.mockImplementation(async () => {
+    database = [{ ...owned, inviteToken: replacement }];
+    return replacement;
+  });
+  render(<EtutApp />);
+  const heading = await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByText('Davet bağlantısı'));
+  fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı yenile' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+  expect(gateway.rotateRoomInvite).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı yenile' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Yeni bağlantı oluştur' }));
+  await waitFor(() => {
+    const input = screen.getByLabelText('Özel oda davet bağlantısı') as HTMLInputElement;
+    expect(new URL(input.value).searchParams.get('davet')).toBe(replacement);
+  });
+  expect(gateway.rotateRoomInvite).toHaveBeenCalledExactlyOnceWith(invitation.id, token);
+  expect(screen.getByRole('heading', { name: invitation.name, level: 1 })).toBe(heading);
+  expect(screen.getByRole('region', { name: 'Masa düzeni' })).toBeTruthy();
+});
+
+it('recovers the new invite from the directory when the rotation response is lost', async () => {
+  const owned: ConnectedRoom = {
+    ...publicRoom, id: invitation.id, name: invitation.name, visibility: 'private',
+    ownerId: account.id, mySeat: 1, inviteToken: token,
+  };
+  const replacement = 'b'.repeat(48);
+  database = [owned];
+  gateway.rotateRoomInvite.mockImplementation(async () => {
+    database = [{ ...owned, inviteToken: replacement }];
+    throw new Error('Davet bağlantısı yenilenemedi. Tekrar dene.');
+  });
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByText('Davet bağlantısı'));
+  fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı yenile' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Yeni bağlantı oluştur' }));
+
+  await waitFor(() => {
+    const input = screen.getByLabelText('Özel oda davet bağlantısı') as HTMLInputElement;
+    expect(new URL(input.value).searchParams.get('davet')).toBe(replacement);
+  });
+  expect(gateway.rotateRoomInvite).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('creates a server-backed private room and claims the owner seat', async () => {

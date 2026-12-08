@@ -59,6 +59,22 @@ it('checks role before delivering any member data', async () => {
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
 });
 
+it('validates the room and previous invitation before returning an uncached replacement', async () => {
+  const input = { p_room_id: '00000000-0000-4000-8000-000000000001', p_expected_token: 'a'.repeat(48) };
+  const action = 'rotate-room-invite';
+  const rejected = await runAction(request(JSON.stringify({ ...input, p_expected_token: 'invalid' })), action);
+  expect(rejected.status).toBe(400);
+  expect(db.rpc).not.toHaveBeenCalled();
+
+  const replacement = 'b'.repeat(48);
+  db.rpc.mockResolvedValueOnce({ data: replacement, error: null });
+  const response = await runAction(request(JSON.stringify(input)), action);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: replacement, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', input);
+});
+
 it('returns uncached room data and withholds database error details', async () => {
   db.rpc.mockResolvedValueOnce({ data: [{ id: 'room-1' }], error: null });
   const response = await runAction(request(), 'list-rooms');
