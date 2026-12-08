@@ -5,6 +5,7 @@ import {
   ArrowDownToLine,
   ArrowRight,
   Check,
+  ChevronLeft,
   ChevronRight,
   Clock3,
   Coffee,
@@ -57,6 +58,7 @@ const phaseLabels: Record<Room["status"], string> = {
 
 type Theme = (typeof themes)[number];
 type SeatSelection = { roomId: string; seat: number | null };
+type RoomPageNavigation = ReturnType<typeof useRoomDirectory>["pagination"]["public"];
 const themeKey = "etut-theme";
 const themeChange = "etut-theme-change";
 const narrowViewport = "(max-width: 680px)";
@@ -137,6 +139,22 @@ function emptyMessage(accountPending: boolean, connected: boolean, hasAccount: b
   return "Henüz herkese açık oda yok. İlk çalışma odasını oluşturabilirsin.";
 }
 
+function RoomPagination({ label, navigation }: { label: string; navigation: RoomPageNavigation }) {
+  const { hasPrevious, hasNext, pending, previous, next } = navigation;
+
+  return (
+    <nav className="etut-room-pagination" aria-label={label}>
+      <span className="etut-room-pagination-status" aria-live="polite">{pending ? "Sayfa yükleniyor…" : ""}</span>
+      <Button type="button" size="sm" variant="outline" disabled={pending || !hasPrevious} onClick={previous}>
+        <ChevronLeft size={15} aria-hidden="true" /> Önceki sayfa
+      </Button>
+      <Button type="button" size="sm" variant="outline" disabled={pending || !hasNext} onClick={next}>
+        Sonraki sayfa <ChevronRight size={15} aria-hidden="true" />
+      </Button>
+    </nav>
+  );
+}
+
 export default function EtutApp() {
   const [demoRooms, setDemoRooms] = useState<Room[]>(() => initialRooms.filter((room) => room.visibility === "public"));
   const [selection, setSelection] = useState<SeatSelection | null>(() => {
@@ -173,15 +191,21 @@ export default function EtutApp() {
   const rooms = directory.configured ? directory.rooms : demoRooms;
   const publicRooms = rooms.filter((room) => room.visibility === "public");
   const privateRooms = rooms.filter((room) => room.visibility === "private");
+  const { public: publicNavigation, private: privateNavigation } = directory.pagination;
+  const publicPages = directory.configured && (publicNavigation.hasPrevious || publicNavigation.hasNext);
+  const privatePages = directory.configured && (privateNavigation.hasPrevious || privateNavigation.hasNext);
   const openSeats = publicRooms.reduce((total, room) => total + room.capacity - room.participants, 0);
   const selectedRoom = publicRooms.find((room) => room.id === selection?.roomId) ?? publicRooms[0];
   const selectedSeat = selectedRoom ? currentSeat(selectedRoom, selection) : null;
-  const activeRoom = directory.rooms.find((room) => room.mySeat !== null);
+  const activeRoom = directory.activeRoom;
   const joinedRoom = directory.configured ? activeRoom : demoRooms.find((room) => room.id === session?.roomId);
   const joinedSeat = directory.configured ? activeRoom?.mySeat : session?.seat;
   const selectedDesk = publicRooms.findIndex((room) => room.id === selectedRoom?.id);
   const joinedDesk = publicRooms.findIndex((room) => room.id === joinedRoom?.id);
   const accessPending = directory.configured && directory.account === undefined;
+  const publicEmptyMessage = publicPages
+    ? "Bu sayfada açık oda yok."
+    : emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready);
   const showingProgress = Boolean(directory.account && progressAccount === directory.account.id && !joinedRoom);
   const canCreate = !profileBlocked && !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
@@ -396,6 +420,7 @@ export default function EtutApp() {
               <p>Bir sandalye seç ve etüde katıl.</p>
             </div>
             <div className="etut-overview">
+              {publicPages && <span className="etut-overview-scope">Bu sayfada</span>}
               <Badge variant="outline" className="etut-overview-metric"><span className="etut-status-dot" aria-hidden="true" /> <strong>{publicRooms.length}</strong> açık oda</Badge>
               <Badge variant="outline" className="etut-overview-metric"><Armchair size={15} aria-hidden="true" /> <strong>{openSeats}</strong> boş sandalye</Badge>
             </div>
@@ -420,7 +445,7 @@ export default function EtutApp() {
                     <div className="etut-aisle" aria-hidden="true"><span /></div>
                     {publicRooms.length === 0 && (
                       <p className="etut-empty" role="status">
-                        {emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready)}
+                        {publicEmptyMessage}
                       </p>
                     )}
                     {publicRooms.map((room, index) => (
@@ -440,7 +465,7 @@ export default function EtutApp() {
                 <div className="etut-room-list">
                   {publicRooms.length === 0 && (
                     <p className="etut-empty" role="status">
-                      {emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready)}
+                      {publicEmptyMessage}
                     </p>
                   )}
                   {publicRooms.map((room, index) => (
@@ -469,6 +494,7 @@ export default function EtutApp() {
                 ) : <span />}
                 <span className="etut-sample-note">{directory.configured ? "Ortak odalar" : "Prototip · Örnek odalar"}</span>
               </div>
+              {publicPages && <RoomPagination label="Açık oda sayfaları" navigation={publicNavigation} />}
             </Card>
 
             <aside className="etut-selection" aria-label="Seçilen oda">
@@ -489,14 +515,16 @@ export default function EtutApp() {
             </aside>
           </section>
 
-          {!!privateRooms.length && (
+          {(privateRooms.length > 0 || privatePages) && (
             <section className="etut-private" aria-labelledby="etut-private-heading">
               <h2 id="etut-private-heading"><LockKeyhole size={16} aria-hidden="true" /> {directory.configured ? "Özel odaların" : "Bu oturumdaki özel odaların"}</h2>
+              {!privateRooms.length && <p className="etut-private-empty" role="status">Bu sayfada özel oda yok.</p>}
               {privateRooms.map((room) => (
                 <button key={room.id} type="button" disabled={pending || getSeat(room) === null} onClick={() => enterRoom(room, getSeat(room))}>
                   {room.name}<ArrowRight size={17} aria-hidden="true" />
                 </button>
               ))}
+              {privatePages && <RoomPagination label="Özel oda sayfaları" navigation={privateNavigation} />}
             </section>
           )}
         </main>

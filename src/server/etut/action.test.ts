@@ -52,6 +52,22 @@ it('does not accept an unverified session even when it supplies a bearer token',
   expect(db.rpc).not.toHaveBeenCalled();
 });
 
+it('accepts a full directory cursor at database precision and rejects an incomplete pair', async () => {
+  const cursor = {
+    p_public_created_at: '2026-12-08T03:31:44.123456+00:00',
+    p_public_id: '00000000-0000-4000-8000-000000000001',
+    p_private_created_at: null,
+    p_private_id: null,
+  };
+  expect((await runAction(request(JSON.stringify({ ...cursor, p_public_id: null })), 'list-room-directory')).status).toBe(400);
+  expect(db.rpc).not.toHaveBeenCalled();
+
+  db.rpc.mockResolvedValueOnce({ data: { activeRoom: null }, error: null });
+  const response = await runAction(request(JSON.stringify(cursor)), 'list-room-directory');
+  expect(response.status).toBe(200);
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_list_room_directory', cursor);
+});
+
 it('checks role before delivering any member data', async () => {
   db.rpc.mockResolvedValueOnce({ data: false, error: null });
   const response = await runAction(request('{"p_search":"","p_offset":0}'), 'admin-members');
