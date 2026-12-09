@@ -2,6 +2,7 @@
 
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { RoomAccessDeniedError } from './access-error';
 import type { RoundProgress, SharedRound } from './rooms-gateway';
 import { useSharedSession } from './use-shared-session';
 
@@ -175,4 +176,84 @@ it('retries a failed round progress load without stopping the timer or chat', as
   await act(async () => { realtime(); });
   expect(result.current.progress.error).toBeNull();
   expect(result.current.progress.progress).toEqual(eligible);
+});
+
+it('reports a fresh room denial once and discards an older in-flight clock', async () => {
+  const accessLost = vi.fn();
+  const slowRead = Promise.withResolvers<SharedRound>();
+  const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
+  const { result } = renderHook(() => useSharedSession(roomId, accessLost));
+  await flushRequests();
+
+  gateway.getRound.mockReturnValueOnce(slowRead.promise);
+  act(() => realtime());
+  gateway.getRound.mockRejectedValueOnce(denial);
+  await act(async () => { realtime(); });
+  expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
+
+  await act(async () => slowRead.resolve({ ...waiting, round: 1, startedAt: epoch }));
+  expect(result.current.timer?.phase).toBe('waiting');
+  const requests = gateway.getRound.mock.calls.length;
+  await act(async () => { realtime(); });
+  expect(gateway.getRound).toHaveBeenCalledTimes(requests);
+});
+
+it('keeps chat after a transient error and reports an authoritative chat denial', async () => {
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 4, startedAt: epoch - 310_000 });
+  const accessLost = vi.fn();
+  const { result } = renderHook(() => useSharedSession(roomId, accessLost));
+  await flushRequests();
+  const feed = result.current.chat;
+
+  gateway.getChat.mockRejectedValueOnce(new Error('Bağlantı kesildi.'));
+  await act(async () => { realtime(); });
+  expect(accessLost).not.toHaveBeenCalled();
+  expect(result.current.chat).toBe(feed);
+  expect(result.current.chatError).toBe('Bağlantı kesildi.');
+
+  const denial = new RoomAccessDeniedError('etut_member_banned', 'Hesabın oda erişimi engellendi.');
+  gateway.getChat.mockRejectedValueOnce(denial);
+  await act(async () => { realtime(); });
+  expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
+});
+
+it('reports a denied start even if a poll ran while it was pending', async () => {
+  const accessLost = vi.fn();
+  const start = Promise.withResolvers<SharedRound>();
+  const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
+  gateway.startRound.mockReturnValueOnce(start.promise);
+  const { result } = renderHook(() => useSharedSession(roomId, accessLost));
+  await flushRequests();
+
+  act(() => { void result.current.startRound(); });
+  await act(async () => { realtime(); });
+  expect(result.current.starting).toBe(true);
+  await act(async () => start.reject(denial));
+  expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
+  expect(result.current.starting).toBe(false);
+});
+
+it('ignores a stale start denial after changing rooms or unmounting', async () => {
+  const accessLost = vi.fn();
+  const oldStart = Promise.withResolvers<SharedRound>();
+  const newStart = Promise.withResolvers<SharedRound>();
+  const denial = new RoomAccessDeniedError('etut_member_banned', 'Hesabın oda erişimi engellendi.');
+  gateway.startRound.mockReturnValueOnce(oldStart.promise).mockReturnValueOnce(newStart.promise);
+  const { result, rerender, unmount } = renderHook(
+    ({ joinedRoomId }) => useSharedSession(joinedRoomId, accessLost),
+    { initialProps: { joinedRoomId: roomId } },
+  );
+  await flushRequests();
+  act(() => { void result.current.startRound(); });
+  rerender({ joinedRoomId: 'new-room' });
+  await flushRequests();
+  expect(result.current.starting).toBe(false);
+
+  act(() => { void result.current.startRound(); });
+  await act(async () => oldStart.reject(denial));
+  expect(accessLost).not.toHaveBeenCalled();
+  expect(result.current.starting).toBe(true);
+  unmount();
+  await act(async () => newStart.reject(denial));
+  expect(accessLost).not.toHaveBeenCalled();
 });

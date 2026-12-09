@@ -104,6 +104,55 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  it.each([
+    {
+      code: 'etut_member_banned', account: true, message: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
+    },
+    {
+      code: 'etut_email_unverified', account: true, message: 'Devam etmek için e-posta adresini doğrula.',
+    },
+    {
+      code: 'etut_profile_required', account: true, message: 'Salonu kullanmak için önce profilini tamamla.',
+    },
+    {
+      code: 'etut_room_not_found', account: false, message: 'Oda bulunamadı veya davet bağlantısı artık geçerli değil.',
+    },
+  ])('preserves the typed denial and localized message for $code', async ({ code, account, message }) => {
+    const gateway = await browserGateway();
+    const { isAccountAccessDenied, isRoomAccessDenied, RoomAccessDeniedError } = await import('./access-error');
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+    const error = await gateway.getRound('room-1').catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(RoomAccessDeniedError);
+    expect(error).toMatchObject({ code, message });
+    expect(isAccountAccessDenied(error)).toBe(account);
+    expect(isRoomAccessDenied(error)).toBe(true);
+  });
+
+  it.each([
+    { code: 'etut_auth_required', message: 'Devam etmek için giriş yap.' },
+    { code: 'etut_api_unavailable', message: 'Çalışma turu yüklenemedi. Tekrar dene.' },
+  ])('does not classify $code as loss of access', async ({ code, message }) => {
+    const gateway = await browserGateway();
+    const { isRoomAccessDenied } = await import('./access-error');
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+    const error = await gateway.getRound('room-1').catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ message });
+    expect(isRoomAccessDenied(error)).toBe(false);
+  });
+
+  it('retains the localized denial when joining returns a room error in its result', async () => {
+    const gateway = await browserGateway();
+    supabase.client.rpc.mockResolvedValueOnce({ data: { error: 'etut_room_not_found' }, error: null });
+
+    await expect(gateway.joinRoom({ inviteToken })).rejects.toMatchObject({
+      code: 'etut_room_not_found',
+      message: 'Oda bulunamadı veya davet bağlantısı artık geçerli değil.',
+    });
+  });
+
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
     const gateway = await browserGateway();
     const rpc = supabase.client.rpc;

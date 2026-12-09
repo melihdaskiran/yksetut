@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { RoomAccessDeniedError } from './access-error';
 import type { RoomPlaylist } from './playlist-model';
 import type { Account, ConnectedRoom, ProgressSummary, RoomInvite } from './rooms-gateway';
 import EtutApp from './etut-app';
@@ -57,6 +58,19 @@ const publicRoom: ConnectedRoom = {
 const token = 'a'.repeat(48);
 const invitation: RoomInvite = {
   id: 'private-room', name: 'Arkadaşlarla fizik', subject: 'Fizik', capacity: 6, requiresPassword: true,
+};
+const ownedPrivateRoom: ConnectedRoom = {
+  ...publicRoom,
+  id: invitation.id,
+  name: invitation.name,
+  subject: invitation.subject,
+  capacity: invitation.capacity,
+  participants: 1,
+  visibility: 'private',
+  occupiedSeats: [1],
+  ownerId: account.id,
+  mySeat: 1,
+  inviteToken: token,
 };
 let authUpdate: (account: Account | null) => void;
 let roomUpdate: () => void;
@@ -315,6 +329,121 @@ it('refreshes a seated member’s music queue from room updates and clears it on
   fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
   await screen.findByRole('heading', { name: 'Etüt salonu' });
   expect(screen.queryByText('Odadaki yeni parça')).toBeNull();
+});
+
+it.each(['directory', 'timer'] as const)('blocks the salon on account denial from the %s and ignores a late directory response', async (source) => {
+  database = [publicRoom, ownedPrivateRoom];
+  gateway.getPlaylist.mockResolvedValue({
+    tracks: [{ id: 'track-1', provider: 'spotify', mediaId: '0aB2cD4eF6gH8iJ0kLmNoP', title: 'Özel odanın parçası' }],
+    selectedId: null,
+    startedAt: null,
+    serverNow: Date.now(),
+  });
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  await screen.findByText('Özel odanın parçası');
+  fireEvent.click(screen.getByText('Davet bağlantısı'));
+  expect(screen.getByLabelText('Özel oda davet bağlantısı')).toBeTruthy();
+
+  const late = Promise.withResolvers<ConnectedRoom[]>();
+  gateway.listRooms.mockReturnValueOnce(late.promise);
+  act(() => roomUpdate());
+  const denied = new RoomAccessDeniedError('etut_member_banned', 'Hesabının salona erişimi durduruldu.');
+  if (source === 'directory') {
+    gateway.listRooms.mockRejectedValueOnce(denied);
+    act(() => roomUpdate());
+  } else {
+    gateway.getRound.mockRejectedValueOnce(denied);
+    act(() => sessionUpdate());
+  }
+
+  const blocked = await screen.findByRole('main', { name: 'Salon erişimi' });
+  expect(within(blocked).getByRole('alert').textContent).toContain(denied.message);
+  expect(screen.queryByRole('heading', { name: invitation.name })).toBeNull();
+  expect(screen.queryByText('Özel odanın parçası')).toBeNull();
+  expect(screen.queryByLabelText('Özel oda davet bağlantısı')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Oda kur' })).toBeNull();
+  expect(gateway.leaveRoom).not.toHaveBeenCalled();
+
+  await act(async () => late.resolve([publicRoom, ownedPrivateRoom]));
+  expect(screen.getByRole('main', { name: 'Salon erişimi' })).toBe(blocked);
+  expect(screen.queryByRole('heading', { name: invitation.name })).toBeNull();
+
+  database = [publicRoom];
+  fireEvent.click(within(blocked).getByRole('button', { name: 'Tekrar dene' }));
+  await screen.findByRole('heading', { name: 'Etüt salonu' });
+  expect(screen.queryByRole('main', { name: 'Salon erişimi' })).toBeNull();
+  expect(screen.queryByText(invitation.name)).toBeNull();
+  expect(gateway.leaveRoom).not.toHaveBeenCalled();
+});
+
+it('returns to a refreshed salon when access to the joined room ends, without leaving it again', async () => {
+  database = [publicRoom, ownedPrivateRoom];
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  await screen.findByText('Başlamaya hazır');
+  const initialReads = gateway.listRooms.mock.calls.length;
+
+  database = [publicRoom];
+  gateway.getRound.mockRejectedValueOnce(new RoomAccessDeniedError(
+    'etut_room_not_found',
+    'Oda bulunamadı veya davet bağlantısı artık geçerli değil.',
+  ));
+  act(() => sessionUpdate());
+
+  await screen.findByText('Bu odaya erişimin sona erdi.');
+  await screen.findByRole('heading', { name: 'Etüt salonu' });
+  await waitFor(() => expect(gateway.listRooms.mock.calls.length).toBeGreaterThan(initialReads));
+  expect(screen.queryByText(invitation.name)).toBeNull();
+  expect(screen.queryByRole('main', { name: 'Salon erişimi' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Oda kur' })).toBeTruthy();
+  expect(gateway.leaveRoom).not.toHaveBeenCalled();
+});
+
+it('keeps the room visible after a transient timer error and allows the timer to recover', async () => {
+  database = [publicRoom, ownedPrivateRoom];
+  render(<EtutApp />);
+  await screen.findByText('Başlamaya hazır');
+
+  gateway.getRound.mockRejectedValueOnce(new Error('Sayaç bağlantısı kesildi.'));
+  act(() => sessionUpdate());
+
+  await screen.findByText('Sayaç bağlantısı kesildi.');
+  expect(screen.getByRole('heading', { name: invitation.name, level: 1 })).toBeTruthy();
+  expect(screen.queryByText('Bu odaya erişimin sona erdi.')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Sayacı yenile' }));
+  await waitFor(() => expect(screen.queryByText('Sayaç bağlantısı kesildi.')).toBeNull());
+  expect(screen.getByRole('heading', { name: invitation.name, level: 1 })).toBeTruthy();
+  expect(gateway.leaveRoom).not.toHaveBeenCalled();
+});
+
+it('discards an in-flight private invite join after denial and still allows signing out', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  gateway.getInvite.mockResolvedValue(invitation);
+  gateway.signOut.mockImplementation(async () => authUpdate(null));
+  const lateJoin = Promise.withResolvers<ConnectedRoom>();
+  gateway.joinRoom.mockReturnValueOnce(lateJoin.promise);
+  render(<EtutApp />);
+  const dialog = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
+  fireEvent.change(dialog.getByLabelText('Oda parolası'), { target: { value: 'benimbiletim' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Odaya katıl' }));
+  expect(gateway.joinRoom).toHaveBeenCalledOnce();
+
+  gateway.listRooms.mockRejectedValueOnce(new RoomAccessDeniedError(
+    'etut_member_banned',
+    'Hesabının salona erişimi durduruldu.',
+  ));
+  act(() => roomUpdate());
+  const blocked = await screen.findByRole('main', { name: 'Salon erişimi' });
+  expect(screen.queryByRole('dialog', { name: 'Özel oda daveti' })).toBeNull();
+
+  await act(async () => lateJoin.resolve({ ...ownedPrivateRoom, ownerId: 'host', inviteToken: null }));
+  expect(screen.getByRole('main', { name: 'Salon erişimi' })).toBe(blocked);
+  expect(screen.queryByRole('heading', { name: invitation.name })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Çıkış yap' }));
+  await screen.findByRole('link', { name: 'Giriş yap' });
+  expect(gateway.signOut).toHaveBeenCalledOnce();
+  expect(gateway.leaveRoom).not.toHaveBeenCalled();
 });
 
 it('opens personal progress, retries a failed load and shows the saved daily goal', async () => {

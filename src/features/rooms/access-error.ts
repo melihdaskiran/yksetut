@@ -1,3 +1,33 @@
+const accountDenials = ['etut_member_banned', 'etut_email_unverified', 'etut_profile_required'] as const;
+
+export type AccountAccessDeniedCode = (typeof accountDenials)[number];
+export type RoomAccessDeniedCode = AccountAccessDeniedCode | 'etut_room_not_found';
+
+export class RoomAccessDeniedError extends Error {
+  constructor(readonly code: RoomAccessDeniedCode, message: string) {
+    super(message);
+    this.name = 'RoomAccessDeniedError';
+  }
+}
+
+function isAccountAccessDeniedCode(code: string): code is AccountAccessDeniedCode {
+  return accountDenials.some(denial => denial === code);
+}
+
+export function isRoomAccessDeniedCode(code: string): code is RoomAccessDeniedCode {
+  return isAccountAccessDeniedCode(code) || code === 'etut_room_not_found';
+}
+
+export function isRoomAccessDenied(error: unknown): error is RoomAccessDeniedError {
+  return error instanceof RoomAccessDeniedError;
+}
+
+export function isAccountAccessDenied(
+  error: unknown,
+): error is RoomAccessDeniedError & { code: AccountAccessDeniedCode } {
+  return isRoomAccessDenied(error) && isAccountAccessDeniedCode(error.code);
+}
+
 export function accessError(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message) return error.message;
   if (typeof error === 'string' && error.trim()) return error;

@@ -30,6 +30,7 @@ import { Input } from "@/components/ui/input";
 
 import { accountPath, readInvite, salonPath } from "../auth/auth-navigation";
 import { ProfileCompletion } from "../auth/profile-completion";
+import { isRoomAccessDenied } from "./access-error";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
@@ -159,6 +160,7 @@ export default function EtutApp() {
   const { accountProfile } = directory;
   const profileState = accountProfile.state;
   const profileBlocked = Boolean(directory.account && profileState.status !== "ready");
+  const salonAvailable = !profileBlocked && !directory.accessDenied;
 
   useEffect(() => {
     if (!showThemes) return;
@@ -182,8 +184,8 @@ export default function EtutApp() {
   const selectedDesk = publicRooms.findIndex((room) => room.id === selectedRoom?.id);
   const joinedDesk = publicRooms.findIndex((room) => room.id === joinedRoom?.id);
   const accessPending = directory.configured && directory.account === undefined;
-  const showingProgress = Boolean(directory.account && progressAccount === directory.account.id && !joinedRoom);
-  const canCreate = !profileBlocked && !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
+  const showingProgress = Boolean(salonAvailable && directory.account && progressAccount === directory.account.id && !joinedRoom);
+  const canCreate = salonAvailable && !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
     "--et-tone": theme.background,
     "--et-accent": theme.accent,
@@ -265,7 +267,13 @@ export default function EtutApp() {
 
   function signOut() {
     void runRoomAction(async () => {
-      if (activeRoom) await directory.leaveRoom(activeRoom);
+      if (activeRoom) {
+        try {
+          await directory.leaveRoom(activeRoom);
+        } catch (error) {
+          if (!isRoomAccessDenied(error)) throw error;
+        }
+      }
       await directory.signOut();
       setProgressAccount(null);
       clearInvite();
@@ -316,12 +324,12 @@ export default function EtutApp() {
                 Çıkış yap
               </Button>
             )}
-            {accountProfile.isAdmin && (
+            {accountProfile.isAdmin && salonAvailable && (
               <Button asChild variant="outline" className="etut-theme-trigger">
                 <Link href="/yonetim"><Shield size={16} aria-hidden="true" /> Yönetim</Link>
               </Button>
             )}
-            {directory.account && !profileBlocked && !joinedRoom && !showingProgress && (
+            {directory.account && salonAvailable && !joinedRoom && !showingProgress && (
               <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccount(directory.account?.id ?? null)}>
                 <Trophy size={16} aria-hidden="true" /> İlerleme
               </Button>
@@ -338,25 +346,38 @@ export default function EtutApp() {
       {(actionError || directory.authError) && (
         <div className="etut-notice" role="alert">{actionError || directory.authError}</div>
       )}
-      {directory.error && (
+      {directory.error && !directory.accessDenied && (
         <div className="etut-notice" role="alert">
           {directory.error}
           <button type="button" onClick={() => { void directory.refresh(); }}>Tekrar dene</button>
         </div>
       )}
+      {directory.roomAccessNotice && !joinedRoom && !showingProgress && (
+        <p className="etut-notice" role="status">{directory.roomAccessNotice}</p>
+      )}
       {inviteToken && !directory.configured && (
         <div className="etut-notice" role="status">Bu daveti açmak için Supabase bağlantısı gerekli.</div>
       )}
-      {!profileBlocked && inviteToken && directory.account && !directory.invite && (
+      {salonAvailable && inviteToken && directory.account && !directory.invite && (
         <div className="etut-notice" role="status">Davet yükleniyor…</div>
       )}
-      {!profileBlocked && directory.invite && !directory.invite.invite && (
+      {salonAvailable && directory.invite && !directory.invite.invite && (
         <div className="etut-notice" role="alert">
           {directory.invite.error || "Bu davet bağlantısı geçersiz."}
           <button type="button" onClick={clearInvite}>Kapat</button>
         </div>
       )}
-      {profileBlocked ? (
+      {directory.accessDenied ? (
+        <main className="etut-main" aria-label="Salon erişimi">
+          <div className="etut-notice" role="alert">
+            {directory.error}
+            <button type="button" onClick={() => {
+              void accountProfile.refresh();
+              void directory.refresh();
+            }}>Tekrar dene</button>
+          </div>
+        </main>
+      ) : profileBlocked ? (
         profileState.status === "missing" ? (
           <ProfileCompletion key={directory.account?.id} onComplete={accountProfile.complete} />
         ) : (
@@ -373,9 +394,10 @@ export default function EtutApp() {
         <>
           {activeRoom?.inviteToken && <InviteLink token={activeRoom.inviteToken} />}
           <StudyRoom
-            key={joinedRoom.id}
+            key={directory.account ? `${directory.account.id}:${joinedRoom.id}` : joinedRoom.id}
             room={joinedRoom}
             onLeave={leaveRoom}
+            onAccessLost={directory.onRoomAccessLost}
             leavePending={pending}
             shared={activeRoom && directory.account ? {
               accountId: directory.account.id,
@@ -502,8 +524,8 @@ export default function EtutApp() {
         </main>
       )}
 
-      {!profileBlocked && showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
-      {!profileBlocked && directory.invite?.invite && (
+      {salonAvailable && showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
+      {salonAvailable && directory.invite?.invite && (
         <InviteDialog invite={directory.invite.invite} onJoin={acceptInvite} onClose={clearInvite} />
       )}
     </div>

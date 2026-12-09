@@ -5,6 +5,7 @@ import { accountPath, salonPath } from '../auth/auth-navigation';
 import type { AdminMembers, AdminSummary, ModerationEvent } from '../admin/admin-model';
 import type { AccountProfile, ProfileInput } from '../auth/profile-model';
 import { getSupabaseConfig } from '../auth/supabase-config';
+import { isRoomAccessDeniedCode, RoomAccessDeniedError } from './access-error';
 import type { RoomInput } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
 import { actionPath } from './rooms-contract';
@@ -142,7 +143,8 @@ function checkRoomError(error: { message: string } | null, fallback: string) {
 }
 
 function toRoomError(code: string, fallback: string): Error {
-  return new Error(Object.hasOwn(roomErrors, code) ? roomErrors[code] : fallback);
+  const message = Object.hasOwn(roomErrors, code) ? roomErrors[code] : fallback;
+  return isRoomAccessDeniedCode(code) ? new RoomAccessDeniedError(code, message) : new Error(message);
 }
 
 function requireResult<T>(data: T | null, error: { message: string } | null, fallback: string): T {
