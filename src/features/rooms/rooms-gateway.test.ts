@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
-import type { ChatFeed, ProgressSummary, RoundProgress, SharedRound } from './rooms-gateway';
+import type { AccountData, ChatFeed, ProgressSummary, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
   const channel = {
@@ -104,6 +104,65 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  describe('personal data summary', () => {
+    const session = { access_token: 'test-access', user: { id: 'student' } };
+    const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+    const accountData: AccountData = {
+      email: 'student@example.test',
+      createdAt: '2026-12-09T09:30:00.000001+00:00',
+      profile: {
+        username: 'ogrenci',
+        age: 17,
+        noticeVersion: '2026-12-03',
+        acknowledgedAt: '2026-12-09T09:30:00.000001+00:00',
+      },
+      dailyGoalMinutes: 45,
+      completedRounds: [{ focusEndedAt: '2026-12-09T10:10:00.123456+00:00', creditedMinutes: 25 }],
+    };
+
+    it('sends an empty body with the expected account session and accepts a refresh of that account', async () => {
+      const gateway = await browserGateway();
+      const fetchSummary = vi.fn(globalThis.fetch);
+      vi.stubGlobal('fetch', fetchSummary);
+      supabase.client.auth.getSession
+        .mockResolvedValueOnce({ data: { session }, error: null })
+        .mockResolvedValueOnce({ data: { session: { ...session, access_token: 'refreshed-access' } }, error: null });
+      supabase.client.rpc.mockResolvedValueOnce({ data: accountData, error: null });
+
+      await expect(gateway.getAccountData(session.user.id)).resolves.toEqual(accountData);
+      expect(fetchSummary).toHaveBeenCalledExactlyOnceWith('/api/etut/get-account-data', expect.objectContaining({
+        body: '{}',
+        headers: { Authorization: 'Bearer test-access', 'Content-Type': 'application/json' },
+      }));
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_account_data');
+    });
+
+    it.each([
+      { state: 'there is no session', current: null },
+      { state: 'another account is in session storage', current: otherSession },
+    ])('does not request personal data when $state', async ({ current }) => {
+      const gateway = await browserGateway();
+      const fetchSummary = vi.fn();
+      vi.stubGlobal('fetch', fetchSummary);
+      supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session: current }, error: null });
+
+      await expect(gateway.getAccountData(session.user.id)).rejects.toThrow('Devam etmek için giriş yap.');
+      expect(fetchSummary).not.toHaveBeenCalled();
+    });
+
+    it('discards returned data if the account changed in storage while the request was in flight', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession
+        .mockResolvedValueOnce({ data: { session }, error: null })
+        .mockResolvedValueOnce({ data: { session: otherSession }, error: null });
+      supabase.client.rpc.mockResolvedValueOnce({ data: accountData, error: null });
+
+      await expect(gateway.getAccountData(session.user.id)).rejects.toThrow('Devam etmek için giriş yap.');
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_account_data');
+      expect(supabase.client.auth.getSession).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
     const gateway = await browserGateway();
     const rpc = supabase.client.rpc;

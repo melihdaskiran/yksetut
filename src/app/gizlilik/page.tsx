@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { AccountDataDownload } from '@/features/auth/account-data-download';
 import './privacy.css';
 
 export const metadata: Metadata = {
@@ -12,6 +13,7 @@ export default function PrivacyPage() {
     <main className="privacy-page">
       <Link href="/" className="privacy-home">ETÜT ana sayfası</Link>
       <h1>Kişisel verilere ilişkin aydınlatma</h1>
+      <AccountDataDownload />
       <section>
         <h2>Hesap ve oda bilgileri</h2>
         <p>ETÜT, giriş ve hesap doğrulaması için e-posta adresini kullanır. Kullanıcı adın ve yaşın hesap profilini oluşturmak için kaydedilir. Aydınlatma metnini okuduğunu işaretlediğinde metnin sürümü ve kayıt zamanı saklanır.</p>

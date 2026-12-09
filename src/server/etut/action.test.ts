@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AccountData } from '@/features/rooms/rooms-contract';
 import { runAction } from './action';
 
 const db = vi.hoisted(() => ({ auth: { getUser: vi.fn() }, rpc: vi.fn() }));
 vi.mock('server-only', () => ({}));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => db }));
 
-const route = 'https://etut.example.test/api/etut/list-rooms';
+const route = 'https://etut.example.test/api/etut';
 const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer header.payload.signature' };
+const accountDataAction = 'get-account-data';
 
-function request(body = '{}', overrides?: HeadersInit) {
-  return new Request(route, { method: 'POST', body, headers: { ...headers, ...overrides } });
+function request(body = '{}', overrides?: HeadersInit, action = 'list-rooms') {
+  return new Request(`${route}/${action}`, { method: 'POST', body, headers: { ...headers, ...overrides } });
 }
 
 beforeEach(() => {
@@ -50,6 +52,41 @@ it('does not accept an unverified session even when it supplies a bearer token',
   db.auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: {} });
   expect((await runAction(request(), 'list-rooms')).status).toBe(401);
   expect(db.rpc).not.toHaveBeenCalled();
+});
+
+it('rejects an account data request without authentication or with an account selector', async () => {
+  const unauthenticated = request('{}', undefined, accountDataAction);
+  unauthenticated.headers.delete('Authorization');
+  const authDenied = await runAction(unauthenticated, accountDataAction);
+  expect(authDenied.status).toBe(401);
+  expect(await authDenied.json()).toEqual({ data: null, error: { message: 'etut_auth_required' } });
+
+  const payload = JSON.stringify({ p_user_id: '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90' });
+  const invalid = await runAction(request(payload, undefined, accountDataAction), accountDataAction);
+  expect(invalid.status).toBe(400);
+  expect(await invalid.json()).toEqual({ data: null, error: { message: 'etut_invalid_request' } });
+  expect(db.auth.getUser).not.toHaveBeenCalled();
+  expect(db.rpc).not.toHaveBeenCalled();
+});
+
+it('returns private uncached account data for a verified session', async () => {
+  const accountData: AccountData = {
+    email: 'student@example.test',
+    createdAt: '2026-12-09T09:30:00.123456+00:00',
+    profile: null,
+    dailyGoalMinutes: null,
+    completedRounds: [],
+  };
+  db.rpc.mockResolvedValueOnce({ data: accountData, error: null });
+
+  const response = await runAction(request('{}', undefined, accountDataAction), accountDataAction);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({ data: accountData, error: null });
+  expect(db.auth.getUser).toHaveBeenCalledExactlyOnceWith('header.payload.signature');
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_account_data', {});
 });
 
 it('checks role before delivering any member data', async () => {

@@ -1,5 +1,7 @@
+import Link from 'next/link';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { Button } from '@/components/ui/button';
 import { accessError } from './access-error';
 import { peerTagLabels } from './peer-review';
 import type { ProgressSummary } from './rooms-gateway';
@@ -66,6 +68,9 @@ export function ProgressPanel({ summary, error, onRefresh, onSaveGoal, onClose }
     <main className="progress-page" aria-labelledby={titleId}>
       <div className="progress-page-actions">
         <button type="button" className="progress-action" onClick={onClose}><span aria-hidden="true">←</span> Geri dön</button>
+        <Button asChild variant="outline" className="progress-action">
+          <Link href="/gizlilik#hesap-verileri">Hesap verilerim</Link>
+        </Button>
         <button type="button" className="progress-action" onClick={onRefresh}>{error ? 'Tekrar dene' : 'Yenile'}</button>
       </div>
       <h1 id={titleId} ref={heading} tabIndex={-1}>İlerleme</h1>

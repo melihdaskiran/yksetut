@@ -5,6 +5,14 @@ import type { RoomPlaylist, TrackInput } from './playlist-model';
 
 export type Account = { id: string; email: string };
 
+export type AccountData = {
+  email: string;
+  createdAt: string;
+  profile: AccountProfile | null;
+  dailyGoalMinutes: number | null;
+  completedRounds: { focusEndedAt: string; creditedMinutes: number }[];
+};
+
 export type ConnectedRoom = Room & {
   occupiedSeats: number[];
   ownerId: string;
@@ -63,6 +71,7 @@ export type RoomsDatabase = {
     Tables: Record<string, never>;
     Views: Record<string, never>;
     Functions: {
+      etut_get_account_data: { Args: never; Returns: AccountData };
       etut_get_profile: { Args: never; Returns: AccountProfile | null };
       etut_complete_profile: {
         Args: { p_username: string; p_age: number; p_notice_version: string };
