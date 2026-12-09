@@ -241,7 +241,11 @@ export function useRoomDirectory(inviteToken: string | null) {
     void refresh();
   }
 
-  async function runMutation<T>(mutate: (gateway: RoomsGateway) => Promise<T>, apply: (result: T) => void) {
+  async function runMutation<T>(
+    mutate: (gateway: RoomsGateway) => Promise<T>,
+    apply: (result: T) => void,
+    onSettled?: () => void,
+  ) {
     const scope = currentScope.current;
     const version = mutationVersion.current;
     if (!scope || scope.denied || scope.accountId !== roomAccountId) return;
@@ -253,6 +257,8 @@ export function useRoomDirectory(inviteToken: string | null) {
       if (!isCurrent()) return;
       if (isAccountAccessDenied(error)) denyAccess(scope, error);
       throw error;
+    } finally {
+      if (onSettled && isCurrent()) onSettled();
     }
   }
 
@@ -269,6 +275,36 @@ export function useRoomDirectory(inviteToken: string | null) {
       const occupiedSeats = room.occupiedSeats.filter((seat) => seat !== room.mySeat);
       updateMembership({ ...room, occupiedSeats, participants: occupiedSeats.length, mySeat: null }, null);
     });
+  }
+
+  async function rotateRoomInvite(room: ConnectedRoom) {
+    const previousToken = room.inviteToken;
+    if (room.ownerId !== roomAccountId || !previousToken) {
+      throw new Error("Davet bağlantısını yalnızca oda sahibi yenileyebilir.");
+    }
+
+    return runMutation(
+      gateway => gateway.rotateRoomInvite(room.id, previousToken),
+      (inviteToken) => {
+        invalidateReads();
+        setSnapshot((current) => {
+          if (!current || current.accountId !== roomAccountId) return current;
+          const { activeRoom, privatePage } = current.directory;
+          return {
+            ...current,
+            directory: {
+              ...current.directory,
+              activeRoom: activeRoom?.id === room.id ? { ...activeRoom, inviteToken } : activeRoom,
+              privatePage: {
+                ...privatePage,
+                rooms: privatePage.rooms.map(entry => entry.id === room.id ? { ...entry, inviteToken } : entry),
+              },
+            },
+          };
+        });
+      },
+      () => { void refresh(); },
+    );
   }
 
   async function signOut() {
@@ -296,6 +332,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     createRoom,
     joinRoom,
     leaveRoom,
+    rotateRoomInvite,
     signOut,
   };
 }

@@ -43,6 +43,7 @@ export type RoomsGateway = {
   joinRoom(input: JoinRoomInput): Promise<ConnectedRoom>;
   leaveRoom(roomId: string): Promise<void>;
   getInvite(token: string): Promise<RoomInvite | null>;
+  rotateRoomInvite(roomId: string, expectedToken: string): Promise<string>;
   subscribeRooms(listener: () => void): () => void;
   getRound(roomId: string): Promise<SharedRound>;
   startRound(roomId: string): Promise<SharedRound>;
@@ -154,6 +155,12 @@ function requireResult<T>(data: T | null, error: { message: string } | null, fal
   checkRoomError(error, fallback);
   if (data === null) throw new Error(fallback);
   return data;
+}
+
+const roomIdPattern = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
+
+function isRoomInviteToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{48}$/.test(value);
 }
 
 function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway {
@@ -355,6 +362,19 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       const { data, error } = await rpc('etut_get_invite', { p_token: token });
       checkRoomError(error, 'Davet bağlantısı kontrol edilemedi. Tekrar dene.');
       return data;
+    },
+
+    async rotateRoomInvite(roomId, expectedToken) {
+      const fallback = 'Davet bağlantısı yenilenemedi. Tekrar dene.';
+      if (!roomIdPattern.test(roomId) || !isRoomInviteToken(expectedToken)) throw new Error(fallback);
+
+      const result = await rpc('etut_rotate_room_invite', {
+        p_room_id: roomId,
+        p_expected_token: expectedToken,
+      }).catch(() => null);
+      checkRoomError(result?.error ?? null, fallback);
+      if (!isRoomInviteToken(result?.data)) throw new Error(fallback);
+      return result.data;
     },
 
     subscribeRooms(listener) {

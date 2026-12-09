@@ -47,6 +47,7 @@ export const validators = {
   }),
   etut_leave_room: z.strictObject(room),
   etut_get_invite: z.strictObject({ p_token: token }),
+  etut_rotate_room_invite: z.strictObject({ ...room, p_expected_token: token }),
   etut_get_round: z.strictObject(room),
   etut_start_round: z.strictObject(room),
   etut_get_chat: z.strictObject(room),

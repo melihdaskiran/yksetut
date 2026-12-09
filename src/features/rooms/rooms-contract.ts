@@ -111,6 +111,7 @@ export type RoomsDatabase = {
       };
       etut_leave_room: { Args: { p_room_id: string }; Returns: null };
       etut_get_invite: { Args: { p_token: string }; Returns: RoomInvite | null };
+      etut_rotate_room_invite: { Args: { p_room_id: string; p_expected_token: string }; Returns: string };
       etut_get_round: { Args: { p_room_id: string }; Returns: SharedRound };
       etut_start_round: { Args: { p_room_id: string }; Returns: SharedRound };
       etut_get_chat: { Args: { p_room_id: string }; Returns: ChatFeed };
