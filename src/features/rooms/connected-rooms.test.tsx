@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RoomAccessDeniedError } from './access-error';
 import type { RoomPlaylist } from './playlist-model';
-import type { Account, ConnectedRoom, ProgressSummary, RoomInvite } from './rooms-gateway';
+import type { Account, ConnectedRoom, ProgressSummary, RoomDirectory, RoomDirectoryCursors, RoomInvite } from './rooms-gateway';
 import EtutApp from './etut-app';
 
 const gateway = vi.hoisted(() => ({
@@ -15,7 +15,7 @@ const gateway = vi.hoisted(() => ({
   subscribeAccount: vi.fn(),
   authenticate: vi.fn(),
   signOut: vi.fn(),
-  listRooms: vi.fn(),
+  listRoomDirectory: vi.fn(),
   createRoom: vi.fn(),
   joinRoom: vi.fn(),
   leaveRoom: vi.fn(),
@@ -77,6 +77,16 @@ let roomUpdate: () => void;
 let sessionUpdate: () => void;
 let database: ConnectedRoom[];
 
+function directoryFor(rooms: ConnectedRoom[]): RoomDirectory {
+  return {
+    publicPage: { rooms: rooms.filter(room => room.visibility === 'public'), nextCursor: null },
+    privatePage: {
+      rooms: rooms.filter(room => room.visibility === 'private' && room.ownerId === account.id), nextCursor: null,
+    },
+    activeRoom: rooms.find(room => room.mySeat !== null) ?? null,
+  };
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   window.history.replaceState({}, '', '/salon');
@@ -105,7 +115,7 @@ beforeEach(() => {
     roomUpdate = listener;
     return vi.fn();
   });
-  gateway.listRooms.mockImplementation(async () => database);
+  gateway.listRoomDirectory.mockImplementation(async () => directoryFor(database));
   gateway.getRound.mockImplementation(async () => ({
     round: 0,
     startedAt: null,
@@ -130,7 +140,7 @@ it('waits for an account, lists current rooms, and removes room data at sign-out
   gateway.signOut.mockImplementation(async () => authUpdate(null));
   render(<EtutApp />);
   await screen.findByText(/Ortak odaları görmek/);
-  expect(gateway.listRooms).not.toHaveBeenCalled();
+  expect(gateway.listRoomDirectory).not.toHaveBeenCalled();
 
   act(() => authUpdate(account));
   await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
@@ -147,7 +157,7 @@ it('lets an existing account complete its private profile before showing the sal
   render(<EtutApp />);
   await screen.findByRole('heading', { name: 'Profilini tamamla' });
   expect(screen.queryByRole('heading', { name: 'Etüt salonu' })).toBeNull();
-  expect(gateway.listRooms).not.toHaveBeenCalled();
+  expect(gateway.listRoomDirectory).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText('Kullanıcı adı'), { target: { value: profile.username } });
   fireEvent.change(screen.getByLabelText('Yaş'), { target: { value: String(profile.age) } });
   fireEvent.click(screen.getByRole('checkbox', { name: /aydınlatma metnini okudum/ }));
@@ -166,6 +176,108 @@ it('keeps the room invitation on the link to sign in', async () => {
   const signIn = await screen.findByRole('link', { name: 'Giriş yap' });
   expect(signIn.getAttribute('href')).toBe(`/giris?davet=${token}`);
   expect(gateway.getInvite).not.toHaveBeenCalled();
+});
+
+it('navigates public and private pages independently and refreshes the selected pages', async () => {
+  const olderPublic = { ...publicRoom, id: 'older-public', name: 'Önceki matematik odası' };
+  const privateRoom = { ...publicRoom, id: 'owned-private', name: 'Özel etüt', ownerId: account.id, visibility: 'private' } as const;
+  const olderPrivate = { ...privateRoom, id: 'older-private', name: 'Önceki özel oda' };
+  const publicCursor = { id: publicRoom.id, createdAt: '2026-12-08T01:30:00.001521+00:00' };
+  const privateCursor = { id: privateRoom.id, createdAt: '2026-12-08T01:20:00.001524+00:00' };
+  gateway.listRoomDirectory.mockImplementation(async (cursors: RoomDirectoryCursors) => ({
+    publicPage: cursors.publicCursor
+      ? { rooms: [olderPublic], nextCursor: null }
+      : { rooms: [publicRoom], nextCursor: publicCursor },
+    privatePage: cursors.privateCursor
+      ? { rooms: [olderPrivate], nextCursor: null }
+      : { rooms: [privateRoom], nextCursor: privateCursor },
+    activeRoom: null,
+  }));
+
+  render(<EtutApp />);
+  const openPages = within(await screen.findByRole('navigation', { name: 'Açık oda sayfaları' }));
+  fireEvent.click(openPages.getByRole('button', { name: 'Sonraki sayfa' }));
+  await screen.findByRole('button', { name: /Önceki matematik odası, A2 sandalyesi/ });
+  expect(screen.getByRole('button', { name: 'Özel etüt' })).toBeTruthy();
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor, privateCursor: null });
+
+  const ownPages = within(screen.getByRole('navigation', { name: 'Özel oda sayfaları' }));
+  fireEvent.click(ownPages.getByRole('button', { name: 'Sonraki sayfa' }));
+  await screen.findByRole('button', { name: 'Önceki özel oda' });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor, privateCursor });
+
+  act(() => roomUpdate());
+  await waitFor(() => expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(4));
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor, privateCursor });
+  fireEvent.click(openPages.getByRole('button', { name: 'Önceki sayfa' }));
+  await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
+  expect(screen.getByRole('button', { name: 'Önceki özel oda' })).toBeTruthy();
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor: null, privateCursor });
+});
+
+it('resumes a private guest membership supplied outside the directory pages', async () => {
+  const activeRoom = { ...publicRoom, id: 'off-page', name: 'Davetli eski oda', visibility: 'private', mySeat: 4 } as const;
+  gateway.listRoomDirectory.mockResolvedValueOnce({
+    publicPage: { rooms: [publicRoom], nextCursor: null }, privatePage: { rooms: [], nextCursor: null }, activeRoom,
+  });
+  gateway.leaveRoom.mockResolvedValue(undefined);
+  render(<EtutApp />);
+
+  await screen.findByRole('heading', { name: 'Davetli eski oda', level: 1 });
+  const table = within(screen.getByRole('region', { name: 'Masa düzeni' }));
+  expect(table.getByText('4. sandalye · Sen')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
+  await screen.findByRole('heading', { name: 'Etüt salonu' });
+  expect(gateway.leaveRoom).toHaveBeenCalledWith(activeRoom.id);
+  expect(screen.queryByText(activeRoom.name)).toBeNull();
+});
+
+it('keeps the displayed list when a page fails and retries the requested cursor', async () => {
+  const publicCursor = { id: publicRoom.id, createdAt: '2026-12-08T01:30:00.050907+00:00' };
+  const empty = { privatePage: { rooms: [], nextCursor: null }, activeRoom: null };
+  const older = { ...publicRoom, id: 'older-public', name: 'Daha eski açık etüt' };
+  gateway.listRoomDirectory
+    .mockResolvedValueOnce({ ...empty, publicPage: { rooms: [publicRoom], nextCursor: publicCursor } })
+    .mockRejectedValueOnce(new Error('Oda listesi yüklenemedi.'))
+    .mockResolvedValueOnce({ ...empty, publicPage: { rooms: [older], nextCursor: null } });
+
+  render(<EtutApp />);
+  const pages = within(await screen.findByRole('navigation', { name: 'Açık oda sayfaları' }));
+  fireEvent.click(pages.getByRole('button', { name: 'Sonraki sayfa' }));
+  const error = await screen.findByRole('alert');
+  expect(screen.getByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ })).toBeTruthy();
+  fireEvent.click(within(error).getByRole('button', { name: 'Tekrar dene' }));
+  await screen.findByRole('button', { name: /Daha eski açık etüt, A2 sandalyesi/ });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor, privateCursor: null });
+});
+
+it('clears paged results on account denial and restarts recovery on the first pages', async () => {
+  const publicCursor = { id: publicRoom.id, createdAt: '2026-12-08T01:30:00.050907+00:00' };
+  const detachedPrivateRoom = { ...ownedPrivateRoom, mySeat: null, participants: 0, occupiedSeats: [] };
+  const firstDirectory = directoryFor([publicRoom, detachedPrivateRoom]);
+  const latePage = Promise.withResolvers<RoomDirectory>();
+  gateway.listRoomDirectory
+    .mockResolvedValueOnce({ ...firstDirectory, publicPage: { rooms: [publicRoom], nextCursor: publicCursor } })
+    .mockReturnValueOnce(latePage.promise)
+    .mockRejectedValueOnce(new RoomAccessDeniedError('etut_member_banned', 'Hesabının salona erişimi durduruldu.'));
+
+  render(<EtutApp />);
+  expect(await screen.findByRole('button', { name: invitation.name })).toBeTruthy();
+  const pages = within(screen.getByRole('navigation', { name: 'Açık oda sayfaları' }));
+  fireEvent.click(pages.getByRole('button', { name: 'Sonraki sayfa' }));
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor, privateCursor: null });
+  act(() => roomUpdate());
+
+  const blocked = await screen.findByRole('main', { name: 'Salon erişimi' });
+  expect(screen.queryByRole('button', { name: invitation.name })).toBeNull();
+  await act(async () => latePage.resolve(directoryFor([ownedPrivateRoom])));
+  expect(screen.getByRole('main', { name: 'Salon erişimi' })).toBe(blocked);
+  expect(screen.queryByText(invitation.name)).toBeNull();
+
+  fireEvent.click(within(blocked).getByRole('button', { name: 'Tekrar dene' }));
+  await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor: null, privateCursor: null });
+  expect(screen.queryByText(invitation.name)).toBeNull();
 });
 
 it('takes the requested available seat, resumes membership, and frees the seat on leave', async () => {
@@ -345,12 +457,12 @@ it.each(['directory', 'timer'] as const)('blocks the salon on account denial fro
   fireEvent.click(screen.getByText('Davet bağlantısı'));
   expect(screen.getByLabelText('Özel oda davet bağlantısı')).toBeTruthy();
 
-  const late = Promise.withResolvers<ConnectedRoom[]>();
-  gateway.listRooms.mockReturnValueOnce(late.promise);
+  const late = Promise.withResolvers<RoomDirectory>();
+  gateway.listRoomDirectory.mockReturnValueOnce(late.promise);
   act(() => roomUpdate());
   const denied = new RoomAccessDeniedError('etut_member_banned', 'Hesabının salona erişimi durduruldu.');
   if (source === 'directory') {
-    gateway.listRooms.mockRejectedValueOnce(denied);
+    gateway.listRoomDirectory.mockRejectedValueOnce(denied);
     act(() => roomUpdate());
   } else {
     gateway.getRound.mockRejectedValueOnce(denied);
@@ -365,7 +477,7 @@ it.each(['directory', 'timer'] as const)('blocks the salon on account denial fro
   expect(screen.queryByRole('button', { name: 'Oda kur' })).toBeNull();
   expect(gateway.leaveRoom).not.toHaveBeenCalled();
 
-  await act(async () => late.resolve([publicRoom, ownedPrivateRoom]));
+  await act(async () => late.resolve(directoryFor([publicRoom, ownedPrivateRoom])));
   expect(screen.getByRole('main', { name: 'Salon erişimi' })).toBe(blocked);
   expect(screen.queryByRole('heading', { name: invitation.name })).toBeNull();
 
@@ -382,7 +494,7 @@ it('returns to a refreshed salon when access to the joined room ends, without le
   render(<EtutApp />);
   await screen.findByRole('heading', { name: invitation.name, level: 1 });
   await screen.findByText('Başlamaya hazır');
-  const initialReads = gateway.listRooms.mock.calls.length;
+  const initialReads = gateway.listRoomDirectory.mock.calls.length;
 
   database = [publicRoom];
   gateway.getRound.mockRejectedValueOnce(new RoomAccessDeniedError(
@@ -393,7 +505,7 @@ it('returns to a refreshed salon when access to the joined room ends, without le
 
   await screen.findByText('Bu odaya erişimin sona erdi.');
   await screen.findByRole('heading', { name: 'Etüt salonu' });
-  await waitFor(() => expect(gateway.listRooms.mock.calls.length).toBeGreaterThan(initialReads));
+  await waitFor(() => expect(gateway.listRoomDirectory.mock.calls.length).toBeGreaterThan(initialReads));
   expect(screen.queryByText(invitation.name)).toBeNull();
   expect(screen.queryByRole('main', { name: 'Salon erişimi' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Oda kur' })).toBeTruthy();
@@ -429,7 +541,7 @@ it('discards an in-flight private invite join after denial and still allows sign
   fireEvent.click(dialog.getByRole('button', { name: 'Odaya katıl' }));
   expect(gateway.joinRoom).toHaveBeenCalledOnce();
 
-  gateway.listRooms.mockRejectedValueOnce(new RoomAccessDeniedError(
+  gateway.listRoomDirectory.mockRejectedValueOnce(new RoomAccessDeniedError(
     'etut_member_banned',
     'Hesabının salona erişimi durduruldu.',
   ));

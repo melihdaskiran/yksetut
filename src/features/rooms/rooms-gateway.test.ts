@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
-import type { ChatFeed, ProgressSummary, RoundProgress, SharedRound } from './rooms-gateway';
+import type { ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
   const channel = {
@@ -151,6 +151,79 @@ describe('Supabase room gateway', () => {
       code: 'etut_room_not_found',
       message: 'Oda bulunamadı veya davet bağlantısı artık geçerli değil.',
     });
+  });
+
+  it('sends page cursors without changing timestamp precision or time zone offsets', async () => {
+    const gateway = await browserGateway();
+    const publicCursor = { createdAt: '2026-12-08T14:20:30.123456+00:00', id: '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90' };
+    const privateCursor = { createdAt: '2026-12-08T17:20:30.123455+03:00', id: 'd7f0c46d-bbe8-4373-a3af-0ccad5a3c343' };
+    const publicRoom: ConnectedRoom = {
+      id: publicCursor.id,
+      name: 'Açık etüt',
+      subject: 'Matematik',
+      capacity: 4,
+      visibility: 'public',
+      participants: 0,
+      workMinutes: 25,
+      breakMinutes: 5,
+      status: 'waiting',
+      occupiedSeats: [],
+      ownerId: 'öğrenci',
+      mySeat: null,
+      inviteToken: null,
+    };
+    const privateRoom: ConnectedRoom = {
+      ...publicRoom,
+      id: privateCursor.id,
+      name: 'Özel etüt',
+      visibility: 'private',
+      participants: 1,
+      occupiedSeats: [1],
+      mySeat: 1,
+      inviteToken,
+    };
+    const firstPage: RoomDirectory = {
+      publicPage: { rooms: [publicRoom], nextCursor: publicCursor },
+      privatePage: { rooms: [privateRoom], nextCursor: privateCursor },
+      activeRoom: privateRoom,
+    };
+    const lastPage: RoomDirectory = {
+      publicPage: { rooms: [], nextCursor: null },
+      privatePage: { rooms: [], nextCursor: null },
+      activeRoom: privateRoom,
+    };
+    supabase.client.rpc.mockResolvedValueOnce({ data: firstPage, error: null })
+      .mockResolvedValueOnce({ data: lastPage, error: null });
+
+    const directory = await gateway.listRoomDirectory({ publicCursor: null, privateCursor: null });
+    expect(directory).toEqual(firstPage);
+    await expect(gateway.listRoomDirectory({
+      publicCursor: directory.publicPage.nextCursor,
+      privateCursor: directory.privatePage.nextCursor,
+    })).resolves.toEqual(lastPage);
+
+    expect(supabase.client.rpc.mock.calls).toEqual([
+      ['etut_list_room_directory', {
+        p_public_created_at: null,
+        p_public_id: null,
+        p_private_created_at: null,
+        p_private_id: null,
+      }],
+      ['etut_list_room_directory', {
+        p_public_created_at: '2026-12-08T14:20:30.123456+00:00',
+        p_public_id: publicCursor.id,
+        p_private_created_at: '2026-12-08T17:20:30.123455+03:00',
+        p_private_id: privateCursor.id,
+      }],
+    ]);
+  });
+
+  it('provides a localized error if the directory cursor is invalid', async () => {
+    const gateway = await browserGateway();
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_room_cursor' } });
+
+    await expect(gateway.listRoomDirectory({ publicCursor: null, privateCursor: null }))
+      .rejects.toThrow('Oda listesindeki sayfa geçersiz. Listeyi yenile.');
   });
 
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
