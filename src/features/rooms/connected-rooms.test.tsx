@@ -491,6 +491,71 @@ it('creates a server-backed private room and claims the owner seat', async () =>
   });
 });
 
+it('keeps the draft and both room pages after a creation limit, then retries the same private room', async () => {
+  const firstPrivate = { ...ownedPrivateRoom, id: 'newer-private', name: 'Yeni özel etüt', mySeat: null };
+  const olderPrivate = { ...firstPrivate, id: 'older-private', name: 'Eski özel etüt' };
+  const olderPublic = { ...publicRoom, id: 'older-public', name: 'Eski açık etüt' };
+  const publicCursor = { id: publicRoom.id, createdAt: '2026-12-08T01:30:00.050907+00:00' };
+  const privateCursor = { id: firstPrivate.id, createdAt: '2026-12-08T01:20:00.050907+00:00' };
+  const limitMessage = 'Son 30 dakikada 5 oda açtın. Yeni oda açmak için biraz bekle.';
+  const roomInput = {
+    name: invitation.name, subject: 'Fizik', capacity: 6, visibility: 'private',
+    workMinutes: 40, breakMinutes: 10, password: 'fizik-2026',
+  };
+  let activeRoom: ConnectedRoom | null = null;
+  gateway.listRoomDirectory.mockImplementation(async (cursors: RoomDirectoryCursors): Promise<RoomDirectory> => ({
+    publicPage: cursors.publicCursor
+      ? { rooms: [olderPublic], nextCursor: null }
+      : { rooms: [publicRoom], nextCursor: publicCursor },
+    privatePage: cursors.privateCursor
+      ? { rooms: [olderPrivate], nextCursor: null }
+      : { rooms: [firstPrivate], nextCursor: privateCursor },
+    activeRoom,
+  }));
+  gateway.createRoom.mockRejectedValueOnce(new Error(limitMessage)).mockImplementationOnce(async () => {
+    activeRoom = { ...ownedPrivateRoom, workMinutes: roomInput.workMinutes, breakMinutes: roomInput.breakMinutes };
+    return activeRoom;
+  });
+  gateway.leaveRoom.mockImplementationOnce(async () => { activeRoom = null; });
+
+  render(<EtutApp />);
+  const publicPages = within(await screen.findByRole('navigation', { name: 'Açık oda sayfaları' }));
+  fireEvent.click(publicPages.getByRole('button', { name: 'Sonraki sayfa' }));
+  await screen.findByRole('button', { name: /Eski açık etüt, A2 sandalyesi/ });
+  const privatePages = within(screen.getByRole('navigation', { name: 'Özel oda sayfaları' }));
+  fireEvent.click(privatePages.getByRole('button', { name: 'Sonraki sayfa' }));
+  await screen.findByRole('button', { name: olderPrivate.name });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Oda kur' }));
+  const form = screen.getByRole('dialog', { name: 'Oda oluştur' });
+  const dialog = within(form);
+  fireEvent.change(dialog.getByLabelText('Oda adı'), { target: { value: roomInput.name } });
+  fireEvent.change(dialog.getByLabelText('Ders veya konu'), { target: { value: roomInput.subject } });
+  act(() => dialog.getByRole('radio', { name: 'Özel' }).click());
+  act(() => dialog.getByRole('radio', { name: '40 / 10 dk' }).click());
+  fireEvent.change(dialog.getByLabelText(/Oda parolası/), { target: { value: roomInput.password } });
+  const submit = dialog.getByRole('button', { name: 'Odayı oluştur' });
+  fireEvent.click(submit);
+
+  expect((await dialog.findByRole('alert')).textContent).toBe(limitMessage);
+  expect(screen.getByRole('dialog', { name: 'Oda oluştur' })).toBe(form);
+  expect(screen.queryByRole('heading', { name: roomInput.name })).toBeNull();
+  expect(gateway.getRound).not.toHaveBeenCalled();
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor, privateCursor });
+  expect(screen.getByRole('button', { name: /Eski açık etüt, A2 sandalyesi/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: olderPrivate.name })).toBeTruthy();
+
+  fireEvent.click(submit);
+  await screen.findByRole('heading', { name: roomInput.name, level: 1 });
+  expect(gateway.createRoom.mock.calls).toEqual([[roomInput], [roomInput]]);
+  expect(screen.queryByRole('dialog', { name: 'Oda oluştur' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
+  await screen.findByRole('button', { name: /Eski açık etüt, A2 sandalyesi/ });
+  expect(screen.getByRole('button', { name: olderPrivate.name })).toBeTruthy();
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith({ publicCursor, privateCursor });
+});
+
 it('lets the room owner start the shared timer and shows members the waiting state', async () => {
   database = [{ ...publicRoom, mySeat: 1 }];
   const member = render(<EtutApp />);

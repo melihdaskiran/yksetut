@@ -101,3 +101,16 @@ it('returns uncached room data and withholds database error details', async () =
   const failed = await runAction(request(), 'list-rooms');
   expect(await failed.json()).toEqual({ data: null, error: { message: 'etut_request_failed' } });
 });
+
+it('returns 429 when the room creation quota is exhausted', async () => {
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_room_creation_rate_limited' } });
+  const body = JSON.stringify({
+    p_name: 'Yeni etüt', p_subject: 'Matematik', p_capacity: 4, p_visibility: 'public',
+    p_work_minutes: 25, p_break_minutes: 5, p_password: null,
+  });
+
+  const response = await runAction(request(body), 'create-room');
+  expect(response.status).toBe(429);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_room_creation_rate_limited' } });
+});

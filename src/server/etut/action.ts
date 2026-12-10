@@ -68,6 +68,7 @@ export async function runAction(request: Request, segment: string): Promise<Resp
     const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
     if (!error) return reply(data);
     const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
+    if (code === 'etut_room_creation_rate_limited') return reply(null, code, 429);
     return reply(null, code, forbidden.has(code) ? 403 : 400);
   } catch {
     return reply(null, 'etut_api_unavailable', 503);

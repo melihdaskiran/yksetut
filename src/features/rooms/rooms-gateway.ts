@@ -75,6 +75,7 @@ const roomErrors: Readonly<Record<string, string>> = {
   etut_auth_required: 'Devam etmek için giriş yap.',
   etut_invalid_room: 'Oda bilgilerini kontrol edip tekrar dene.',
   etut_invalid_room_cursor: 'Oda listesindeki sayfa geçersiz. Listeyi yenile.',
+  etut_room_creation_rate_limited: 'Son 30 dakikada 5 oda açtın. Yeni oda açmak için biraz bekle.',
   etut_invalid_seat: 'Bu sandalye bu odada bulunmuyor. Başka bir sandalye seç.',
   etut_bad_password: 'Oda şifresi yanlış. Tekrar dene.',
   etut_password_rate_limited: 'Çok fazla yanlış şifre denedin. Birkaç dakika bekleyip tekrar dene.',

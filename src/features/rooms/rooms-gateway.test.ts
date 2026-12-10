@@ -287,6 +287,21 @@ describe('Supabase room gateway', () => {
     });
   });
 
+  it('shows the room creation limit without classifying it as an access denial', async () => {
+    const gateway = await browserGateway();
+    const { isRoomAccessDenied } = await import('./access-error');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      data: null, error: { message: 'etut_room_creation_rate_limited' },
+    }, { status: 429 })));
+
+    const error = await gateway.createRoom({
+      name: 'Yeni etüt', subject: 'Matematik', capacity: 4, visibility: 'public', workMinutes: 25, breakMinutes: 5,
+    }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ message: 'Son 30 dakikada 5 oda açtın. Yeni oda açmak için biraz bekle.' });
+    expect(isRoomAccessDenied(error)).toBe(false);
+  });
+
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
     const gateway = await browserGateway();
     const rpc = supabase.client.rpc;
