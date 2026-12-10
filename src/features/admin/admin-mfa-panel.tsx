@@ -13,14 +13,15 @@ import { accessError } from '../rooms/access-error';
 type TotpEnrollment = { factorId: string; secret: string; qrCode: string };
 type AdminMfaPanelProps = {
   factorId?: string;
-  onEnroll: () => Promise<TotpEnrollment>;
+  pendingFactorId?: string;
+  onEnroll: (pendingFactorId?: string) => Promise<TotpEnrollment>;
   onVerify: (factorId: string, code: string) => Promise<void>;
   onCancel?: (factorId: string) => Promise<void>;
 };
 
 const qrPrefix = 'data:image/svg+xml;utf-8,';
 
-export function AdminMfaPanel({ factorId, onEnroll, onVerify, onCancel }: AdminMfaPanelProps) {
+export function AdminMfaPanel({ factorId, pendingFactorId, onEnroll, onVerify, onCancel }: AdminMfaPanelProps) {
   const headingId = useId();
   const codeId = useId();
   const codeInput = useRef<HTMLInputElement>(null);
@@ -28,11 +29,13 @@ export function AdminMfaPanel({ factorId, onEnroll, onVerify, onCancel }: AdminM
   const [action, setAction] = useState<'enroll' | 'verify' | 'cancel' | null>(null);
   const [enrollment, setEnrollment] = useState<TotpEnrollment | null>(null);
   const [cancellingFactor, setCancellingFactor] = useState<string | null>(null);
+  const [clearedPendingId, setClearedPendingId] = useState<string>();
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const setup = factorId ? null : enrollment;
   const activeFactor = factorId ?? setup?.factorId;
+  const restartFactorId = pendingFactorId !== clearedPendingId ? pendingFactorId : undefined;
   const qrCode = setup?.qrCode.startsWith(qrPrefix) ? setup.qrCode : null;
   const busy = action !== null;
 
@@ -58,7 +61,8 @@ export function AdminMfaPanel({ factorId, onEnroll, onVerify, onCancel }: AdminM
 
   function enroll() {
     void run('enroll', async () => {
-      const pending = await onEnroll();
+      const pending = await onEnroll(restartFactorId);
+      if (restartFactorId) setClearedPendingId(restartFactorId);
       setEnrollment(pending);
     }, 'İki adımlı doğrulama kurulamadı. Tekrar dene.');
   }
@@ -88,6 +92,7 @@ export function AdminMfaPanel({ factorId, onEnroll, onVerify, onCancel }: AdminM
       setEnrollment(null);
       setCancellingFactor(pendingId);
       await onCancel?.(pendingId);
+      if (pendingFactorId === pendingId) setClearedPendingId(pendingId);
       setCancellingFactor(null);
     }, 'Kurulum iptal edilemedi. Tekrar dene.');
   }
@@ -102,7 +107,9 @@ export function AdminMfaPanel({ factorId, onEnroll, onVerify, onCancel }: AdminM
         <CardDescription>
           {activeFactor
             ? 'Doğrulama uygulamandaki güncel kodla yönetim paneline geç.'
-            : 'Yönetim paneline erişmek için doğrulama uygulamanı hesabına bağla.'}
+            : restartFactorId
+              ? 'Yarım kalan kurulumun yerine yeni bir doğrulama anahtarı oluştur.'
+              : 'Yönetim paneline erişmek için doğrulama uygulamanı hesabına bağla.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
@@ -169,7 +176,7 @@ export function AdminMfaPanel({ factorId, onEnroll, onVerify, onCancel }: AdminM
         ) : (
           <Button type="button" className="w-fit" onClick={enroll} disabled={busy}>
             <KeyRound aria-hidden="true" />
-            {action === 'enroll' ? 'Hazırlanıyor…' : 'Doğrulamayı kur'}
+            {action === 'enroll' ? 'Hazırlanıyor…' : (restartFactorId ? 'Kurulumu yeniden başlat' : 'Doğrulamayı kur')}
           </Button>
         )}
       </CardContent>

@@ -72,6 +72,25 @@ it('keeps pending enrollment open when the same session is announced after retur
   expect(gateway.getAdminMembers).not.toHaveBeenCalled();
 });
 
+it('offers an explicit restart for an abandoned setup and displays its replacement key', async () => {
+  gateway.isAdmin.mockResolvedValue(true);
+  mfa.getAdminMfaState.mockResolvedValue({ status: 'missing', pendingFactorId: 'abandoned' });
+  mfa.enrollAdminTotp.mockResolvedValue({ factorId: 'replacement', secret: 'TESTNEWBASE32KEY', qrCode: '' });
+  mfa.cancelAdminTotp.mockResolvedValue(undefined);
+
+  render(<AdminPage />);
+  const restart = await screen.findByRole('button', { name: 'Kurulumu yeniden başlat' });
+  expect(mfa.enrollAdminTotp).not.toHaveBeenCalled();
+  fireEvent.click(restart);
+  expect(await screen.findByText('TESTNEWBASE32KEY')).toBeTruthy();
+  expect(mfa.enrollAdminTotp).toHaveBeenCalledExactlyOnceWith('abandoned');
+  expect(gateway.getAdminMembers).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+  expect(await screen.findByRole('button', { name: 'Doğrulamayı kur' })).toBeTruthy();
+  expect(mfa.cancelAdminTotp).toHaveBeenCalledExactlyOnceWith('replacement');
+});
+
 it('shows an authorized dashboard and refreshes moderation state after a ban and reinstatement', async () => {
   let member: AdminMember = {
     id: 'member', email: 'member@example.test', username: 'ogrenci_17', createdAt: '2026-12-03T15:00:00Z',

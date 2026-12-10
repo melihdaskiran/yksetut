@@ -15,8 +15,11 @@ vi.mock('../rooms/rooms-gateway', () => ({ getBrowserSupabaseClient: sdk.getClie
 
 import { cancelAdminTotp, enrollAdminTotp, getAdminMfaState, verifyAdminTotp } from './admin-mfa-gateway';
 
-const verified = { id: 'registered-factor', factor_type: 'totp', status: 'verified' };
-const pending = { id: 'pending-factor', factor_type: 'totp', status: 'unverified' };
+const friendlyName = 'ETÜT yönetim paneli';
+const verified = { id: 'registered-factor', factor_type: 'totp', status: 'verified', friendly_name: friendlyName };
+const pending = { id: 'pending-factor', factor_type: 'totp', status: 'unverified', friendly_name: friendlyName };
+const unnamed = { id: 'unnamed-factor', factor_type: 'totp', status: 'unverified' };
+const unrelated = { ...unnamed, id: 'another-app-factor', friendly_name: 'Başka uygulama' };
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -41,9 +44,16 @@ describe('Administrator authenticator state', () => {
     expect(sdk.mfa.listFactors).toHaveBeenCalledTimes(2);
   });
 
-  it('offers enrollment when all existing TOTP factors are unverified', async () => {
-    sdk.mfa.listFactors.mockResolvedValue({ data: { all: [pending], totp: [] }, error: null });
+  it('offers enrollment without discarding unnamed or unrelated pending TOTP factors', async () => {
+    sdk.mfa.listFactors.mockResolvedValue({ data: { all: [unnamed, unrelated], totp: [] }, error: null });
     await expect(getAdminMfaState()).resolves.toEqual({ status: 'missing' });
+    expect(sdk.mfa.unenroll).not.toHaveBeenCalled();
+  });
+
+  it('offers to restart only the pending ETÜT enrollment', async () => {
+    const phone = { ...pending, id: 'phone-factor', factor_type: 'phone' };
+    sdk.mfa.listFactors.mockResolvedValue({ data: { all: [unnamed, unrelated, phone, pending], totp: [] }, error: null });
+    await expect(getAdminMfaState()).resolves.toEqual({ status: 'missing', pendingFactorId: pending.id });
     expect(sdk.mfa.unenroll).not.toHaveBeenCalled();
   });
 
@@ -87,7 +97,31 @@ describe('Administrator authenticator enrollment and verification', () => {
     });
 
     await expect(enrollAdminTotp()).resolves.toEqual({ factorId: pending.id, secret: 'TESTSETUP', qrCode });
-    expect(sdk.mfa.enroll).toHaveBeenCalledExactlyOnceWith({ factorType: 'totp', issuer: 'ETÜT' });
+    expect(sdk.mfa.enroll).toHaveBeenCalledExactlyOnceWith({ factorType: 'totp', issuer: 'ETÜT', friendlyName });
+  });
+
+  it('replaces a still-pending ETÜT factor before enrolling its replacement', async () => {
+    sdk.mfa.listFactors.mockResolvedValue({ data: { all: [unnamed, unrelated, pending], totp: [] }, error: null });
+    sdk.mfa.unenroll.mockResolvedValue({ data: { id: pending.id }, error: null });
+    sdk.mfa.enroll.mockResolvedValue({ data: { id: 'new-factor', totp: { secret: 'NEWSETUP' } }, error: null });
+
+    await expect(enrollAdminTotp(pending.id)).resolves.toMatchObject({ factorId: 'new-factor', secret: 'NEWSETUP' });
+    expect(sdk.mfa.unenroll).toHaveBeenCalledExactlyOnceWith({ factorId: pending.id });
+    expect(sdk.mfa.unenroll.mock.invocationCallOrder[0]).toBeLessThan(sdk.mfa.enroll.mock.invocationCallOrder[0]);
+  });
+
+  it.each([verified, unnamed, unrelated])('does not replace $id', async factor => {
+    sdk.mfa.listFactors.mockResolvedValue({ data: { all: [factor], totp: [] }, error: null });
+    await expect(enrollAdminTotp(factor.id)).rejects.toThrow('Doğrulama kurulumu değişti.');
+    expect(sdk.mfa.unenroll).not.toHaveBeenCalled();
+    expect(sdk.mfa.enroll).not.toHaveBeenCalled();
+  });
+
+  it('starts a new enrollment after the old ETÜT factor expires', async () => {
+    sdk.mfa.listFactors.mockResolvedValue({ data: { all: [], totp: [] }, error: null });
+    sdk.mfa.enroll.mockResolvedValue({ data: { id: 'new-factor', totp: { secret: 'NEWSETUP' } }, error: null });
+    await expect(enrollAdminTotp(pending.id)).resolves.toMatchObject({ factorId: 'new-factor' });
+    expect(sdk.mfa.unenroll).not.toHaveBeenCalled();
   });
 
   it('offers the manual key when the QR source is not an inline image', async () => {
@@ -128,13 +162,17 @@ describe('Administrator authenticator enrollment and verification', () => {
     });
   });
 
-  it('cancels only an unverified TOTP factor', async () => {
-    const phone = { id: 'phone-factor', factor_type: 'phone', status: 'unverified' };
-    sdk.mfa.listFactors.mockResolvedValue({ data: { all: [verified, pending, phone], totp: [verified] }, error: null });
+  it('cancels only an unverified TOTP factor named by ETÜT', async () => {
+    const phone = { ...pending, id: 'phone-factor', factor_type: 'phone' };
+    sdk.mfa.listFactors.mockResolvedValue({
+      data: { all: [verified, pending, phone, unnamed, unrelated], totp: [verified] }, error: null,
+    });
     sdk.mfa.unenroll.mockResolvedValue({ data: { id: pending.id }, error: null });
 
     await cancelAdminTotp(verified.id);
     await cancelAdminTotp(phone.id);
+    await cancelAdminTotp(unnamed.id);
+    await cancelAdminTotp(unrelated.id);
     await cancelAdminTotp('absent-factor');
     expect(sdk.mfa.unenroll).not.toHaveBeenCalled();
 
