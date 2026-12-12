@@ -77,6 +77,25 @@ it('keeps pending enrollment open when the same session is announced after retur
   expect(gateway.getAdminMembers).not.toHaveBeenCalled();
 });
 
+it('offers an explicit restart for an abandoned setup and displays its replacement key', async () => {
+  gateway.isAdmin.mockResolvedValue(true);
+  mfa.getAdminMfaState.mockResolvedValue({ status: 'missing', pendingFactorId: 'abandoned' });
+  mfa.enrollAdminTotp.mockResolvedValue({ factorId: 'replacement', secret: 'TESTNEWBASE32KEY', qrCode: '' });
+  mfa.cancelAdminTotp.mockResolvedValue(undefined);
+
+  render(<AdminPage />);
+  const restart = await screen.findByRole('button', { name: 'Kurulumu yeniden başlat' });
+  expect(mfa.enrollAdminTotp).not.toHaveBeenCalled();
+  fireEvent.click(restart);
+  expect(await screen.findByText('TESTNEWBASE32KEY')).toBeTruthy();
+  expect(mfa.enrollAdminTotp).toHaveBeenCalledExactlyOnceWith('abandoned');
+  expect(gateway.getAdminMembers).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+  expect(await screen.findByRole('button', { name: 'Doğrulamayı kur' })).toBeTruthy();
+  expect(mfa.cancelAdminTotp).toHaveBeenCalledExactlyOnceWith('replacement');
+});
+
 it('shows an authorized dashboard and refreshes moderation state after a ban and reinstatement', async () => {
   let member: AdminMember = {
     id: 'member', email: 'member@example.test', username: 'ogrenci_17', createdAt: '2026-12-03T15:00:00Z',
@@ -101,13 +120,28 @@ it('shows an authorized dashboard and refreshes moderation state after a ban and
   expect(gateway.setMemberBan.mock.calls).toEqual([['member', true], ['member', false]]);
 });
 
-it('opens reported messages on demand, records a decision and clears them when MFA is lost', async () => {
+it.each([
+  {
+    action: 'İşlem gerekmez', decision: 'no_action', savedDecision: 'no_action',
+    notice: 'Bildirim kararı kaydedildi.', reviewedLabel: 'İşlem gerekmez',
+  },
+  {
+    action: 'İhlal olarak işaretle ve gizle', decision: 'violation', savedDecision: 'violation',
+    notice: 'Mesaj sohbetten gizlendi.', reviewedLabel: 'İhlal · Sohbetten gizlendi',
+  },
+  {
+    action: 'İhlal olarak işaretle ve gizle', decision: 'violation', savedDecision: 'no_action',
+    notice: 'Bildirim daha önce “İşlem gerekmez” kararıyla incelendi.', reviewedLabel: 'İşlem gerekmez',
+  },
+] as const)('retains the original report until MFA is lost when the outcome is $notice', async ({
+  action, decision, savedDecision, notice, reviewedLabel,
+}) => {
   const pending: ChatReport = {
     messageId: '00000000-0000-4000-8000-000000000001', message: '<b>Deneme bildirimi</b>',
     sentAt: '2026-12-08T10:30:00Z', roomName: 'Deneme odası', senderLabel: 'Öğrenci 01',
     reporterCount: 2, review: null,
   };
-  const review = { decision: 'no_action', reviewedAt: '2026-12-08T10:35:00Z' } as const;
+  const review = { decision: savedDecision, reviewedAt: '2026-12-08T10:35:00Z' } as const;
   let reviewed = false;
   gateway.isAdmin.mockResolvedValue(true);
   gateway.getAdminSummary.mockResolvedValue({
@@ -130,11 +164,12 @@ it('opens reported messages on demand, records a decision and clears them when M
   const message = await screen.findByText(pending.message);
   expect(message.querySelector('b')).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: /İşlem gerekmez/ }));
-  await screen.findByText('Bildirim kararı kaydedildi.');
-  expect(gateway.reviewAdminChatReport).toHaveBeenCalledExactlyOnceWith(pending.messageId, review.decision);
+  fireEvent.click(screen.getByRole('button', { name: action }));
+  await screen.findByText(notice);
+  expect(gateway.reviewAdminChatReport).toHaveBeenCalledExactlyOnceWith(pending.messageId, decision);
   fireEvent.click(screen.getByRole('button', { name: 'İncelenen' }));
-  await screen.findByText(pending.message);
+  expect((await screen.findByText(pending.message)).querySelector('b')).toBeNull();
+  expect(screen.getByText(reviewedLabel)).toBeTruthy();
 
   mfa.getAdminMfaState.mockResolvedValue({ status: 'challenge', factorId: 'verified-factor' });
   const [notifyAccount] = gateway.subscribeAccount.mock.calls[0];

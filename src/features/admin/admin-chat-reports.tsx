@@ -14,6 +14,10 @@ type Query = { status: ChatReportStatus; cursors: (ChatReportCursor | null)[] };
 
 const dateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Istanbul' });
 const decisionLabels: Record<ChatReportDecision, string> = { violation: 'İhlal', no_action: 'İşlem gerekmez' };
+const reviewNotices: Record<ChatReportDecision, string> = {
+  violation: 'Mesaj sohbetten gizlendi.',
+  no_action: 'Bildirim kararı kaydedildi.',
+};
 const initialQuery: Query = { status: 'pending', cursors: [null] };
 
 function ReportDate({ value }: { value: string }) {
@@ -29,6 +33,7 @@ function ReportItem({ report, busy, saving, onReview }: {
   onReview?: (messageId: string, decision: ChatReportDecision) => void;
 }) {
   const headingId = useId();
+  const hidden = report.review?.decision === 'violation';
   return (
     <article className="admin-chat-report" aria-labelledby={headingId} aria-busy={saving}>
       <div className="admin-chat-report-heading">
@@ -42,14 +47,15 @@ function ReportItem({ report, busy, saving, onReview }: {
       <p className="admin-chat-report-message" dir="auto">{report.message}</p>
       {report.review ? (
         <div className="admin-chat-report-actions">
-          <Badge variant={report.review.decision === 'violation' ? 'destructive' : 'secondary'}>
+          <Badge variant={hidden ? 'destructive' : 'secondary'}>
             {decisionLabels[report.review.decision]}
+            {hidden && ' · Sohbetten gizlendi'}
           </Badge>
           <span>İncelenme <ReportDate value={report.review.reviewedAt} /></span>
         </div>
       ) : onReview && (
         <div className="admin-chat-report-actions">
-          <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => onReview(report.messageId, 'violation')}>İhlal</Button>
+          <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => onReview(report.messageId, 'violation')}>İhlal olarak işaretle ve gizle</Button>
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onReview(report.messageId, 'no_action')}>İşlem gerekmez</Button>
           {saving && <span>Kaydediliyor…</span>}
         </div>
@@ -134,7 +140,7 @@ function ReportQueue({ onClose }: { onClose: () => void }) {
       const saved = await gateway.reviewAdminChatReport(messageId, decision);
       if (mounted.current) {
         setNotice(saved.decision === decision
-          ? 'Bildirim kararı kaydedildi.'
+          ? reviewNotices[decision]
           : `Bildirim daha önce “${decisionLabels[saved.decision]}” kararıyla incelendi.`);
         await readPage(latestQuery.current);
       }

@@ -1,23 +1,27 @@
-import type { AuthError } from '@supabase/supabase-js';
+import type { AuthError, Factor } from '@supabase/supabase-js';
 import { getBrowserSupabaseClient } from '../rooms/rooms-gateway';
 
 export type AdminMfaState =
   | { status: 'verified' }
   | { status: 'challenge'; factorId: string }
-  | { status: 'missing' };
+  | { status: 'missing'; pendingFactorId?: string };
 
 export type AdminTotpEnrollment = { factorId: string; secret: string; qrCode: string };
 
 const rejectedCode = 'Kod doğrulanamadı. Uygulamadaki yeni kodu dene.';
 const mfaUnavailable = 'Doğrulama uygulaması şu anda kullanılamıyor.';
+const adminTotpName = 'ETÜT yönetim paneli';
+const setupChanged = 'Doğrulama kurulumu değişti. Sayfayı yenileyip tekrar dene.';
 const mfaErrors: Readonly<Record<string, string>> = {
   mfa_challenge_expired: 'Doğrulama isteğinin süresi doldu. Yeni bir kodla tekrar dene.',
   mfa_factor_not_found: 'Doğrulama yöntemi bulunamadı. Tekrar giriş yap.',
+  mfa_factor_name_conflict: setupChanged,
   mfa_totp_enroll_not_enabled: mfaUnavailable,
   mfa_totp_verify_not_enabled: mfaUnavailable,
   mfa_verification_failed: rejectedCode,
   mfa_verification_rejected: rejectedCode,
   over_request_rate_limit: 'Kısa bir süre bekleyip tekrar dene.',
+  too_many_enrolled_mfa_factors: 'Bu hesap doğrulama yöntemi sınırına ulaştı.',
 };
 
 function adminMfa() {
@@ -37,6 +41,23 @@ async function listFactors(mfa: ReturnType<typeof adminMfa>) {
   return data;
 }
 
+function isPendingAdminTotp(factor: Factor) {
+  return factor.factor_type === 'totp' && factor.status === 'unverified' && factor.friendly_name === adminTotpName;
+}
+
+async function cancelPendingAdminTotp(mfa: ReturnType<typeof adminMfa>, factorId: string) {
+  const factors = await listFactors(mfa);
+  const factor = factors.all.find(entry => entry.id === factorId);
+  if (!factor) return true;
+  if (!isPendingAdminTotp(factor)) return false;
+
+  const { error } = await mfa.unenroll({ factorId });
+  if (error && error.code !== 'mfa_factor_not_found') {
+    throw toMfaError(error, 'Doğrulama kurulumu iptal edilemedi. Tekrar dene.');
+  }
+  return true;
+}
+
 export async function getAdminMfaState(): Promise<AdminMfaState> {
   const mfa = adminMfa();
   const { data: assurance, error } = await mfa.getAuthenticatorAssuranceLevel();
@@ -54,11 +75,16 @@ export async function getAdminMfaState(): Promise<AdminMfaState> {
   if (currentLevel === 'aal1' && factors.all.some(factor => factor.status === 'verified')) {
     throw new Error('Bu hesaba kayıtlı doğrulama yöntemi bu ekranda kullanılamıyor.');
   }
-  return { status: 'missing' };
+  const pending = factors.all.find(isPendingAdminTotp);
+  return pending ? { status: 'missing', pendingFactorId: pending.id } : { status: 'missing' };
 }
 
-export async function enrollAdminTotp(): Promise<AdminTotpEnrollment> {
-  const { data, error } = await adminMfa().enroll({ factorType: 'totp', issuer: 'ETÜT' });
+export async function enrollAdminTotp(pendingFactorId?: string): Promise<AdminTotpEnrollment> {
+  const mfa = adminMfa();
+  if (pendingFactorId && !await cancelPendingAdminTotp(mfa, pendingFactorId)) {
+    throw new Error(setupChanged);
+  }
+  const { data, error } = await mfa.enroll({ factorType: 'totp', issuer: 'ETÜT', friendlyName: adminTotpName });
   if (error) throw toMfaError(error, 'Doğrulama uygulaması kurulamadı. Tekrar dene.');
   const { qr_code: qrCode, secret } = data.totp;
   if (!secret) {
@@ -75,12 +101,5 @@ export async function verifyAdminTotp(factorId: string, code: string): Promise<v
 }
 
 export async function cancelAdminTotp(factorId: string): Promise<void> {
-  const mfa = adminMfa();
-  const factors = await listFactors(mfa);
-  const pending = factors.all.find(factor => factor.id === factorId);
-  if (pending?.factor_type !== 'totp' || pending.status !== 'unverified') return;
-  const { error } = await mfa.unenroll({ factorId });
-  if (error && error.code !== 'mfa_factor_not_found') {
-    throw toMfaError(error, 'Doğrulama kurulumu iptal edilemedi. Tekrar dene.');
-  }
+  await cancelPendingAdminTotp(adminMfa(), factorId);
 }

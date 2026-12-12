@@ -2,7 +2,7 @@
 
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RoundProgress, SharedRound } from './rooms-gateway';
+import type { ChatFeed, RoundProgress, SharedRound } from './rooms-gateway';
 import { useSharedSession } from './use-shared-session';
 
 const gateway = vi.hoisted(() => ({
@@ -135,6 +135,34 @@ it('sends, reports and blocks with room scope and refreshes the feed', async () 
   expect(gateway.reportMessage).toHaveBeenCalledWith(roomId, 'other-message');
   expect(gateway.setChatBlock).toHaveBeenCalledWith(roomId, 'other-student', true);
   expect(gateway.getChat).toHaveBeenCalledTimes(3);
+});
+
+it('keeps a moderated message out of the feed when an earlier read finishes later', async () => {
+  const pending = Promise.withResolvers<ChatFeed>();
+  const previousFeed: ChatFeed = {
+    messages: [{
+      id: 'reported-message',
+      senderId: 'member',
+      senderLabel: 'Öğrenci',
+      body: 'Bildirilen örnek mesaj',
+      createdAt: new Date(epoch).toISOString(),
+    }],
+    blockedUsers: [],
+  };
+  const updatedFeed: ChatFeed = { messages: [], blockedUsers: [] };
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
+  gateway.getChat.mockResolvedValue(previousFeed);
+  const { result } = renderHook(() => useSharedSession(roomId));
+  await flushRequests();
+  expect(result.current.chat).toEqual(previousFeed);
+
+  gateway.getChat.mockReturnValueOnce(pending.promise).mockResolvedValue(updatedFeed);
+  await act(async () => { realtime(); });
+  await act(async () => { realtime(); });
+  expect(result.current.chat).toEqual(updatedFeed);
+
+  await act(async () => { pending.resolve(previousFeed); });
+  expect(result.current.chat).toEqual(updatedFeed);
 });
 
 it('does not create live requests for a prototype room', async () => {

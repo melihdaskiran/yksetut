@@ -14,11 +14,13 @@ const baseline = [
 ];
 const mfaMigration = '20261207000100_etut_admin_mfa.sql';
 const chatMigration = '20261208000300_etut_chat_moderation.sql';
+const hideChatMigration = '20261212000100_etut_hide_reviewed_chat.sql';
 const db = new PGlite({ extensions: { pgcrypto } });
 const fixtureId = (group, n) => `${group}0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const messageId = (n) => fixtureId(2, n);
 const [admin, otherAdmin, sender, reporter, otherReporter] = [1, 2, 3, 4, 5].map(n => fixtureId(0, n));
 const roomId = fixtureId(1, 1);
+const otherRoomId = fixtureId(1, 2);
 const roomName = 'Özel matematik';
 const cursorTime = '2026-12-01T12:00:00.123456+00:00';
 const noResults = { reports: [], nextCursor: null };
@@ -41,6 +43,14 @@ async function list(status = 'pending', cursor = {}) {
 
 async function review(id, decision) {
   return (await db.query('select public.etut_admin_review_chat_report($1, $2) as result', [id, decision])).rows[0].result;
+}
+
+async function readChat(id = roomId) {
+  return (await db.query('select public.etut_get_chat($1) as result', [id])).rows[0].result;
+}
+
+async function roomUpdatedAt(id = roomId) {
+  return (await db.query('select to_jsonb(updated_at) as value from public.etut_rooms where id = $1', [id])).rows[0].value;
 }
 
 async function assertDenied(error) {
@@ -98,13 +108,23 @@ try {
   `, [admin, otherAdmin, reporter]);
 
   await db.query(`
-    insert into public.etut_rooms(id,owner_id,name,subject,capacity,visibility,work_minutes,break_minutes)
-    values ($1,$2,$3,'Matematik',8,'private',25,5)
-  `, [roomId, sender, roomName]);
+    insert into public.etut_profiles(user_id,username,age,notice_version)
+    values ($1,'gonderen',18,'2026-12-03'),($2,'bildiren',18,'2026-12-03'),($3,'diger_ogrenci',18,'2026-12-03')
+  `, [sender, reporter, otherReporter]);
+  await db.query(`
+    insert into public.etut_rooms(id,owner_id,name,subject,capacity,visibility,work_minutes,break_minutes,updated_at)
+    values ($1,$2,$3,'Matematik',8,'private',25,5,'2026-12-01T00:00:00Z'),
+      ($4,$5,'Başka etüt','Fizik',8,'private',25,5,'2026-12-01T00:00:00Z')
+  `, [roomId, sender, roomName, otherRoomId, otherReporter]);
+  await db.query(`
+    insert into public.etut_room_members(room_id,user_id,seat)
+    values ($1,$2,1),($1,$3,2),($4,$5,1)
+  `, [roomId, sender, reporter, otherRoomId, otherReporter]);
   await db.query(`
     insert into public.etut_room_rounds(room_id,round_number,started_at,work_minutes,break_minutes)
-    values ($1,1,'2026-12-01T11:00:00Z',25,5)
-  `, [roomId]);
+    values ($1,1,clock_timestamp() - interval '26 minutes',25,5),
+      ($2,1,clock_timestamp() - interval '26 minutes',25,5)
+  `, [roomId, otherRoomId]);
   await db.query(`
     insert into public.etut_chat_messages(id,room_id,round_number,sender_id,body,created_at)
     select ('20000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, $1, 1, $2,
@@ -119,6 +139,16 @@ try {
     reporter, messageId(43),
   ]);
   await db.query('insert into public.etut_chat_reports(message_id,reporter_id) values ($1,$2)', [messageId(42), otherReporter]);
+  await db.query(`
+    insert into public.etut_chat_messages(id,room_id,round_number,sender_id,body,created_at)
+    select ('20000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, $1, 1, $2,
+      'Önceki mesaj ' || i, '2026-12-01T11:59:00Z'::timestamptz + i * interval '1 millisecond'
+    from generate_series(101, 159) as i
+  `, [roomId, reporter]);
+  await db.query(`
+    insert into public.etut_chat_messages(id,room_id,round_number,sender_id,body,created_at)
+    values ($1,$2,1,$3,'Diğer odanın mesajı',clock_timestamp())
+  `, [messageId(200), otherRoomId, otherReporter]);
 
   await setAccount(admin, 'aal2', 'anon');
   await assertDenied(/permission denied/);
@@ -167,25 +197,78 @@ try {
   assert.deepEqual(third.reports.map(report => report.messageId), messageIds(2, 1));
   assert.equal(third.nextCursor, null);
 
+  await setAccount(sender, 'aal1');
+  const before = await readChat();
+  assert.equal(before.messages.length, 100);
+  assert.ok(before.messages.some(message => message.id === messageId(42)));
+  assert.ok(before.messages.some(message => message.id === messageId(1)));
+  assert.ok(!before.messages.some(message => message.id === messageId(101)));
+  await assert.rejects(db.query('select body from public.etut_chat_messages'), /permission denied/);
+  await db.exec('reset role');
+  const beforeUpdate = await roomUpdatedAt();
+  const siblingUpdate = await roomUpdatedAt(otherRoomId);
+
+  await setAccount(admin, 'aal2');
+  const historicReview = await review(messageId(1), 'violation');
+  await db.exec('reset role');
+  await applyMigration(hideChatMigration);
+  assert.equal(await roomUpdatedAt(), beforeUpdate);
+  await setAccount(sender, 'aal1');
+  const afterUpgrade = await readChat();
+  assert.equal(afterUpgrade.messages.length, 100);
+  assert.ok(!afterUpgrade.messages.some(message => message.id === messageId(1)));
+  assert.ok(afterUpgrade.messages.some(message => message.id === messageId(42)));
+
+  await setAccount(admin, 'aal2');
   const firstReview = await review(messageId(42), 'violation');
   assert.deepEqual(firstReview, { decision: 'violation', reviewedAt: firstReview.reviewedAt });
   assert.ok(Number.isFinite(Date.parse(firstReview.reviewedAt)));
+  await db.exec('reset role');
+  const afterViolation = await roomUpdatedAt();
+  assert.notEqual(afterViolation, beforeUpdate);
+  assert.equal(await roomUpdatedAt(otherRoomId), siblingUpdate);
   await setAccount(otherAdmin, 'aal2');
   assert.deepEqual(await review(messageId(42), 'no_action'), firstReview);
   for (let n = 41; n >= 22; n--) {
     assert.equal((await review(messageId(n), 'no_action')).decision, 'no_action');
   }
+  assert.equal((await review(messageId(41), 'violation')).decision, 'no_action');
 
   const reviewed = await list('reviewed');
   assert.deepEqual(reviewed.reports.map(report => report.messageId), messageIds(42, 23));
   assert.deepEqual(reviewed.nextCursor, first.nextCursor);
   assert.deepEqual(reviewed.reports[0].review, firstReview);
+  assert.equal(reviewed.reports[0].message, 'Mesaj 42');
   assert.equal(reviewed.reports[0].reporterCount, 2);
   assert.equal(reviewed.reports[0].review.reviewerId, undefined);
   const reviewedLast = await list('reviewed', reviewed.nextCursor);
-  assert.deepEqual(reviewedLast.reports.map(report => report.messageId), [messageId(22)]);
+  assert.deepEqual(reviewedLast.reports.map(report => report.messageId), [messageId(22), messageId(1)]);
+  assert.deepEqual(reviewedLast.reports[1].review, historicReview);
   assert.equal(reviewedLast.nextCursor, null);
   assert.deepEqual((await list()).reports.map(report => report.messageId), messageIds(21, 2));
+
+  await db.exec('reset role');
+  assert.equal(await roomUpdatedAt(), afterViolation);
+  for (const member of [sender, reporter]) {
+    await setAccount(member, 'aal1');
+    const chat = await readChat();
+    assert.equal(chat.messages.length, 100);
+    assert.ok(chat.messages.some(message => message.id === messageId(101)));
+    assert.ok(chat.messages.some(message => message.id === messageId(41)));
+    assert.ok(!chat.messages.some(message => message.id === messageId(42)));
+    assert.ok(!chat.messages.some(message => message.id === messageId(200)));
+  }
+
+  await setAccount(otherReporter, 'aal1');
+  await assert.rejects(readChat(), /etut_room_not_found/);
+  assert.deepEqual((await readChat(otherRoomId)).messages.map(message => message.id), [messageId(200)]);
+
+  await setAccount(reporter, 'aal1');
+  await db.query('select public.etut_set_chat_block($1, $2, true)', [roomId, sender]);
+  const blocked = await readChat();
+  assert.deepEqual(blocked.blockedUsers.map(user => user.id), [sender]);
+  assert.equal(blocked.messages.length, 59);
+  assert.ok(blocked.messages.every(message => message.senderId === reporter));
 
   await db.exec('reset role');
   const audit = (await db.query(`
@@ -199,10 +282,10 @@ try {
   `)).rows.map(row => row.column_name);
   assert.deepEqual(columns, ['message_id', 'decision', 'reviewer_id', 'reviewed_at']);
   await db.query("delete from auth.mfa_factors where user_id=$1 and factor_type='totp'", [otherAdmin]);
-  await db.exec('set role authenticated');
+  await setAccount(otherAdmin, 'aal2');
   await assertDenied(/etut_admin_mfa_required/);
 
-  console.log('Chat moderation tests passed for MFA, private audit, report paging, and first-decision wins.');
+  console.log('Chat moderation tests passed for MFA, private audit, first decision and filtered room chat.');
 } finally {
   await db.close();
 }

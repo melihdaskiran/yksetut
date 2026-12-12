@@ -37,6 +37,18 @@
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
 
+### Yönetici doğrulamasını yerelde sınama
+
+Docker çalışırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:mfa` çalıştır.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm run test:mfa
+```
+
+Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth ve PostgREST hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. Oluşturduğu normal üye ve yönetici hesaplarıyla kurulum yeniden başlatma, kod doğrulama ve yönetim API’sine erişim akışlarını sınar. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
+
 ## Uygulama API’si
 
 Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/[action]` üzerinden `src/server/etut` katmanına gider. Bu katman isteğin biçimini ve Supabase oturumunu doğrular. Veritabanı fonksiyonları ve satır erişim politikaları, gönderen hesabın yetkisini kendi işlem bağlamında denetler. Hesap oturumları ve Realtime abonelikleri için Supabase SDK’sı kullanılır. Uygulamanın çalışması için `service_role` anahtarı gerekmez.
@@ -45,4 +57,6 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 
 Yönetim paneli, iki adımlı doğrulamayı tamamlayan yöneticilere **Sohbet bildirimleri** bölümünü açar. Aynı mesaj için gelen bildirimler birleşir. İncelemede bildirilen mesaj, takma ad, oda ve bildirim sayısı görünür. Kararı veren yönetici ve işlem zamanı veritabanında kayıt altına alınır.
 
-Yayın için `20261207000100_etut_admin_mfa.sql` göçünün ardından `20261208000300_etut_chat_moderation.sql` göçünü uygula. Test projesinde normal üyenin ve tek adımlı yönetici oturumunun bildirim listesini ve karar işlemini kullanamadığını doğrula. Tam doğrulamalı yöneticiyle karar kaydının **İncelenen** listesinden görüntülenebildiğini kontrol et.
+**İhlal olarak işaretle ve gizle** kararı, mesajı mola sohbetinden çıkarır ve metni **İncelenen** listesinde saklar. **İşlem gerekmez** kararı sohbet görünümünü korur. İlk karar ve onu veren yönetici kayda geçer.
+
+Yayın için `20261207000100_etut_admin_mfa.sql`, `20261208000300_etut_chat_moderation.sql` ve `20261212000100_etut_hide_reviewed_chat.sql` göçlerini ad sırasıyla uygula. Test projesinde normal üyenin ve tek adımlı yönetici oturumunun bildirim listesini ve karar işlemini kullanamadığını doğrula. Tam doğrulamalı yöneticiyle bir mesajı gizle. Sonraki sohbet yenilemesinde mesajın hem gönderende hem diğer oda üyelerinde kalktığını ve yönetim panelinde inceleme kaydının açıldığını kontrol et.

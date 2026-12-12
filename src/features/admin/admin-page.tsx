@@ -285,6 +285,7 @@ export function AdminPage() {
           <AdminMfaPanel
             key={accountId}
             factorId={current.status === 'challenge' ? current.factorId : undefined}
+            pendingFactorId={current.status === 'missing' ? current.pendingFactorId : undefined}
             onEnroll={enrollAdminTotp}
             onVerify={verify}
             onCancel={cancelAdminTotp}
