@@ -9,6 +9,19 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: () => db }));
 const route = 'https://etut.example.test/api/etut';
 const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer header.payload.signature' };
 const accountDataAction = 'get-account-data';
+const completedRound = { focusEndedAt: '2026-12-09T10:25:00+00:00', creditedMinutes: 25 };
+const populatedAccountData = {
+  email: 'student@example.test',
+  createdAt: '2026-12-09T09:30:00.123456+00:00',
+  profile: {
+    username: 'ogrenci',
+    age: 17,
+    noticeVersion: '2026-12-03',
+    acknowledgedAt: '2026-12-09T09:35:00+00:00',
+  },
+  dailyGoalMinutes: 60,
+  completedRounds: [completedRound],
+} satisfies AccountData;
 
 function request(body = '{}', overrides?: HeadersInit, action = 'list-rooms') {
   return new Request(`${route}/${action}`, { method: 'POST', body, headers: { ...headers, ...overrides } });
@@ -87,6 +100,45 @@ it('returns private uncached account data for a verified session', async () => {
   expect(await response.json()).toEqual({ data: accountData, error: null });
   expect(db.auth.getUser).toHaveBeenCalledExactlyOnceWith('header.payload.signature');
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_account_data', {});
+});
+
+it('returns only the declared account data fields at each level', async () => {
+  db.rpc.mockResolvedValueOnce({
+    data: {
+      ...populatedAccountData,
+      raw_user_meta_data: { provider: 'email' },
+      profile: { ...populatedAccountData.profile, userId: 'learner-1' },
+      completedRounds: [{ ...completedRound, roomId: 'room-1' }],
+    },
+    error: null,
+  });
+
+  const response = await runAction(request('{}', undefined, accountDataAction), accountDataAction);
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ data: populatedAccountData, error: null });
+});
+
+it.each([
+  { caseName: 'missing data', data: null },
+  { caseName: 'invalid profile', data: { ...populatedAccountData, profile: { username: 'ogrenci' } } },
+  {
+    caseName: 'invalid round',
+    data: { ...populatedAccountData, completedRounds: [{ ...completedRound, creditedMinutes: '25' }] },
+  },
+  {
+    caseName: 'more than 100 rounds',
+    data: { ...populatedAccountData, completedRounds: Array.from({ length: 101 }, () => completedRound) },
+  },
+])('withholds the account data response for $caseName', async ({ data }) => {
+  db.rpc.mockResolvedValueOnce({ data, error: null });
+
+  const response = await runAction(request('{}', undefined, accountDataAction), accountDataAction);
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
 });
 
 it('checks role before delivering any member data', async () => {

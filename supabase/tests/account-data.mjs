@@ -13,6 +13,7 @@ const migrations = [
   '20261203000400_etut_room_access.sql',
   '20261209000100_etut_account_data.sql',
 ];
+const signupCleanup = '20261212000200_etut_signup_metadata_cleanup.sql';
 const [ownerId, peerId, legacyId, unverifiedId] = Array.from(
   { length: 4 }, (_, index) => `00000000-0000-4000-8000-00000000000${index + 1}`,
 );
@@ -21,6 +22,8 @@ const createdAt = '2026-12-01T08:00:00+00:00';
 const acknowledgedAt = '2026-12-03T08:00:00+00:00';
 const noticeVersion = '2026-12-03';
 const firstEnd = '2026-12-04T10:00:00+00:00';
+const unrelatedMetadata = { internal: 'not_for_export' };
+const pendingProfile = { username: 'yeni_uye', age: 19, noticeVersion };
 const db = new PGlite({ extensions: { pgcrypto } });
 
 async function setAccount(id = '', role = 'authenticated') {
@@ -30,6 +33,14 @@ async function setAccount(id = '', role = 'authenticated') {
 
 async function accountData() {
   return (await db.query('select public.etut_get_account_data() as data')).rows[0].data;
+}
+
+function applyMigration(file) {
+  return db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+}
+
+async function authMetadata(id) {
+  return (await db.query('select raw_user_meta_data from auth.users where id = $1', [id])).rows[0].raw_user_meta_data;
 }
 
 function focusEndedAt(round) {
@@ -54,9 +65,7 @@ try {
     create publication supabase_realtime;
     set timezone = 'UTC';
   `);
-  for (const file of migrations) {
-    await db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
-  }
+  for (const file of migrations) await applyMigration(file);
 
   for (const [id, email, emailConfirmedAt] of [
     [ownerId, 'owner@example.test', createdAt],
@@ -64,10 +73,11 @@ try {
     [legacyId, 'legacy@example.test', createdAt],
     [unverifiedId, 'unverified@example.test', null],
   ]) {
+    const metadata = id === unverifiedId ? { ...unrelatedMetadata, etut_profile: pendingProfile } : unrelatedMetadata;
     await db.query(`
       insert into auth.users (id, email, email_confirmed_at, created_at, raw_user_meta_data, encrypted_password)
-      values ($1, $2, $3, $4, '{"internal":"not_for_export"}', 'fixture-hash')
-    `, [id, email, emailConfirmedAt, createdAt]);
+      values ($1, $2, $3, $4, $5::jsonb, 'fixture-hash')
+    `, [id, email, emailConfirmedAt, createdAt, JSON.stringify(metadata)]);
   }
   await db.query(`
     insert into public.etut_profiles (user_id, username, age, notice_version, acknowledged_at)
@@ -93,6 +103,19 @@ try {
     from public.etut_room_rounds where room_id = $1 and round_number = 103
   `, [roomId, ownerId, peerId]);
 
+  const staleSignupMetadata = {
+    ...unrelatedMetadata,
+    etut_profile: { username: 'eski_tercih', age: 16, noticeVersion },
+  };
+  await db.query('update auth.users set raw_user_meta_data = $2::jsonb where id = $1', [ownerId, JSON.stringify(staleSignupMetadata)]);
+  assert.deepEqual(await authMetadata(ownerId), staleSignupMetadata);
+  await setAccount(ownerId);
+  const ownerExportBeforeCleanup = await accountData();
+  await db.exec('reset role');
+  await applyMigration(signupCleanup);
+  assert.deepEqual(await authMetadata(ownerId), unrelatedMetadata);
+  assert.deepEqual(await authMetadata(unverifiedId), { ...unrelatedMetadata, etut_profile: pendingProfile });
+
   await setAccount(ownerId, 'anon');
   await assert.rejects(accountData(), /permission denied/);
   await setAccount();
@@ -101,7 +124,9 @@ try {
   await assert.rejects(accountData(), /etut_email_unverified/);
 
   await setAccount(ownerId);
-  assert.deepEqual(await accountData(), {
+  const ownerExportAfterCleanup = await accountData();
+  assert.deepEqual(ownerExportAfterCleanup, ownerExportBeforeCleanup);
+  assert.deepEqual(ownerExportAfterCleanup, {
     email: 'owner@example.test',
     createdAt,
     profile: { username: 'owner_1', age: 17, noticeVersion, acknowledgedAt },
@@ -137,10 +162,22 @@ try {
   });
 
   await db.exec('reset role');
+  await db.query('update auth.users set email_confirmed_at = $2 where id = $1', [unverifiedId, acknowledgedAt]);
+  assert.deepEqual(await authMetadata(unverifiedId), unrelatedMetadata);
+  await setAccount(unverifiedId);
+  assert.deepEqual(await accountData(), {
+    email: 'unverified@example.test',
+    createdAt,
+    profile: { ...pendingProfile, acknowledgedAt: createdAt },
+    dailyGoalMinutes: null,
+    completedRounds: [],
+  });
+
+  await db.exec('reset role');
   await db.query('insert into public.etut_member_bans (user_id) values ($1)', [ownerId]);
   await setAccount(ownerId);
   await assert.rejects(accountData(), /etut_member_banned/);
-  console.log('ETÜT account data SQL checks passed');
+  console.log('ETÜT account data SQL checks passed before and after Auth signup metadata cleanup');
 } finally {
   await db.close();
 }
