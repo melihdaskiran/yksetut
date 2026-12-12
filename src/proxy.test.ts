@@ -45,11 +45,14 @@ it('leaves development rendering and hot reload on the baseline policy', () => {
   expect(response.headers.has(reportingHeader)).toBe(false);
 });
 
-it('applies to pages and their prefetches while skipping API and static paths', () => {
-  for (const url of ['/', '/salon?davet=demo', '/yonetim', '/sifre-yenile']) {
+it('applies to pages, HTML fallback paths and their prefetches', () => {
+  for (const url of ['/', '/salon?davet=demo', '/yonetim', '/sifre-yenile', '/giris.html', '/etut-desk.webp/preview']) {
     expect(unstable_doesMiddlewareMatch({ config, url, headers: { purpose: 'prefetch' } }), url).toBe(true);
   }
-  for (const url of ['/api/etut/list-rooms', '/_next/static/app.js', '/_next/image', '/etut-desk.webp']) {
+});
+
+it('skips the API, Next internals and the known public asset', () => {
+  for (const url of ['/api/etut/list-rooms', '/_next/static/app.js', '/_next/image', '/etut-desk.webp?v=1']) {
     expect(unstable_doesMiddlewareMatch({ config, url }), url).toBe(false);
   }
 });
