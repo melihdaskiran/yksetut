@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
-import { learner, roomName, startFixture, trackTitle, youtubeOrigin } from './csp-fixture.mjs';
+import { learner, roomName, startFixture, trackTitle, updatedPassword, youtubeOrigin } from './csp-fixture.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const next = createRequire(import.meta.url).resolve('next/dist/bin/next');
@@ -79,6 +79,8 @@ async function checkHeaders(enforce, report) {
     const nonce = await checkDocument(origin, '/', mode, 200);
     assert.notEqual(await checkDocument(origin, '/', mode, 200), nonce);
     await checkDocument(origin, '/giris.html', mode, 404);
+    await checkDocument(origin, '/sifremi-unuttum', mode, 200);
+    await checkDocument(origin, '/sifre-yenile', mode, 200);
     const asset = await fetch(origin + '/etut-desk.webp');
     assert.equal(asset.status, 200);
     assert.match(asset.headers.get('content-type'), /^image\/webp\b/);
@@ -107,6 +109,49 @@ async function watchPage(page, issues) {
   });
 }
 
+async function signIn(page, origin, password) {
+  await page.goto(origin + '/giris');
+  await page.getByLabel('E-posta', { exact: true }).fill(learner.email);
+  await page.getByLabel('Şifre', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Giriş yap', exact: true }).click();
+  await page.waitForURL(origin + '/salon');
+}
+
+async function checkPasswordRecovery(browser, origin, fixture) {
+  const issues = [];
+  const inviteQuery = '?davet=' + 'b'.repeat(48);
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(10_000);
+  await watchPage(page, issues);
+  await page.goto(origin + '/sifremi-unuttum' + inviteQuery);
+  await page.getByLabel('E-posta', { exact: true }).fill(learner.email);
+  await page.getByRole('button', { name: 'Yenileme bağlantısı gönder', exact: true }).click();
+  await page.getByRole('status').getByText('E-postanı kontrol et', { exact: true }).waitFor();
+  assert.equal(fixture.counts.recoveries, 1);
+  const recoveryUrl = fixture.recoveryUrl();
+  assert.ok(recoveryUrl, 'The fixture received the password recovery request.');
+
+  await page.goto(recoveryUrl);
+  await page.waitForURL(url =>
+    url.origin === origin && url.pathname === '/sifre-yenile' && url.search === inviteQuery && url.hash === '',
+  );
+  await page.getByLabel('Yeni şifre', { exact: true }).fill(updatedPassword);
+  await page.getByLabel('Yeni şifreyi doğrula', { exact: true }).fill(updatedPassword);
+  await page.getByRole('button', { name: 'Şifreyi güncelle', exact: true }).click();
+  await page.getByRole('status').getByText('Şifren güncellendi', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Salona geç' }).getAttribute('href'), '/salon' + inviteQuery);
+  assert.equal(fixture.counts.passwordUpdates, 1);
+  await page.close();
+
+  const freshPage = await browser.newPage();
+  freshPage.setDefaultTimeout(10_000);
+  await watchPage(freshPage, issues);
+  await signIn(freshPage, origin, updatedPassword);
+  await freshPage.close();
+  assert.equal(fixture.counts.logins, 2);
+  assert.deepEqual(issues, []);
+}
+
 async function checkBrowser(browser, origin, fixture) {
   const issues = [];
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
@@ -126,11 +171,7 @@ async function checkBrowser(browser, origin, fixture) {
   await page.route(youtubeOrigin + '/**', route => route.fulfill({
     contentType: 'text/html; charset=utf-8', body: '<title>Yerel test oynatıcısı</title>',
   }));
-  await page.goto(origin + '/giris');
-  await page.getByLabel('E-posta', { exact: true }).fill(learner.email);
-  await page.getByLabel('Şifre', { exact: true }).fill(learner.password);
-  await page.getByRole('button', { name: 'Giriş yap', exact: true }).click();
-  await page.waitForURL(origin + '/salon');
+  await signIn(page, origin, learner.password);
   await page.getByRole('button', { name: 'A1 sandalyesine otur' }).click();
   await page.getByRole('heading', { name: roomName, level: 1 }).waitFor();
   await page.getByRole('region', { name: 'Masa düzeni' }).waitFor();
@@ -170,7 +211,8 @@ try {
   await checkHeaders(enforce, report);
   browser = await chromium.launch({ executablePath: process.env.ETUT_CHROMIUM_PATH });
   await checkBrowser(browser, enforce, fixture);
-  console.log('Both CSP modes, HTML 404 coverage, cache headers, browser login, room, WebSocket and allowed player verified.');
+  await checkPasswordRecovery(browser, enforce, fixture);
+  console.log('Both CSP modes, HTML and cache headers, browser login, password recovery, room, WebSocket and allowed player verified.');
 } finally {
   try {
     await browser?.close();

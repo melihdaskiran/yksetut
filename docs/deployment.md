@@ -46,7 +46,9 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 - Her sayfa yanıtı kendi betik anahtarıyla dinamik oluşturulur. Bu yanıtları CDN’de ortak önbelleğe alma. Supabase için izin verilen HTTPS ve WSS adresleri uygulamanın yapılandırmasından gelir. Özel çerçeve izni YouTube’un `youtube-nocookie.com` oynatıcısını kapsar.
 - Test projesinde üyelik, giriş, parola yenileme, salon, Realtime ve müzik akışlarında ihlal olmadığını doğruladıktan sonra ilgili Vercel ortamında `ETUT_CSP_MODE=enforce` ayarla ve yeni dağıtım oluştur. Bu değer sıkı politikayı uygulamaya alır. Tarayıcıda aynı akışları tekrar doğrula. Önizlemede Vercel araç çubuğu kullanılıyorsa politika uyumluluğunu araç çubuğu devre dışıyken sınayabilirsin.
 
-### İçerik güvenlik politikasını yerelde sınama
+### İçerik güvenlik politikasını sınama
+
+GitHub Actions, **Content security policy browser test** işiyle çekme isteklerinde ve `main` güncellemelerinde aynı tarayıcı testini çalıştırır.
 
 ```sh
 npm ci
@@ -54,7 +56,7 @@ npx playwright-core install chromium
 npm run test:csp
 ```
 
-Komut geçici bir Next.js üretim derlemesinde raporlama ve engelleme modlarını kontrol eder. HTML hata sayfası, statik görsel, oturum, oda ve WebSocket akışları yerel test hizmetiyle çalışır. İzin verilen YouTube çerçevesinde yerel test içeriği yüklenir. Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile çalıştırılabilir dosyayı seçebilirsin.
+Komut geçici bir Next.js üretim derlemesinde raporlama ve engelleme modlarını kontrol eder. HTML hata sayfası, statik görsel, oturum, oda ve WebSocket akışları yerel test hizmetiyle çalışır. Parola yenileme testi, kurtarma bağlantısının açılmasını ve yeni parolayla boş bir tarayıcı oturumunda giriş yapılmasını doğrular. İzin verilen YouTube çerçevesinde yerel test içeriği yüklenir. Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile çalıştırılabilir dosyayı seçebilirsin.
 
 ## Sohbet bildirimlerini inceleme
 
