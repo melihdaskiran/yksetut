@@ -241,11 +241,17 @@ try {
   await assert.rejects(rpc('admin_set_ban', users[0], true), /etut_admin_required/);
   await assert.rejects(db.query('insert into public.etut_admins(user_id) values ($1)', [users[3]]), /permission denied/);
   await rpc('complete_profile', 'uyelik_3', 17, noticeVersion);
-  const targetRoom = await rpc('create_room', 'Matematik odası', 'Matematik', 4, 'public', 25, 5, null);
 
   await setAccount(0);
   assert.equal(await rpc('is_admin'), true);
-  assert.equal((await rpc('admin_summary')).occupiedSeats, 1);
+  const targetRoom = await rpc('create_room', 'Matematik odası', 'Matematik', 4, 'private', 25, 5, null);
+  const joinArgs = [null, 2, targetRoom.inviteToken, null];
+  await setAccount(3);
+  assert.equal((await rpc('join_room', ...joinArgs)).mySeat, 2);
+  assert.equal((await rpc('get_round', targetRoom.id)).round, 0);
+
+  await setAccount(0);
+  assert.equal((await rpc('admin_summary')).occupiedSeats, 2);
   const matches = await rpc('admin_members', 'member@example.test', 0);
   assert.equal(matches.total, 1);
   assert.equal(matches.members[0].email, 'member@example.test');
@@ -253,7 +259,7 @@ try {
   await assert.rejects(rpc('admin_set_ban', users[0], true), /etut_admin_protected/);
   await rpc('admin_set_ban', users[3], true);
   await rpc('admin_set_ban', users[3], true);
-  assert.equal((await rpc('admin_summary')).occupiedSeats, 0);
+  assert.equal((await rpc('admin_summary')).occupiedSeats, 1);
   assert.equal((await rpc('admin_summary')).bannedMembers, 1);
   assert.equal((await rpc('admin_log')).length, 1);
 
@@ -263,8 +269,10 @@ try {
   await assert.rejects(rpc('get_profile'), /etut_member_banned/);
   await assert.rejects(rpc('list_rooms'), /etut_member_banned/);
   await assert.rejects(rpc('get_progress'), /etut_member_banned/);
+  await assert.rejects(rpc('get_round', targetRoom.id), /etut_member_banned/);
+  await assert.rejects(rpc('get_invite', targetRoom.inviteToken), /etut_member_banned/);
   await assert.rejects(rpc('get_chat', targetRoom.id), /etut_member_banned/);
-  await assert.rejects(rpc('join_room', targetRoom.id, 1, null, null), /etut_member_banned/);
+  await assert.rejects(rpc('join_room', ...joinArgs), /etut_member_banned/);
   assert.equal((await db.query('select id from public.etut_rooms')).rows.length, 0);
 
   await setAccount(0);
@@ -274,7 +282,10 @@ try {
   assert.equal((await rpc('admin_summary')).bannedMembers, 0);
   await setAccount(3);
   assert.equal(await rpc('can_access'), true);
-  await rpc('join_room', targetRoom.id, 1, null, null);
+  assert.equal((await rpc('list_rooms')).some(room => room.id === targetRoom.id), false);
+  await assert.rejects(rpc('get_round', targetRoom.id), /etut_room_not_found/);
+  assert.equal((await rpc('get_invite', targetRoom.inviteToken)).id, targetRoom.id);
+  assert.equal((await rpc('join_room', ...joinArgs)).mySeat, 2);
   console.log('Profiles, verified administrator, access restrictions and moderation audit tests passed.');
 } finally {
   await db.close();

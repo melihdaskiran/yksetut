@@ -52,11 +52,43 @@ it('does not accept an unverified session even when it supplies a bearer token',
   expect(db.rpc).not.toHaveBeenCalled();
 });
 
+it('accepts a full directory cursor at database precision and rejects an incomplete pair', async () => {
+  const cursor = {
+    p_public_created_at: '2026-12-08T03:31:44.123456+00:00',
+    p_public_id: '00000000-0000-4000-8000-000000000001',
+    p_private_created_at: null,
+    p_private_id: null,
+  };
+  expect((await runAction(request(JSON.stringify({ ...cursor, p_public_id: null })), 'list-room-directory')).status).toBe(400);
+  expect(db.rpc).not.toHaveBeenCalled();
+
+  db.rpc.mockResolvedValueOnce({ data: { activeRoom: null }, error: null });
+  const response = await runAction(request(JSON.stringify(cursor)), 'list-room-directory');
+  expect(response.status).toBe(200);
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_list_room_directory', cursor);
+});
+
 it('checks role before delivering any member data', async () => {
   db.rpc.mockResolvedValueOnce({ data: false, error: null });
   const response = await runAction(request('{"p_search":"","p_offset":0}'), 'admin-members');
   expect(response.status).toBe(403);
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
+});
+
+it('validates the room and previous invitation before returning an uncached replacement', async () => {
+  const input = { p_room_id: '00000000-0000-4000-8000-000000000001', p_expected_token: 'a'.repeat(48) };
+  const action = 'rotate-room-invite';
+  const rejected = await runAction(request(JSON.stringify({ ...input, p_expected_token: 'invalid' })), action);
+  expect(rejected.status).toBe(400);
+  expect(db.rpc).not.toHaveBeenCalled();
+
+  const replacement = 'b'.repeat(48);
+  db.rpc.mockResolvedValueOnce({ data: replacement, error: null });
+  const response = await runAction(request(JSON.stringify(input)), action);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: replacement, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', input);
 });
 
 it('returns uncached room data and withholds database error details', async () => {
@@ -68,4 +100,17 @@ it('returns uncached room data and withholds database error details', async () =
   db.rpc.mockResolvedValueOnce({ data: null, error: { message: 'relation public.internal_account_table is unavailable' } });
   const failed = await runAction(request(), 'list-rooms');
   expect(await failed.json()).toEqual({ data: null, error: { message: 'etut_request_failed' } });
+});
+
+it('returns 429 when the room creation quota is exhausted', async () => {
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_room_creation_rate_limited' } });
+  const body = JSON.stringify({
+    p_name: 'Yeni etüt', p_subject: 'Matematik', p_capacity: 4, p_visibility: 'public',
+    p_work_minutes: 25, p_break_minutes: 5, p_password: null,
+  });
+
+  const response = await runAction(request(body), 'create-room');
+  expect(response.status).toBe(429);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_room_creation_rate_limited' } });
 });

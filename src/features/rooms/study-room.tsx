@@ -4,6 +4,7 @@ import type { CSSProperties } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import type { RoomAccessDeniedError } from './access-error';
 import { formatRemaining, getRoundState, isSeatTaken } from './model';
 import type { Room } from './model';
 import { BreakChat } from './break-chat';
@@ -20,6 +21,7 @@ type StudyRoomProps = {
   ownSeat?: number;
   username?: string;
   shared?: { accountId: string; canStart: boolean };
+  onAccessLost?: (roomId: string, error: RoomAccessDeniedError) => void;
   leavePending?: boolean;
 };
 
@@ -59,7 +61,7 @@ function createRain(context: AudioContext) {
   source.start();
 }
 
-export function StudyRoom({ room, onLeave, seatLabel, ownSeat = 1, username, shared, leavePending = false }: StudyRoomProps) {
+export function StudyRoom({ room, onLeave, seatLabel, ownSeat = 1, username, shared, onAccessLost, leavePending = false }: StudyRoomProps) {
   const titleId = useId();
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -67,7 +69,7 @@ export function StudyRoom({ room, onLeave, seatLabel, ownSeat = 1, username, sha
   const [rainState, setRainState] = useState<'off' | 'loading' | 'on'>('off');
   const [rainError, setRainError] = useState(false);
   const audio = useRef<AudioContext | null>(null);
-  const session = useSharedSession(shared ? room.id : null);
+  const session = useSharedSession(shared ? room.id : null, onAccessLost);
   const workMinutes = session.round?.workMinutes ?? room.workMinutes;
   const breakMinutes = session.round?.breakMinutes ?? room.breakMinutes;
   const localTimer = getRoundState(startedAt, now, workMinutes, breakMinutes);

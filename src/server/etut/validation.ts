@@ -8,6 +8,7 @@ const token = z.string().regex(/^[0-9a-f]{48}$/);
 const room = { p_room_id: id };
 const round = { ...room, p_round: z.int().min(1).max(2_147_483_647) };
 const password = z.string().max(72).nullable();
+const cursorDate = z.iso.datetime({ offset: true }).max(40).nullable();
 
 export const validators = {
   etut_get_profile: empty,
@@ -22,6 +23,13 @@ export const validators = {
   etut_admin_set_ban: z.strictObject({ p_user_id: id, p_banned: z.boolean() }),
   etut_admin_log: empty,
   etut_list_rooms: empty,
+  etut_list_room_directory: z.strictObject({
+    p_public_created_at: cursorDate,
+    p_public_id: id.nullable(),
+    p_private_created_at: cursorDate,
+    p_private_id: id.nullable(),
+  }).refine(input => (input.p_public_created_at === null) === (input.p_public_id === null)
+    && (input.p_private_created_at === null) === (input.p_private_id === null)),
   etut_create_room: z.strictObject({
     p_name: z.string().min(2).max(80),
     p_subject: z.string().min(1).max(80),
@@ -39,6 +47,7 @@ export const validators = {
   }),
   etut_leave_room: z.strictObject(room),
   etut_get_invite: z.strictObject({ p_token: token }),
+  etut_rotate_room_invite: z.strictObject({ ...room, p_expected_token: token }),
   etut_get_round: z.strictObject(room),
   etut_start_round: z.strictObject(room),
   etut_get_chat: z.strictObject(room),

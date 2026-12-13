@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
-import type { ChatFeed, ProgressSummary, RoundProgress, SharedRound } from './rooms-gateway';
+import type { ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
   const channel = {
@@ -104,6 +104,204 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  it.each([
+    {
+      code: 'etut_member_banned', account: true, message: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
+    },
+    {
+      code: 'etut_email_unverified', account: true, message: 'Devam etmek için e-posta adresini doğrula.',
+    },
+    {
+      code: 'etut_profile_required', account: true, message: 'Salonu kullanmak için önce profilini tamamla.',
+    },
+    {
+      code: 'etut_room_not_found', account: false, message: 'Oda bulunamadı veya davet bağlantısı artık geçerli değil.',
+    },
+  ])('preserves the typed denial and localized message for $code', async ({ code, account, message }) => {
+    const gateway = await browserGateway();
+    const { isAccountAccessDenied, isRoomAccessDenied, RoomAccessDeniedError } = await import('./access-error');
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+    const error = await gateway.getRound('room-1').catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(RoomAccessDeniedError);
+    expect(error).toMatchObject({ code, message });
+    expect(isAccountAccessDenied(error)).toBe(account);
+    expect(isRoomAccessDenied(error)).toBe(true);
+  });
+
+  it.each([
+    { code: 'etut_auth_required', message: 'Devam etmek için giriş yap.' },
+    { code: 'etut_api_unavailable', message: 'Çalışma turu yüklenemedi. Tekrar dene.' },
+  ])('does not classify $code as loss of access', async ({ code, message }) => {
+    const gateway = await browserGateway();
+    const { isRoomAccessDenied } = await import('./access-error');
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+    const error = await gateway.getRound('room-1').catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ message });
+    expect(isRoomAccessDenied(error)).toBe(false);
+  });
+
+  it('retains the localized denial when joining returns a room error in its result', async () => {
+    const gateway = await browserGateway();
+    supabase.client.rpc.mockResolvedValueOnce({ data: { error: 'etut_room_not_found' }, error: null });
+
+    await expect(gateway.joinRoom({ inviteToken })).rejects.toMatchObject({
+      code: 'etut_room_not_found',
+      message: 'Oda bulunamadı veya davet bağlantısı artık geçerli değil.',
+    });
+  });
+
+  it('sends page cursors without changing timestamp precision or time zone offsets', async () => {
+    const gateway = await browserGateway();
+    const publicCursor = { createdAt: '2026-12-08T14:20:30.123456+00:00', id: '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90' };
+    const privateCursor = { createdAt: '2026-12-08T17:20:30.123455+03:00', id: 'd7f0c46d-bbe8-4373-a3af-0ccad5a3c343' };
+    const publicRoom: ConnectedRoom = {
+      id: publicCursor.id,
+      name: 'Açık etüt',
+      subject: 'Matematik',
+      capacity: 4,
+      visibility: 'public',
+      participants: 0,
+      workMinutes: 25,
+      breakMinutes: 5,
+      status: 'waiting',
+      occupiedSeats: [],
+      ownerId: 'öğrenci',
+      mySeat: null,
+      inviteToken: null,
+    };
+    const privateRoom: ConnectedRoom = {
+      ...publicRoom,
+      id: privateCursor.id,
+      name: 'Özel etüt',
+      visibility: 'private',
+      participants: 1,
+      occupiedSeats: [1],
+      mySeat: 1,
+      inviteToken,
+    };
+    const firstPage: RoomDirectory = {
+      publicPage: { rooms: [publicRoom], nextCursor: publicCursor },
+      privatePage: { rooms: [privateRoom], nextCursor: privateCursor },
+      activeRoom: privateRoom,
+    };
+    const lastPage: RoomDirectory = {
+      publicPage: { rooms: [], nextCursor: null },
+      privatePage: { rooms: [], nextCursor: null },
+      activeRoom: privateRoom,
+    };
+    supabase.client.rpc.mockResolvedValueOnce({ data: firstPage, error: null })
+      .mockResolvedValueOnce({ data: lastPage, error: null });
+
+    const directory = await gateway.listRoomDirectory({ publicCursor: null, privateCursor: null });
+    expect(directory).toEqual(firstPage);
+    await expect(gateway.listRoomDirectory({
+      publicCursor: directory.publicPage.nextCursor,
+      privateCursor: directory.privatePage.nextCursor,
+    })).resolves.toEqual(lastPage);
+
+    expect(supabase.client.rpc.mock.calls).toEqual([
+      ['etut_list_room_directory', {
+        p_public_created_at: null,
+        p_public_id: null,
+        p_private_created_at: null,
+        p_private_id: null,
+      }],
+      ['etut_list_room_directory', {
+        p_public_created_at: '2026-12-08T14:20:30.123456+00:00',
+        p_public_id: publicCursor.id,
+        p_private_created_at: '2026-12-08T17:20:30.123455+03:00',
+        p_private_id: privateCursor.id,
+      }],
+    ]);
+  });
+
+  it('provides a localized error if the directory cursor is invalid', async () => {
+    const gateway = await browserGateway();
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_room_cursor' } });
+
+    await expect(gateway.listRoomDirectory({ publicCursor: null, privateCursor: null }))
+      .rejects.toThrow('Oda listesindeki sayfa geçersiz. Listeyi yenile.');
+  });
+
+  describe('private room invite rotation', () => {
+    const roomId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
+    const rotatedToken = 'b2'.repeat(24);
+    const failure = 'Davet bağlantısı yenilenemedi. Tekrar dene.';
+
+    it('forwards the current invite separately from the room ID and returns the new token', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: rotatedToken, error: null });
+
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).resolves.toBe(rotatedToken);
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', {
+        p_room_id: roomId,
+        p_expected_token: inviteToken,
+      });
+    });
+
+    it('rejects malformed room or token values before requesting rotation', async () => {
+      const gateway = await browserGateway();
+
+      await expect(gateway.rotateRoomInvite('not-a-room-id', inviteToken)).rejects.toThrow(failure);
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken.toUpperCase())).rejects.toThrow(failure);
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken.slice(1))).rejects.toThrow(failure);
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid token response and omits provider details from errors', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: rotatedToken.toUpperCase(), error: null })
+        .mockResolvedValueOnce({ data: { inviteToken: rotatedToken }, error: null })
+        .mockResolvedValueOnce({ data: null, error: { message: `Provider detail: ${inviteToken}` } });
+
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+    });
+
+    it('preserves an account denial so the salon can clear its room data', async () => {
+      const gateway = await browserGateway();
+      const { isAccountAccessDenied } = await import('./access-error');
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_member_banned' } });
+
+      const error = await gateway.rotateRoomInvite(roomId, inviteToken).catch((reason: unknown) => reason);
+
+      expect(isAccountAccessDenied(error)).toBe(true);
+      expect(error).toMatchObject({
+        code: 'etut_member_banned',
+        message: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
+      });
+    });
+
+    it('conceals details from an unexpected response body', async () => {
+      const gateway = await browserGateway();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(rotatedToken, {
+        headers: { 'Content-Type': 'application/json' },
+      })).mockResolvedValueOnce(Response.json(null)));
+
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+    });
+  });
+
+  it('shows the room creation limit without classifying it as an access denial', async () => {
+    const gateway = await browserGateway();
+    const { isRoomAccessDenied } = await import('./access-error');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      data: null, error: { message: 'etut_room_creation_rate_limited' },
+    }, { status: 429 })));
+
+    const error = await gateway.createRoom({
+      name: 'Yeni etüt', subject: 'Matematik', capacity: 4, visibility: 'public', workMinutes: 25, breakMinutes: 5,
+    }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ message: 'Son 30 dakikada 5 oda açtın. Yeni oda açmak için biraz bekle.' });
+    expect(isRoomAccessDenied(error)).toBe(false);
+  });
+
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
     const gateway = await browserGateway();
     const rpc = supabase.client.rpc;
