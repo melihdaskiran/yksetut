@@ -46,6 +46,8 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 
 Test projesinde açık ve özel toplam beş oda açıp her birinden ayrıl. Altıncı istekte form değerleri korunmalı, salon listeleri ve aktif oda değişmemeli. Ayrı bir hesap kendi kotasıyla oda açabilmeli. Davet yenileme işlemi mevcut odanın oluşturulma zamanını değiştirmeden güncel bağlantıyı göstermeli.
 
+Test projesinde özel oda davetini ayrı bir hesapta açıp katılım formunu beklet. Oda sahibi bağlantıyı yenilediğinde ikinci sekmeye dön. Eski davet formu kapanmalı ve geçersiz bağlantı uyarısı görünmeli. Yeni davetle aynı oda parolası kullanılabilmeli. Odaya daha önce katılan hesabın koltuğu korunmalı.
+
 ## Sohbet bildirimlerini inceleme
 
 Proje yöneticileri bildirimleri Supabase SQL Editor’da `public.etut_chat_reports` tablosundan inceler. Mesaj metni gerektiğinde `message_id` üzerinden `public.etut_chat_messages.id` ile eşleştirilir. Bildirim inceleme akışı şu anda veritabanı üzerinden yürütülür.

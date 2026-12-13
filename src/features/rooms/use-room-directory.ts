@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccountProfile } from "../auth/use-account-profile";
-import { isAccountAccessDenied } from "./access-error";
+import { isAccountAccessDenied, isRoomAccessDenied } from "./access-error";
 import type { RoomAccessDeniedError } from "./access-error";
 import type { RoomInput } from "./model";
 import { getRoomsGateway, isRoomsGatewayConfigured } from "./rooms-gateway";
@@ -15,6 +15,7 @@ type RoomSnapshot = RoomRequest & { directory: RoomDirectory };
 type ScopedMessage = { accountId: string; message: string };
 type DirectoryError = ScopedMessage & ({ denied: true } | { denied: false; history: PageHistory });
 type InviteSnapshot = { accountId: string; token: string; invite: RoomInvite | null; error?: string };
+type InviteSync = { refresh: () => void; expire: (token: string) => void };
 type AccessScope = { accountId: string; denied: boolean };
 
 const firstPage: PageHistory = { public: [null], private: [null] };
@@ -30,6 +31,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   const [directoryError, setDirectoryError] = useState<DirectoryError>();
   const [roomAccessNotice, setRoomAccessNotice] = useState<ScopedMessage>();
   const [inviteSnapshot, setInviteSnapshot] = useState<InviteSnapshot>();
+  const inviteSync = useRef<InviteSync | null>(null);
   const readVersion = useRef(0);
   const mutationVersion = useRef(0);
   const currentScope = useRef<AccessScope | null>(null);
@@ -129,15 +131,19 @@ export function useRoomDirectory(inviteToken: string | null) {
     if (!roomAccountId || !gateway) return;
 
     const invalidate = () => { void refresh(); };
+    const revalidate = () => {
+      invalidate();
+      inviteSync.current?.refresh();
+    };
     invalidate();
     const unsubscribe = gateway.subscribeRooms(invalidate);
-    const poll = window.setInterval(invalidate, 30_000);
-    window.addEventListener("focus", invalidate);
+    const poll = window.setInterval(revalidate, 30_000);
+    window.addEventListener("focus", revalidate);
     return () => {
       invalidateReads();
       unsubscribe();
       window.clearInterval(poll);
-      window.removeEventListener("focus", invalidate);
+      window.removeEventListener("focus", revalidate);
     };
   }, [roomAccountId, invalidateReads, refresh]);
 
@@ -146,20 +152,41 @@ export function useRoomDirectory(inviteToken: string | null) {
     const scope = currentScope.current;
     if (!inviteToken || !scope || scope.accountId !== roomAccountId || accessDenied || !gateway) return;
 
+    const token = inviteToken;
+    const inviteAccountId = scope.accountId;
     let active = true;
-    void gateway.getInvite(inviteToken).then((invite) => {
-      if (active && currentScope.current === scope) setInviteSnapshot({ accountId: roomAccountId, token: inviteToken, invite });
-    }).catch((error) => {
-      if (!active || currentScope.current !== scope) return;
-      if (isAccountAccessDenied(error)) return denyAccess(scope, error);
-      setInviteSnapshot({
-        accountId: roomAccountId,
-        token: inviteToken,
-        invite: null,
-        error: errorMessage(error, "Davet yüklenemedi."),
+    let expired = false;
+    let inviteReadVersion = 0;
+    const isCurrent = () => active && currentScope.current === scope;
+    const expire: InviteSync["expire"] = (requestedToken) => {
+      if (requestedToken !== token || !isCurrent() || expired) return;
+      expired = true;
+      inviteReadVersion++;
+      setInviteSnapshot({ accountId: inviteAccountId, token, invite: null });
+    };
+    const refreshInvite: InviteSync["refresh"] = () => {
+      if (!isCurrent() || expired) return;
+      const version = ++inviteReadVersion;
+      void gateway.getInvite(token).then((invite) => {
+        if (!isCurrent() || version !== inviteReadVersion) return;
+        if (invite) setInviteSnapshot({ accountId: inviteAccountId, token, invite });
+        else expire(token);
+      }).catch((error) => {
+        if (!isCurrent() || version !== inviteReadVersion) return;
+        if (isAccountAccessDenied(error)) return denyAccess(scope, error);
+        if (isRoomAccessDenied(error) && error.code === "etut_room_not_found") return expire(token);
+        setInviteSnapshot((previous) => {
+          if (previous?.accountId === inviteAccountId && previous.token === token && previous.invite) return previous;
+          return { accountId: inviteAccountId, token, invite: null, error: errorMessage(error, "Davet yüklenemedi.") };
+        });
       });
-    });
-    return () => { active = false; };
+    };
+    inviteSync.current = { refresh: refreshInvite, expire };
+    refreshInvite();
+    return () => {
+      active = false;
+      inviteSync.current = null;
+    };
   }, [accessDenied, denyAccess, roomAccountId, inviteToken]);
 
   const onRoomAccessLost = useCallback((roomId: string, error: RoomAccessDeniedError) => {
@@ -267,7 +294,17 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[0]) {
-    return runMutation(gateway => gateway.joinRoom(join), room => updateMembership(room, room));
+    return runMutation(async (gateway) => {
+      const invite = inviteSync.current;
+      try {
+        return await gateway.joinRoom(join);
+      } catch (error) {
+        if (join.inviteToken && isRoomAccessDenied(error) && error.code === "etut_room_not_found") {
+          invite?.expire(join.inviteToken);
+        }
+        throw error;
+      }
+    }, room => updateMembership(room, room));
   }
 
   function leaveRoom(room: ConnectedRoom) {

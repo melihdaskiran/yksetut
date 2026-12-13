@@ -347,6 +347,45 @@ it('joins a private invitation using the exact password and clears it from the a
   expect(window.location.search).toBe('');
 });
 
+it('closes a revoked invite preview on focus and ignores an older successful lookup', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  const pending = Promise.withResolvers<RoomInvite>();
+  gateway.getInvite.mockResolvedValueOnce(invitation).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(null);
+  render(<EtutApp />);
+  await screen.findByRole('dialog', { name: 'Özel oda daveti' });
+
+  act(() => { window.dispatchEvent(new Event('focus')); });
+  expect(gateway.getInvite).toHaveBeenCalledTimes(2);
+  act(() => { window.dispatchEvent(new Event('focus')); });
+
+  await screen.findByText('Bu davet bağlantısı geçersiz.');
+  await act(async () => pending.resolve(invitation));
+  expect(screen.queryByRole('dialog', { name: 'Özel oda daveti' })).toBeNull();
+  expect(screen.queryByText(invitation.name)).toBeNull();
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+});
+
+it('keeps the form for a wrong password and closes it when joining a revoked invite', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  gateway.getInvite.mockResolvedValue(invitation);
+  gateway.joinRoom
+    .mockRejectedValueOnce(new Error('Oda şifresi yanlış. Tekrar dene.'))
+    .mockRejectedValueOnce(new RoomAccessDeniedError('etut_room_not_found', 'Davet bağlantısı artık geçerli değil.'));
+  render(<EtutApp />);
+  const dialog = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
+  const password = dialog.getByLabelText('Oda parolası');
+  fireEvent.change(password, { target: { value: 'yanlis' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Odaya katıl' }));
+  await dialog.findByText('Oda şifresi yanlış. Tekrar dene.');
+  expect(dialog.getByLabelText('Oda parolası')).toBe(password);
+
+  fireEvent.change(password, { target: { value: 'yeniden' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Odaya katıl' }));
+  await screen.findByText('Bu davet bağlantısı geçersiz.');
+  expect(screen.queryByRole('dialog', { name: 'Özel oda daveti' })).toBeNull();
+  expect(gateway.joinRoom).toHaveBeenCalledTimes(2);
+});
+
 it('makes an owner invitation available without showing credentials in its URL', async () => {
   database = [{
     ...publicRoom,

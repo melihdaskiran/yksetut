@@ -50,6 +50,22 @@ async function storedInvite(roomId) {
   `, [roomId])).rows[0];
 }
 
+async function visibleRoom(roomId) {
+  const { rows } = await db.query(`
+    select
+      exists (select 1 from public.etut_rooms where id = $1) as visible,
+      (select seat from public.etut_room_members where room_id = $1) as seat
+  `, [roomId]);
+  return rows[0];
+}
+
+async function assertRoomAccessDenied(roomId, reason) {
+  assert.deepEqual(await visibleRoom(roomId), { visible: false, seat: null });
+  for (const action of ['get_round', 'get_chat', 'get_playlist']) {
+    await assert.rejects(call(action, roomId), reason);
+  }
+}
+
 try {
   await db.exec(`
     create role anon nologin;
@@ -80,6 +96,7 @@ try {
   const room = await call('create_room', 'Şifreli etüt', 'Matematik', 4, 'private', 25, 5, password);
   const original = room.inviteToken;
   assert.match(original, /^[a-f0-9]{48}$/);
+  await call('add_track', room.id, 'youtube', 'M7lc1UVf-VE', 'Matematik molası');
 
   await setAccount(guest);
   const initialInvite = await call('get_invite', original);
@@ -164,6 +181,10 @@ try {
   assert.deepEqual(guestDirectory.privatePage.rooms, []);
   assert.equal(guestDirectory.activeRoom.id, room.id);
   assert.equal(guestDirectory.activeRoom.inviteToken, null);
+  assert.deepEqual(await visibleRoom(room.id), { visible: true, seat: 3 });
+  const chat = await call('get_chat', room.id);
+  const { tracks } = await call('get_playlist', room.id);
+  assert.equal(tracks.length, 1);
 
   await setAccount(newcomer);
   await assert.rejects(call('join_room', null, null, original, password), notFound);
@@ -186,15 +207,25 @@ try {
   await call('admin_set_ban', guest, true);
   await setAccount(guest);
   await assert.rejects(call('list_room_directory'), /etut_member_banned/);
-  await assert.rejects(call('get_round', room.id), /etut_member_banned/);
+  await assertRoomAccessDenied(room.id, /etut_member_banned/);
   await assert.rejects(call('get_invite', rotated), /etut_member_banned/);
+  await assert.rejects(call('join_room', null, 3, rotated, password), /etut_member_banned/);
   await setAccount(newcomer);
   await call('admin_set_ban', guest, false);
   await setAccount(guest);
   const restoredDirectory = await call('list_room_directory');
   assert.deepEqual(restoredDirectory.privatePage.rooms, []);
   assert.equal(restoredDirectory.activeRoom, null);
-  await assert.rejects(call('get_round', room.id), notFound);
+  await assertRoomAccessDenied(room.id, notFound);
+  assert.equal(await call('get_invite', original), null);
+  await assert.rejects(call('join_room', null, 3, original, password), notFound);
+
+  const rejoined = await call('join_room', null, 3, rotated, password);
+  assert.equal(rejoined.mySeat, 3);
+  assert.equal(rejoined.inviteToken, null);
+  assert.deepEqual(await visibleRoom(room.id), { visible: true, seat: 3 });
+  assert.deepEqual(await call('get_chat', room.id), chat);
+  assert.deepEqual((await call('get_playlist', room.id)).tracks, tracks);
 
   await setAccount(owner, 'anon');
   await assert.rejects(call('rotate_room_invite', room.id, rotated), /permission denied/);
@@ -208,7 +239,7 @@ try {
     await assert.rejects(call('rotate_room_invite', room.id, rotated), reason);
   }
 
-  console.log('Invite rotation tests passed for ownership, paged directory consistency, revocation, password/rate limits and current guests.');
+  console.log('Invite rotation tests passed for ownership, paged directory, password limits, guest access revocation and rejoin.');
 } finally {
   await db.close();
 }
