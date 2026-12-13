@@ -140,6 +140,8 @@ async function verifyMfa() {
       ['members', { p_search: '', p_offset: 0 }],
       ['log', {}],
       ['set-ban', { p_user_id: learnerId, p_banned: true }],
+      ['list-chat-reports', { p_status: 'pending', p_before_created_at: null, p_before_id: null }],
+      ['review-chat-report', { p_message_id: learnerId, p_decision: 'no_action' }],
     ];
     const expectDenied = (token, error) => Promise.all(protectedActions.map(([action, body]) =>
       adminAction(action, body, token, 403, error)));
@@ -226,7 +228,9 @@ async function verifyMfa() {
     assert.equal(assurance(freshElevatedToken), 'aal2');
     await returningAdmin.getByRole('region', { name: 'Site istatistikleri' }).waitFor();
     await adminAction('summary', {}, freshElevatedToken, 200);
-    await freshContext.close();
+    await returningAdmin.getByRole('button', { name: 'Bildirimleri aç' }).click();
+    const evidence = returningAdmin.getByText('Yerel moderasyon test mesajı', { exact: true });
+    await evidence.waitFor();
 
     const headers = { apikey: apiKey, Authorization: `Bearer ${elevatedToken}` };
     const deletion = await fetch(`${authOrigin}/auth/v1/factors/${pending.id}`, {
@@ -241,7 +245,16 @@ async function verifyMfa() {
     assert.equal((await direct.json()).message, 'etut_admin_mfa_required');
     await expectDenied(elevatedToken, 'etut_admin_mfa_required');
     await expectDenied(freshElevatedToken, 'etut_admin_mfa_required');
-    console.log('MFA browser verification passed: roles, abandoned setup, existing factor challenge and stale-session denial.');
+    await returningAdmin.getByRole('button', { name: 'İhlal olarak işaretle ve gizle' }).click();
+    const retry = returningAdmin.getByRole('button', { name: 'Tekrar dene', exact: true });
+    await retry.waitFor();
+    assert.equal(await evidence.count(), 0, 'An authoritative denial removes the loaded report evidence');
+    assert.equal(await returningAdmin.getByRole('region', { name: 'Üye tablosu' }).count(), 0);
+    await retry.click();
+    await returningAdmin.getByRole('heading', { name: 'İki adımlı doğrulama' }).waitFor();
+    assert.equal(await evidence.count(), 0);
+    await freshContext.close();
+    console.log('MFA browser verification passed: role checks, setup recovery, existing factor challenge and removal of revoked admin data.');
   } finally {
     try {
       await browser?.close();

@@ -57,4 +57,10 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 
 ## Sohbet bildirimlerini inceleme
 
-Proje yöneticileri bildirimleri Supabase SQL Editor’da `public.etut_chat_reports` tablosundan inceler. Mesaj metni gerektiğinde `message_id` üzerinden `public.etut_chat_messages.id` ile eşleştirilir. Bildirim inceleme akışı şu anda veritabanı üzerinden yürütülür.
+Yönetim paneli, iki adımlı doğrulamayı tamamlayan yöneticilere **Sohbet bildirimleri** bölümünü açar. Aynı mesaj için gelen bildirimler birleşir. İncelemede bildirilen mesaj, takma ad, oda ve bildirim sayısı görünür. Kararı veren yönetici ve işlem zamanı veritabanında kayıt altına alınır.
+
+**İhlal olarak işaretle ve gizle** kararı, mesajı mola sohbetinden çıkarır ve metni **İncelenen** listesinde saklar. **İşlem gerekmez** kararı sohbet görünümünü korur. İlk karar ve onu veren yönetici kayda geçer.
+
+`npm run test:mfa`, son TOTP faktörü kaldırıldığında açık bir yönetim oturumunun sonraki kararda reddedildiğini ve yüklenmiş bildirim metniyle üye listesinin ekrandan kalktığını sınar. Yeniden deneme yönetici rolünü ve doğrulamayı tekrar kontrol eder.
+
+Yayın için `20261207000100_etut_admin_mfa.sql`, `20261208000300_etut_chat_moderation.sql` ve `20261212000100_etut_hide_reviewed_chat.sql` göçlerini ad sırasıyla uygula. Test projesinde normal üyenin ve tek adımlı yönetici oturumunun bildirim listesini ve karar işlemini kullanamadığını doğrula. Tam doğrulamalı yöneticiyle bir mesajı gizle. Sonraki sohbet yenilemesinde mesajın hem gönderende hem diğer oda üyelerinde kalktığını ve yönetim panelinde inceleme kaydının açıldığını kontrol et.
