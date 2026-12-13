@@ -33,8 +33,23 @@
 - Profil ve yönetim ekranlarını yayımlamadan önce `20261203000200_etut_profiles.sql` ve `20261203000300_etut_admin.sql` göçlerini sırayla uygula. Eski bir doğrulanmış hesapla giriş yapıp profil tamamlama ekranını, yeni bir hesapla kullanıcı adı, yaş ve aydınlatma kaydını doğrula.
 - Canlı bir sitede arayüz güncellemesi hazır olduğunda `20261203000400_etut_room_access.sql` göçünü uygula. Böylece odaya ilişkin API ve Realtime erişimi e-postası doğrulanmış, profili tamamlanmış hesaplarla sınırlanır. Hesap onayı ve profil tamamlama bu erişim öncesinde kullanılabilir.
 - Yönetici atamasını Supabase SQL Editor üzerinden, açıkça seçilen doğrulanmış hesabın kimliğini `public.etut_admins` tablosuna ekleyerek yap. Normal üyenin `/yonetim` ekranındaki bilgileri okuyamadığını doğrula. Ayrı bir test üyesini engelle, aktif sandalyenin serbest kaldığını ve engelin kaldırılabildiğini kontrol et.
+- Yönetim panelini kullanıma açmadan önce Supabase Authentication ayarlarında TOTP kaydı ve doğrulamasının etkin olduğunu doğrula. `20261207000100_etut_admin_mfa.sql` göçü yönetim işlemlerine `aal2` oturumu ve geçerli TOTP faktörü şartı ekler. Yönetici hesabıyla ilk kurulumu güvenilir bir oturumda tamamla. Test projesinde normal üye ve `aal1` yönetici için dört yönetim isteğinin reddedildiğini, TOTP ile doğrulanmış yönetici için çalıştığını ve son doğrulanmış TOTP kaldırıldıktan sonra erişimin kesildiğini kontrol et.
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
+
+### Yönetici doğrulamasını sınama
+
+GitHub Actions, **Administrator MFA browser test** adımında her çekme isteği ve `main` güncellemesi için yönetici doğrulamasını geçici hizmetlerle sınar. Barındırılan test projesinde TOTP ayarlarını ve yönetici girişini ayrıca doğrula.
+
+Docker çalışırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:mfa` çalıştır.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm run test:mfa
+```
+
+Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth ve PostgREST hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. Oluşturduğu normal üye ve yönetici hesaplarıyla ilk kurulum, mevcut faktörle yeni oturum doğrulama ve yönetim API’sine erişim akışlarını sınar. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
 
 ## Uygulama API’si
 

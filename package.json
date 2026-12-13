@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
+    "test:mfa": "bash supabase/tests/mfa-local-stack.sh bash -c 'npm run build && node supabase/tests/mfa-browser.mjs'",
     "test:coverage": "vitest run --coverage",
     "test:db": "node supabase/tests/rooms.mjs && node supabase/tests/sessions.mjs && node supabase/tests/progress.mjs && node supabase/tests/playlist.mjs && node supabase/tests/profiles.mjs",
     "quality": "npm run lint && npm run typecheck && npm run test:coverage && npm run test:db && npm run build"
@@ -47,6 +48,7 @@
     "eslint": "^9.0.0",
     "eslint-config-next": "^16.0.0",
     "jsdom": "^31.0.1",
+    "playwright-core": "1.62.1",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.9.0",
     "vitest": "^4.0.0"

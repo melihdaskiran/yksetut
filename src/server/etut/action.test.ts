@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAction } from './action';
 
-const db = vi.hoisted(() => ({ auth: { getUser: vi.fn() }, rpc: vi.fn() }));
+const db = vi.hoisted(() => ({
+  auth: { getUser: vi.fn(), mfa: { getAuthenticatorAssuranceLevel: vi.fn() } },
+  rpc: vi.fn(),
+}));
 vi.mock('server-only', () => ({}));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => db }));
 
@@ -17,6 +20,7 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://etut.example.supabase.co');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'sb_publishable_test');
   db.auth.getUser.mockResolvedValue({ data: { user: { id: 'learner-1' } }, error: null });
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({ data: { currentLevel: 'aal1' }, error: null });
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -57,6 +61,24 @@ it('checks role before delivering any member data', async () => {
   const response = await runAction(request('{"p_search":"","p_offset":0}'), 'admin-members');
   expect(response.status).toBe(403);
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
+});
+
+it('rejects single-factor admin sessions before running a privileged RPC', async () => {
+  db.rpc.mockResolvedValueOnce({ data: true, error: null });
+  const response = await runAction(request(), 'admin-summary');
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_admin_mfa_required' } });
+  expect(db.auth.mfa.getAuthenticatorAssuranceLevel).toHaveBeenCalledWith('header.payload.signature');
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
+});
+
+it('runs an elevated admin request and respects updated database access', async () => {
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null })
+    .mockResolvedValueOnce({ data: null, error: { message: 'etut_admin_mfa_required' } });
+  const response = await runAction(request(), 'admin-summary');
+  expect(response.status).toBe(403);
+  expect(db.rpc).toHaveBeenNthCalledWith(2, 'etut_admin_summary', {});
 });
 
 it('returns uncached room data and withholds database error details', async () => {

@@ -66,6 +66,7 @@ const roomErrors: Readonly<Record<string, string>> = {
   etut_username_taken: 'Bu kullanıcı adı alınmış. Başka bir kullanıcı adı seç.',
   etut_member_banned: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
   etut_admin_required: 'Bu işlem için yönetici yetkisi gerekiyor.',
+  etut_admin_mfa_required: 'Yönetim panelini kullanmak için iki adımlı doğrulamayı tamamla.',
   etut_admin_protected: 'Yönetici hesapları engellenemez.',
   etut_admin_invalid_member: 'Üye bulunamadı.',
   etut_auth_required: 'Devam etmek için giriş yap.',
@@ -108,6 +109,7 @@ const authErrors: Readonly<Record<string, string>> = {
 };
 
 let gateway: RoomsGateway | undefined;
+let browserClient: SupabaseClient<RoomsDatabase> | undefined;
 
 function readConfiguration() {
   return getSupabaseConfig(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
@@ -117,14 +119,23 @@ export function isRoomsGatewayConfigured(): boolean {
   return readConfiguration() !== null;
 }
 
-export function getRoomsGateway(): RoomsGateway | null {
+export function getBrowserSupabaseClient(): SupabaseClient<RoomsDatabase> | null {
   if (typeof window === 'undefined') return null;
-  if (gateway) return gateway;
+  if (browserClient) return browserClient;
 
   const configuration = readConfiguration();
   if (!configuration) return null;
 
-  gateway = createRoomsGateway(createClient<RoomsDatabase>(configuration.url, configuration.key));
+  browserClient = createClient<RoomsDatabase>(configuration.url, configuration.key);
+  return browserClient;
+}
+
+export function getRoomsGateway(): RoomsGateway | null {
+  if (typeof window === 'undefined') return null;
+  if (gateway) return gateway;
+  const client = getBrowserSupabaseClient();
+  if (!client) return null;
+  gateway = createRoomsGateway(client);
   return gateway;
 }
 

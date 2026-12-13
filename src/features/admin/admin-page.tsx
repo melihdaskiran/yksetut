@@ -11,6 +11,8 @@ import { Input } from '@/components/ui/input';
 import { accessError } from '../rooms/access-error';
 import { getRoomsGateway } from '../rooms/rooms-gateway';
 import type { Account } from '../rooms/rooms-gateway';
+import { cancelAdminTotp, enrollAdminTotp, getAdminMfaState, verifyAdminTotp } from './admin-mfa-gateway';
+import { AdminMfaPanel } from './admin-mfa-panel';
 import type { AdminMember, AdminMembers, AdminSummary, ModerationEvent } from './admin-model';
 import './admin.css';
 
@@ -199,9 +201,12 @@ function AdminDashboard() {
   );
 }
 
+type AdminAccess = Awaited<ReturnType<typeof getAdminMfaState>> | { status: 'denied' };
+
 export function AdminPage() {
   const [account, setAccount] = useState<Account | null>();
-  const [access, setAccess] = useState<{ accountId: string; allowed: boolean }>();
+  const [access, setAccess] = useState<{ accountId: string; revision: number; state: AdminAccess }>();
+  const [revision, setRevision] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const accountId = account?.id;
@@ -224,7 +229,10 @@ export function AdminPage() {
     }, 0);
     const unsubscribe = gateway?.subscribeAccount(next => {
       authChanged = true;
-      if (active) setAccount(next);
+      if (active) {
+        setAccount(next);
+        setRevision(value => value + 1);
+      }
     });
     return () => { active = false; window.clearTimeout(scheduled); unsubscribe?.(); };
   }, [attempt]);
@@ -233,15 +241,30 @@ export function AdminPage() {
     const gateway = getRoomsGateway();
     if (!accountId || !gateway) return;
     let active = true;
-    void gateway.isAdmin().then(allowed => {
-      if (active) setAccess({ accountId, allowed });
-    }).catch(reason => {
+    const checkAccess = async () => {
+      const allowed = await gateway.isAdmin();
+      if (!active) return;
+      const state: AdminAccess = allowed ? await getAdminMfaState() : { status: 'denied' };
+      if (active) {
+        setError('');
+        setAccess({ accountId, revision, state });
+      }
+    };
+    void checkAccess().catch(reason => {
       if (active) setError(accessError(reason, 'Yetki kontrol edilemedi.'));
     });
     return () => { active = false; };
-  }, [accountId, attempt]);
+  }, [accountId, attempt, revision]);
 
-  const current = accountId && access?.accountId === accountId ? access : undefined;
+  const sameAccount = accountId && access?.accountId === accountId ? access : undefined;
+  // Returning from an authenticator app can re-emit the current session.
+  const completingMfa = sameAccount?.state.status === 'challenge' || sameAccount?.state.status === 'missing';
+  const current = sameAccount?.revision === revision || completingMfa ? sameAccount?.state : undefined;
+
+  async function verify(factorId: string, code: string) {
+    await verifyAdminTotp(factorId, code);
+    setRevision(value => value + 1);
+  }
 
   return (
     <div className="admin-shell">
@@ -254,9 +277,18 @@ export function AdminPage() {
               <Button type="button" variant="secondary" onClick={() => { setError(''); setAttempt(value => value + 1); }}>Tekrar dene</Button>
             </CardContent>
           </Card>
-        ) : current?.allowed ? (
+        ) : current?.status === 'verified' ? (
           <AdminDashboard key={accountId} />
-        ) : account === null || current ? (
+        ) : current?.status === 'challenge' || current?.status === 'missing' ? (
+          <AdminMfaPanel
+            key={accountId}
+            factorId={current.status === 'challenge' ? current.factorId : undefined}
+            pendingFactorId={current.status === 'missing' ? current.pendingFactorId : undefined}
+            onEnroll={enrollAdminTotp}
+            onVerify={verify}
+            onCancel={cancelAdminTotp}
+          />
+        ) : account === null || current?.status === 'denied' ? (
           <Card className="admin-access-card">
             <CardContent>
               <h1>Yönetim</h1>
