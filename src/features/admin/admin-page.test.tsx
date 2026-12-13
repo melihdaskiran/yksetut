@@ -2,8 +2,9 @@
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AdminAccessDeniedError } from '../rooms/access-error';
 import { AdminPage } from './admin-page';
-import type { AdminMember, ChatReport, ChatReportStatus } from './admin-model';
+import type { AdminMember, ChatReport, ChatReportStatus, ModerationEvent } from './admin-model';
 
 const gateway = vi.hoisted(() => ({
   getAccount: vi.fn(),
@@ -176,4 +177,58 @@ it.each([
   await act(() => notifyAccount({ id: 'admin', email: 'admin@example.test' }));
   await screen.findByLabelText('Altı haneli doğrulama kodu');
   expect(screen.queryByText(pending.message)).toBeNull();
+});
+
+it.each([
+  { operation: 'listAdminChatReports', action: 'Bildirimleri yenile', code: 'etut_auth_required' },
+  { operation: 'reviewAdminChatReport', action: 'İhlal olarak işaretle ve gizle', code: 'etut_admin_mfa_required' },
+  { operation: 'getAdminSummary', action: 'Yenile', code: 'etut_admin_required' },
+  { operation: 'setMemberBan', action: 'member@example.test için erişimi engelle', code: 'etut_admin_required' },
+] as const)('closes restricted data when $operation denies access without an auth event', async ({ operation, action, code }) => {
+  const email = 'member@example.test';
+  const report: ChatReport = {
+    messageId: '00000000-0000-4000-8000-000000000001', message: 'Kapalı yönetim kanıtı',
+    sentAt: '2026-12-08T10:30:00Z', roomName: 'Etüt', senderLabel: 'Öğrenci', reporterCount: 1, review: null,
+  };
+  const member: AdminMember = {
+    id: 'member', email, username: 'ogrenci_17', createdAt: '2026-12-03T15:00:00Z',
+    verified: true, bannedAt: null, isAdmin: false,
+  };
+  const denied = new AdminAccessDeniedError(code, 'Yönetim erişimini tekrar doğrula.');
+  gateway.isAdmin.mockResolvedValue(true);
+  gateway.getAdminSummary.mockResolvedValue({
+    members: 2, verifiedMembers: 2, bannedMembers: 0, rooms: 1, occupiedSeats: 0, reports: 1,
+  });
+  gateway.getAdminMembers.mockResolvedValue({ total: 1, members: [member] });
+  gateway.getModerationLog.mockResolvedValue([]);
+  gateway.listAdminChatReports.mockResolvedValue({ reports: [report], nextCursor: null });
+
+  render(<AdminPage />);
+  await screen.findByText(email);
+  fireEvent.click(screen.getByRole('button', { name: 'Bildirimleri aç' }));
+  await screen.findByText(report.message);
+
+  const lateAudit = Promise.withResolvers<ModerationEvent[]>();
+  gateway.getModerationLog.mockReturnValueOnce(lateAudit.promise);
+  if (operation !== 'getAdminSummary') fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
+  gateway[operation].mockRejectedValueOnce(denied);
+  fireEvent.click(screen.getByRole('button', { name: action }));
+  await screen.findByText(denied.message);
+  await act(() => lateAudit.resolve([]));
+  expect(screen.queryByText(report.message)).toBeNull();
+  expect(screen.queryByText(email)).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Site istatistikleri' })).toBeNull();
+  expect(gateway.isAdmin).toHaveBeenCalledOnce();
+
+  const [notifyAccount] = gateway.subscribeAccount.mock.calls[0];
+  await act(() => notifyAccount({ id: 'admin', email: 'admin@example.test' }));
+  expect(screen.getByRole('alert').textContent).toBe(denied.message);
+  expect(gateway.isAdmin).toHaveBeenCalledOnce();
+
+  mfa.getAdminMfaState.mockResolvedValue({ status: 'challenge', factorId: 'existing-factor' });
+  fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
+  await screen.findByLabelText('Altı haneli doğrulama kodu');
+  expect(gateway.isAdmin).toHaveBeenCalledTimes(2);
+  expect(mfa.getAdminMfaState).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(report.message)).toBeNull();
 });

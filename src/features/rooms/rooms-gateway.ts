@@ -8,6 +8,7 @@ import type {
 } from '../admin/admin-model';
 import type { AccountProfile, ProfileInput } from '../auth/profile-model';
 import { getSupabaseConfig } from '../auth/supabase-config';
+import { AdminAccessDeniedError, isAdminAccessDeniedCode } from './access-error';
 import type { RoomInput } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
 import { actionPath } from './rooms-contract';
@@ -163,6 +164,12 @@ function toRoomError(code: string, fallback: string): Error {
   return new Error(Object.hasOwn(roomErrors, code) ? roomErrors[code] : fallback);
 }
 
+function checkAdminAccess(action: EtutAction, code: string) {
+  if (action.startsWith('etut_admin_') && isAdminAccessDeniedCode(code)) {
+    throw new AdminAccessDeniedError(code, roomErrors[code]);
+  }
+}
+
 function requireResult<T>(data: T | null, error: { message: string } | null, fallback: string): T {
   checkRoomError(error, fallback);
   if (data === null) throw new Error(fallback);
@@ -176,7 +183,10 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     action: Action, ...args: EtutFunctions[Action]['Args'] extends never ? [] : [EtutFunctions[Action]['Args']]
   ): Promise<{ data: EtutFunctions[Action]['Returns'] | null; error: { message: string } | null }> {
     const { data: sessionData, error } = await client.auth.getSession();
-    if (error || !sessionData.session) return { data: null, error: { message: 'etut_auth_required' } };
+    if (error || !sessionData.session) {
+      checkAdminAccess(action, 'etut_auth_required');
+      return { data: null, error: { message: 'etut_auth_required' } };
+    }
 
     const result = await fetch(actionPath(action), {
       method: 'POST',
@@ -191,7 +201,9 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     if (!result.headers.get('content-type')?.startsWith('application/json')) {
       return { data: null, error: { message: 'etut_api_unavailable' } };
     }
-    return result.json() as Promise<{ data: EtutFunctions[Action]['Returns'] | null; error: { message: string } | null }>;
+    const payload = await result.json() as { data: EtutFunctions[Action]['Returns'] | null; error: { message: string } | null };
+    if (payload.error) checkAdminAccess(action, payload.error.message);
+    return payload;
   }
 
   function subscribeRoomChanges(listener: () => void, roomId?: string) {

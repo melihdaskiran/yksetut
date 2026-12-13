@@ -168,6 +168,38 @@ describe('Supabase room gateway', () => {
       await expect(gateway.reviewAdminChatReport(messageId, 'violation'))
         .rejects.toThrow('Bildirim kararını kontrol edip tekrar dene.');
     });
+
+    it.each([
+      ['etut_auth_required', 'Devam etmek için giriş yap.'],
+      ['etut_admin_required', 'Bu işlem için yönetici yetkisi gerekiyor.'],
+      ['etut_admin_mfa_required', 'Yönetim panelini kullanmak için iki adımlı doğrulamayı tamamla.'],
+    ])('preserves the %s access denial from an admin action', async (code, message) => {
+      const gateway = await browserGateway();
+      const { AdminAccessDeniedError } = await import('./access-error');
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+      const result = gateway.reviewAdminChatReport(messageId, 'violation');
+      await expect(result).rejects.toBeInstanceOf(AdminAccessDeniedError);
+      await expect(result).rejects.toMatchObject({ code, message });
+    });
+
+    it('signals a missing session before making an admin request', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: null });
+
+      await expect(gateway.getAdminSummary()).rejects.toMatchObject({ name: 'AdminAccessDeniedError', code: 'etut_auth_required' });
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('keeps protected member errors scoped to the attempted action', async () => {
+      const gateway = await browserGateway();
+      const { AdminAccessDeniedError } = await import('./access-error');
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_admin_protected' } });
+
+      const result = gateway.setMemberBan(messageId, true);
+      await expect(result).rejects.not.toBeInstanceOf(AdminAccessDeniedError);
+      await expect(result).rejects.toThrow('Yönetici hesapları engellenemez.');
+    });
   });
 
   it('passes normalized playlist mutations and maps owner permission errors', async () => {

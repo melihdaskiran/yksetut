@@ -163,8 +163,24 @@ for (const [email, username] of [[admin, 'mfa_admin'], [learner, 'mfa_learner']]
 }
 JS
 )
-pg_local -v admin_id="$admin_id" <<'SQL'
+pg_local -v admin_id="$admin_id" -v learner_email="$ETUT_MFA_LEARNER_EMAIL" <<'SQL'
 insert into public.etut_admins(user_id) values (:'admin_id');
+
+with room as (
+  insert into public.etut_rooms (owner_id, name, subject, capacity, visibility, work_minutes, break_minutes)
+  values (:'admin_id', 'Moderasyon test odası', 'Matematik', 4, 'private', 25, 5)
+  returning id
+), started as (
+  insert into public.etut_room_rounds (room_id, round_number, started_at, work_minutes, break_minutes)
+  select id, 1, now(), 25, 5 from room
+  returning room_id, round_number
+), message as (
+  insert into public.etut_chat_messages (id, room_id, round_number, sender_id, body, created_at)
+  select gen_random_uuid(), started.room_id, started.round_number, learner.id, 'Yerel moderasyon test mesajı', now()
+  from started cross join auth.users as learner where learner.email = :'learner_email'
+  returning id
+)
+insert into public.etut_chat_reports (message_id, reporter_id) select id, :'admin_id' from message;
 SQL
 
 echo 'Local Auth and PostgREST are ready with two synthetic accounts.'

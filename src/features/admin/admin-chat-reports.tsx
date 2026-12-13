@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
-import { accessError } from '../rooms/access-error';
+import { accessError, AdminAccessDeniedError } from '../rooms/access-error';
 import { getRoomsGateway } from '../rooms/rooms-gateway';
 import type { ChatReport, ChatReportCursor, ChatReportDecision, ChatReports, ChatReportStatus } from './admin-model';
 import './admin-chat-reports.css';
@@ -64,7 +64,9 @@ function ReportItem({ report, busy, saving, onReview }: {
   );
 }
 
-function ReportQueue({ onClose }: { onClose: () => void }) {
+type AccessDeniedProps = { onAccessDenied: (error: AdminAccessDeniedError) => void };
+
+function ReportQueue({ onClose, onAccessDenied }: AccessDeniedProps & { onClose: () => void }) {
   const [query, setQuery] = useState(initialQuery);
   const [page, setPage] = useState<ChatReports | null>(null);
   const [loading, setLoading] = useState(true);
@@ -94,6 +96,11 @@ function ReportQueue({ onClose }: { onClose: () => void }) {
       const result = await gateway.listAdminChatReports(target.status, target.cursors.at(-1) ?? null);
       if (revision === readVersion.current) setPage(result);
     } catch (reason) {
+      if (!mounted.current) return;
+      if (reason instanceof AdminAccessDeniedError) {
+        onAccessDenied(reason);
+        return;
+      }
       if (revision === readVersion.current) {
         setPage(null);
         setLoadError(accessError(reason, 'Sohbet bildirimleri yüklenemedi.'));
@@ -101,7 +108,7 @@ function ReportQueue({ onClose }: { onClose: () => void }) {
     } finally {
       if (revision === readVersion.current) setLoading(false);
     }
-  }, []);
+  }, [onAccessDenied]);
 
   useEffect(() => {
     const scheduled = window.setTimeout(() => { void readPage(query); }, 0);
@@ -145,7 +152,10 @@ function ReportQueue({ onClose }: { onClose: () => void }) {
         await readPage(latestQuery.current);
       }
     } catch (reason) {
-      if (mounted.current && latestQuery.current === startedFrom) {
+      if (!mounted.current) return;
+      if (reason instanceof AdminAccessDeniedError) {
+        onAccessDenied(reason);
+      } else if (latestQuery.current === startedFrom) {
         setReviewError(accessError(reason, 'Bildirim incelenemedi. Tekrar dene.'));
       }
     } finally {
@@ -225,7 +235,7 @@ function ReportQueue({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function AdminChatReports() {
+export function AdminChatReports({ onAccessDenied }: AccessDeniedProps) {
   const headingId = useId();
   const [open, setOpen] = useState(false);
 
@@ -237,7 +247,7 @@ export function AdminChatReports() {
         </CardHeader>
         <CardContent className="admin-chat-reports-content">
           {open ? (
-            <ReportQueue onClose={() => setOpen(false)} />
+            <ReportQueue onClose={() => setOpen(false)} onAccessDenied={onAccessDenied} />
           ) : (
             <Button type="button" variant="outline" onClick={() => setOpen(true)}>Bildirimleri aç</Button>
           )}
