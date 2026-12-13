@@ -37,7 +37,9 @@
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
 
-### Yönetici doğrulamasını yerelde sınama
+### Yönetici doğrulamasını sınama
+
+GitHub Actions, **Administrator MFA browser test** adımında her çekme isteği ve `main` güncellemesi için yönetici doğrulamasını geçici hizmetlerle sınar. Barındırılan test projesinde TOTP ayarlarını ve yönetici girişini ayrıca doğrula.
 
 Docker çalışırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:mfa` çalıştır.
 
@@ -47,7 +49,7 @@ npx playwright-core install chromium
 npm run test:mfa
 ```
 
-Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth ve PostgREST hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. Oluşturduğu normal üye ve yönetici hesaplarıyla kurulum yeniden başlatma, kod doğrulama ve yönetim API’sine erişim akışlarını sınar. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
+Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth ve PostgREST hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. Oluşturduğu normal üye ve yönetici hesaplarıyla ilk kurulum, mevcut faktörle yeni oturum doğrulama ve yönetim API’sine erişim akışlarını sınar. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
 
 ## Uygulama API’si
 

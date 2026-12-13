@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 
 const resolve = createRequire(import.meta.url).resolve;
 const redactions = new Set();
+const totpPeriodMs = 30_000;
 
 function localOrigin(value, name) {
   const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(value ?? '');
@@ -42,7 +43,7 @@ function decodeBase32(encoded) {
 
 function timeCode(secret, now = Date.now()) {
   const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(now / 30_000)));
+  counter.writeBigUInt64BE(BigInt(Math.floor(now / totpPeriodMs)));
   const hash = createHmac('sha1', secret).update(counter).digest();
   const offset = hash.at(-1) & 15;
   return String((hash.readUInt32BE(offset) & 0x7fff_ffff) % 1_000_000).padStart(6, '0');
@@ -172,19 +173,19 @@ async function verifyMfa() {
     const pending = await enroll('Kurulumu yeniden başlat');
     assert.ok(typeof pending.id === 'string' && pending.id !== abandoned.id, 'Restart replaces the abandoned setup');
 
-    async function submit(code) {
+    async function submit(page, code) {
       redactions.add(code);
-      const verifying = admin.waitForResponse(response => response.url() === `${authOrigin}/auth/v1/factors/${pending.id}/verify` &&
+      const verifying = page.waitForResponse(response => response.url() === `${authOrigin}/auth/v1/factors/${pending.id}/verify` &&
         response.request().method() === 'POST');
-      await admin.getByLabel('Altı haneli doğrulama kodu').fill(code);
-      await admin.getByRole('button', { name: 'Doğrula', exact: true }).click();
+      await page.getByLabel('Altı haneli doğrulama kodu').fill(code);
+      await page.getByRole('button', { name: 'Doğrula', exact: true }).click();
       return verifying;
     }
 
     const now = Date.now();
-    const liveCodes = [-2, -1, 0, 1, 2].map(offset => timeCode(pending.secret, now + offset * 30_000));
+    const liveCodes = [-2, -1, 0, 1, 2].map(offset => timeCode(pending.secret, now + offset * totpPeriodMs));
     const wrongCode = ['000000', '000001', '000002', '000003', '000004', '000005'].find(code => !liveCodes.includes(code));
-    const wrong = await submit(wrongCode);
+    const wrong = await submit(admin, wrongCode);
     assert.ok(wrong.status() >= 400 && wrong.status() < 500, 'GoTrue rejects the wrong TOTP');
     assert.equal((await wrong.json()).code, 'mfa_verification_failed');
     const enrollmentAlert = admin.getByRole('region', { name: 'İki adımlı doğrulama' }).getByRole('alert');
@@ -192,7 +193,8 @@ async function verifyMfa() {
     assert.match(await enrollmentAlert.innerText(), /Kod doğrulanamadı/);
     await adminAction('summary', {}, initialToken, 403, 'etut_admin_mfa_required');
 
-    const correct = await submit(timeCode(pending.secret));
+    const enrolledAt = Date.now();
+    const correct = await submit(admin, timeCode(pending.secret, enrolledAt));
     assert.ok(correct.ok(), 'GoTrue verifies the current TOTP');
     const { access_token: elevatedToken } = await correct.json();
     assert.equal(assurance(elevatedToken), 'aal2');
@@ -206,6 +208,26 @@ async function verifyMfa() {
       assert.equal(summary.bannedMembers, Number(banned));
     }
 
+    const freshContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const returningAdmin = await freshContext.newPage();
+    returningAdmin.setDefaultTimeout(10_000);
+    const { token: freshToken } = await signedIn(returningAdmin, adminEmail);
+    await returningAdmin.getByLabel('Altı haneli doğrulama kodu').waitFor();
+    assert.equal(await returningAdmin.getByRole('region', { name: 'Site istatistikleri' }).count(), 0);
+    assert.equal(await returningAdmin.getByText('Kurulum anahtarını göster').count(), 0);
+    await expectDenied(freshToken, 'etut_admin_mfa_required');
+
+    // Wait for the next TOTP period so GoTrue can accept a new code for this factor.
+    const nextPeriod = (Math.floor(enrolledAt / totpPeriodMs) + 1) * totpPeriodMs;
+    await delay(Math.max(0, nextPeriod + 1_000 - Date.now()));
+    const reverified = await submit(returningAdmin, timeCode(pending.secret));
+    assert.ok(reverified.ok(), 'GoTrue verifies the registered factor in a fresh session');
+    const { access_token: freshElevatedToken } = await reverified.json();
+    assert.equal(assurance(freshElevatedToken), 'aal2');
+    await returningAdmin.getByRole('region', { name: 'Site istatistikleri' }).waitFor();
+    await adminAction('summary', {}, freshElevatedToken, 200);
+    await freshContext.close();
+
     const headers = { apikey: apiKey, Authorization: `Bearer ${elevatedToken}` };
     const deletion = await fetch(`${authOrigin}/auth/v1/factors/${pending.id}`, {
       method: 'DELETE', headers, signal: AbortSignal.timeout(5_000),
@@ -218,7 +240,8 @@ async function verifyMfa() {
     assert.equal(direct.status, 400, 'PostgREST checks current TOTP factor even for an AAL2 token');
     assert.equal((await direct.json()).message, 'etut_admin_mfa_required');
     await expectDenied(elevatedToken, 'etut_admin_mfa_required');
-    console.log('MFA browser verification passed: roles, abandoned setup recovery, TOTP and stale-session denial.');
+    await expectDenied(freshElevatedToken, 'etut_admin_mfa_required');
+    console.log('MFA browser verification passed: roles, abandoned setup, existing factor challenge and stale-session denial.');
   } finally {
     try {
       await browser?.close();
