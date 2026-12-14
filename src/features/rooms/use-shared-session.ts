@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isRoomAccessDenied } from "./access-error";
-import type { RoomAccessDeniedError } from "./access-error";
+import type { RoomAccessDeniedError, RoomSessionScope } from "./access-error";
 import { getRoundState } from "./model";
 import { getRoomsGateway } from "./rooms-gateway";
 import type { ChatFeed, SharedRound } from "./rooms-gateway";
@@ -10,7 +10,6 @@ import { errorMessage } from "./use-room-directory";
 import { useRoomPlaylist } from "./use-room-playlist";
 import { useRoundProgress } from "./use-round-progress";
 
-type SessionScope = { roomId: string; revoked: boolean };
 type OnAccessLost = (roomId: string, error: RoomAccessDeniedError) => void;
 
 type RoundClock = {
@@ -47,8 +46,8 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
   const [chat, setChat] = useState<ChatSnapshot>();
   const clockVersion = useRef(0);
   const chatVersion = useRef(0);
-  const scopeRef = useRef<SessionScope | null>(null);
-  const startRequest = useRef<SessionScope | null>(null);
+  const scopeRef = useRef<RoomSessionScope | null>(null);
+  const startRequest = useRef<RoomSessionScope | null>(null);
   const accessLostListener = useRef(onAccessLost);
 
   const source = clock?.roomId === roomId ? clock : undefined;
@@ -60,8 +59,6 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
   const timer = round ? getRoundState(round.startedAt, now, round.workMinutes, round.breakMinutes) : null;
   const breakRound = round && timer?.phase === "break" ? round.round : null;
   const reviewRound = round && (timer?.phase === "break" || timer?.phase === "finished") ? round.round : null;
-  const music = useRoomPlaylist(roomId);
-  const { refresh: refreshPlaylist, invalidate: invalidatePlaylist } = music;
   const progress = useRoundProgress(roomId, reviewRound);
   const { refresh: refreshProgress, invalidate: invalidateProgress } = progress;
   const currentChat = chat?.roomId === roomId && chat.round === breakRound ? chat : undefined;
@@ -86,17 +83,19 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     chatVersion.current++;
   }, []);
 
-  const notifyAccessLost = useCallback((scope: SessionScope, error: unknown) => {
+  const notifyAccessLost = useCallback((scope: RoomSessionScope, error: unknown) => {
     const listener = accessLostListener.current;
     if (!listener || !isRoomAccessDenied(error)) return false;
 
     scope.revoked = true;
     invalidateReads();
     invalidateProgress();
-    invalidatePlaylist();
     listener(scope.roomId, error);
     return true;
-  }, [invalidateReads, invalidateProgress, invalidatePlaylist]);
+  }, [invalidateReads, invalidateProgress]);
+
+  const music = useRoomPlaylist(roomId, getSessionScope, notifyAccessLost);
+  const { refresh: refreshPlaylist, invalidate: invalidatePlaylist } = music;
 
   const refreshRound = useCallback(async () => {
     const gateway = getRoomsGateway();

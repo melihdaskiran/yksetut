@@ -2,6 +2,7 @@ const accountDenials = ['etut_member_banned', 'etut_email_unverified', 'etut_pro
 
 export type AccountAccessDeniedCode = (typeof accountDenials)[number];
 export type RoomAccessDeniedCode = AccountAccessDeniedCode | 'etut_room_not_found';
+export type RoomSessionScope = { roomId: string; revoked: boolean };
 
 export class RoomAccessDeniedError extends Error {
   constructor(readonly code: RoomAccessDeniedCode, message: string) {
