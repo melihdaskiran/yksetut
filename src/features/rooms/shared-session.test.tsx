@@ -121,6 +121,70 @@ it('retries a disconnected clock and keeps a refused start visible', async () =>
   expect(result.current.starting).toBe(false);
 });
 
+it('resynchronizes immediately on reconnect and ignores a delayed pre-reconnect clock', async () => {
+  const slowRead = Promise.withResolvers<SharedRound>();
+  gateway.getRound.mockRejectedValueOnce(new Error('Bağlantı kesildi.')).mockReturnValueOnce(slowRead.promise);
+  const { result, unmount } = renderHook(() => useSharedSession(roomId));
+  await flushRequests();
+  expect(result.current.error).toBe('Bağlantı kesildi.');
+
+  act(() => realtime());
+  const active = { ...waiting, round: 2, startedAt: epoch - 95_000 };
+  gateway.getRound.mockResolvedValueOnce(active);
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+
+  expect(gateway.getRound).toHaveBeenCalledTimes(3);
+  expect(result.current.round).toEqual(active);
+  expect(result.current.timer).toEqual({ phase: 'focus', remainingMs: 205_000 });
+  expect(result.current.error).toBeNull();
+
+  await act(async () => slowRead.resolve(waiting));
+  expect(result.current.round).toEqual(active);
+  expect(result.current.timer).toEqual({ phase: 'focus', remainingMs: 205_000 });
+
+  unmount();
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  expect(gateway.getRound).toHaveBeenCalledTimes(3);
+});
+
+it('resynchronizes when a cached page is restored and skips an ordinary pageshow', async () => {
+  const { result, unmount } = renderHook(() => useSharedSession(roomId));
+  await flushRequests();
+
+  await act(async () => { window.dispatchEvent(new PageTransitionEvent('pageshow')); });
+  expect(gateway.getRound).toHaveBeenCalledOnce();
+
+  const showCachedPage = () => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  gateway.getRound.mockResolvedValueOnce({ ...waiting, round: 4, startedAt: epoch - 25_000 });
+  await act(async () => { showCachedPage(); });
+  expect(gateway.getRound).toHaveBeenCalledTimes(2);
+  expect(result.current.round?.round).toBe(4);
+  expect(result.current.timer).toEqual({ phase: 'focus', remainingMs: 275_000 });
+
+  unmount();
+  await act(async () => { showCachedPage(); });
+  expect(gateway.getRound).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a confirmed newer round visible after a delayed start failure', async () => {
+  const start = Promise.withResolvers<SharedRound>();
+  gateway.startRound.mockReturnValueOnce(start.promise);
+  const { result } = renderHook(() => useSharedSession(roomId));
+  await flushRequests();
+
+  act(() => { void result.current.startRound(); });
+  const active = { ...waiting, round: 1, startedAt: epoch - 10_000 };
+  gateway.getRound.mockResolvedValue(active);
+  await act(async () => { realtime(); });
+  expect(result.current.round?.round).toBe(1);
+  expect(result.current.starting).toBe(true);
+
+  await act(async () => start.reject(new Error('Tur başlatma yanıtı alınamadı.')));
+  expect(result.current.timer).toEqual({ phase: 'focus', remainingMs: 290_000 });
+  expect(result.current.error).toBeNull();
+  expect(result.current.starting).toBe(false);
+});
+
 it('sends, reports and blocks with room scope and refreshes the feed', async () => {
   gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
   const { result } = renderHook(() => useSharedSession(roomId));
