@@ -309,6 +309,31 @@ it('keeps chat after a transient error and reports an authoritative chat denial'
   expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
 });
 
+it('revokes the shared room when only the playlist refresh reports lost access', async () => {
+  const track: RoomPlaylist['tracks'][number] = {
+    id: 'private-track', provider: 'youtube', mediaId: 'M7lc1UVf-VE', title: 'Özel oda müziği',
+  };
+  const selected = { ...emptyPlaylist, tracks: [track], selectedId: track.id, startedAt: epoch };
+  const lateRound = Promise.withResolvers<SharedRound>();
+  const accessLost = vi.fn();
+  const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
+  gateway.getPlaylist.mockResolvedValueOnce(selected);
+  const { result } = renderHook(() => useSharedSession(roomId, accessLost));
+  await flushRequests();
+  expect(result.current.music.playlist).toBe(selected);
+
+  gateway.getRound.mockReturnValueOnce(lateRound.promise);
+  gateway.getPlaylist.mockRejectedValueOnce(denial);
+  await act(async () => { realtime(); });
+  expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
+  expect(result.current.music.playlist).toBeNull();
+
+  await act(async () => lateRound.resolve({ ...waiting, round: 1, startedAt: epoch }));
+  expect(result.current.round).toBe(waiting);
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  expect(gateway.getPlaylist).toHaveBeenCalledTimes(2);
+});
+
 it('reports a denied start even if a poll ran while it was pending', async () => {
   const accessLost = vi.fn();
   const start = Promise.withResolvers<SharedRound>();
