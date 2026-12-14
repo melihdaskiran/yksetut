@@ -10,6 +10,7 @@ const round = { ...room, p_round: z.int().min(1).max(2_147_483_647) };
 const password = z.string().max(72).nullable();
 
 export const validators = {
+  etut_get_account_data: empty,
   etut_get_profile: empty,
   etut_complete_profile: z.strictObject({
     p_username: z.string().regex(/^[a-z0-9_]{3,24}$/),
