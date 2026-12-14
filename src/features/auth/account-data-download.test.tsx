@@ -109,10 +109,13 @@ describe('AccountDataDownload', () => {
 
     fireEvent.click(button);
     fireEvent.click(button);
-    expect(gateway.getAccountData).toHaveBeenCalledExactlyOnceWith(account.id);
+    expect(gateway.getAccountData).toHaveBeenCalledExactlyOnceWith(account.id, expect.any(AbortSignal));
+    const signal = gateway.getAccountData.mock.calls[0][1] as AbortSignal;
     expect(button.disabled).toBe(true);
     expect(screen.getByRole('status').textContent).toBe('Hesap verileri hazırlanıyor…');
 
+    act(() => gateway.emit({ ...account }));
+    expect(signal.aborted).toBe(false);
     await act(async () => request.resolve(summary));
     expect(click).toHaveBeenCalledOnce();
     expect(createUrl).toHaveBeenCalledOnce();
@@ -149,13 +152,15 @@ describe('AccountDataDownload', () => {
     vi.advanceTimersByTime(1_000);
   });
 
-  it('discards an in-flight export after sign-out even if the same account returns', async () => {
+  it('aborts and discards an in-flight export after sign-out even if the same account returns', async () => {
     const request = Promise.withResolvers<AccountData>();
     const gateway = mockGateway();
     gateway.getAccountData.mockReturnValueOnce(request.promise);
     render(<AccountDataDownload />);
     fireEvent.click(await screen.findByRole('button', { name: 'Verilerimi indir' }));
+    const signal = gateway.getAccountData.mock.calls[0][1] as AbortSignal;
     act(() => gateway.emit(null));
+    expect(signal.aborted).toBe(true);
     expect(screen.getByRole('link', { name: 'Giriş yap' })).toBeTruthy();
     act(() => gateway.emit(account));
 
@@ -165,19 +170,29 @@ describe('AccountDataDownload', () => {
     expect(screen.queryByText(/indirilmesi başlatıldı/)).toBeNull();
   });
 
-  it('discards late data after switching accounts or leaving the privacy page', async () => {
+  it('aborts and discards late data after switching accounts or leaving the privacy page', async () => {
     const first = Promise.withResolvers<AccountData>();
     const second = Promise.withResolvers<AccountData>();
     const gateway = mockGateway();
     gateway.getAccountData.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     const { unmount } = render(<AccountDataDownload />);
     fireEvent.click(await screen.findByRole('button', { name: 'Verilerimi indir' }));
+    const firstSignal = gateway.getAccountData.mock.calls[0][1] as AbortSignal;
     act(() => gateway.emit({ id: 'different-account', email: 'baska@example.test' }));
+    expect(firstSignal.aborted).toBe(true);
+
+    const button = screen.getByRole('button', { name: 'Verilerimi indir' }) as HTMLButtonElement;
+    fireEvent.click(button);
+    const [secondAccountId, secondSignal] = gateway.getAccountData.mock.calls[1] as [string, AbortSignal];
+    expect(secondAccountId).toBe('different-account');
+    expect(secondSignal).not.toBe(firstSignal);
+    expect(secondSignal.aborted).toBe(false);
+
     await act(async () => first.resolve(summary));
     expect(createUrl).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Verilerimi indir' }));
+    expect(button.disabled).toBe(true);
     unmount();
+    expect(secondSignal.aborted).toBe(true);
     await act(async () => second.resolve({ ...summary, email: 'baska@example.test' }));
     expect(gateway.unsubscribe).toHaveBeenCalledOnce();
     expect(createUrl).not.toHaveBeenCalled();

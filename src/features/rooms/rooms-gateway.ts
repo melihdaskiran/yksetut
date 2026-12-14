@@ -30,7 +30,7 @@ type RpcResult<Action extends EtutAction> = {
 
 export type RoomsGateway = {
   getAccount(): Promise<Account | null>;
-  getAccountData(expectedAccountId: string): Promise<AccountData>;
+  getAccountData(expectedAccountId: string, signal?: AbortSignal): Promise<AccountData>;
   subscribeAccount(listener: (account: Account | null) => void): () => void;
   authenticate(mode: AuthMode, email: string, password: string, inviteToken?: string | null, profile?: ProfileInput): Promise<'signed-in' | 'confirm-email'>;
   getProfile(): Promise<AccountProfile | null>;
@@ -175,7 +175,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
   }
 
   async function requestRpc<Action extends EtutAction>(
-    action: Action, accessToken: string, ...args: RpcArguments<Action>
+    action: Action, accessToken: string, args: RpcArguments<Action>, signal?: AbortSignal,
   ): Promise<RpcResult<Action>> {
     const result = await fetch(actionPath(action), {
       method: 'POST',
@@ -186,6 +186,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(args[0] ?? {}),
+      signal,
     });
     if (!result.headers.get('content-type')?.startsWith('application/json')) {
       return { data: null, error: { message: 'etut_api_unavailable' } };
@@ -196,7 +197,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
   async function rpc<Action extends EtutAction>(action: Action, ...args: RpcArguments<Action>): Promise<RpcResult<Action>> {
     const session = await currentSession();
     if (!session) return { data: null, error: { message: 'etut_auth_required' } };
-    return requestRpc(action, session.access_token, ...args);
+    return requestRpc(action, session.access_token, args);
   }
 
   function subscribeRoomChanges(listener: () => void, roomId?: string) {
@@ -226,12 +227,16 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return toAccount(data.user);
     },
 
-    async getAccountData(expectedAccountId) {
+    async getAccountData(expectedAccountId, signal) {
       // Shared session storage may change before the cross-tab auth notification arrives.
+      signal?.throwIfAborted();
       const session = await requireAccountSession(expectedAccountId);
-      const { data, error } = await requestRpc('etut_get_account_data', session.access_token);
+      signal?.throwIfAborted();
+      const { data, error } = await requestRpc('etut_get_account_data', session.access_token, [], signal);
+      signal?.throwIfAborted();
       const summary = requireResult(data, error, 'Kişisel veri özeti yüklenemedi. Tekrar dene.');
       await requireAccountSession(expectedAccountId);
+      signal?.throwIfAborted();
       return summary;
     },
 

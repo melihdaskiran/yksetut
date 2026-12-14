@@ -14,7 +14,7 @@ type Connection = {
   gateway: RoomsGateway;
   accountId?: string | null;
   revision: number;
-  downloading: boolean;
+  request?: AbortController;
 };
 
 function saveAccountSummary(data: AccountData) {
@@ -48,7 +48,7 @@ export function AccountDataDownload() {
       return () => window.clearTimeout(timer);
     }
 
-    const connection: Connection = { gateway, revision: 0, downloading: false };
+    const connection: Connection = { gateway, revision: 0 };
     activeConnection.current = connection;
     let accountChanged = false;
 
@@ -56,7 +56,8 @@ export function AccountDataDownload() {
       if (activeConnection.current !== connection || connection.accountId === accountId) return;
       connection.accountId = accountId;
       connection.revision++;
-      connection.downloading = false;
+      connection.request?.abort();
+      connection.request = undefined;
       setDownload('idle');
       setSession(accountId ? 'signed-in' : 'signed-out');
     }
@@ -73,30 +74,33 @@ export function AccountDataDownload() {
 
     return () => {
       activeConnection.current = null;
+      connection.request?.abort();
       unsubscribe();
     };
   }, [attempt]);
 
   async function exportSummary() {
     const connection = activeConnection.current;
-    if (!connection?.accountId || connection.downloading) return;
+    if (!connection?.accountId || connection.request) return;
 
+    const request = new AbortController();
     const revision = connection.revision;
     const stillCurrent = () =>
-      section.current?.isConnected && activeConnection.current === connection && connection.revision === revision;
+      !request.signal.aborted && section.current?.isConnected &&
+      activeConnection.current === connection && connection.revision === revision;
 
-    connection.downloading = true;
+    connection.request = request;
     setDownload('preparing');
 
     try {
-      const data = await connection.gateway.getAccountData(connection.accountId);
+      const data = await connection.gateway.getAccountData(connection.accountId, request.signal);
       if (!stillCurrent()) return;
       saveAccountSummary(data);
       setDownload('started');
     } catch {
       if (stillCurrent()) setDownload('failed');
     } finally {
-      if (stillCurrent()) connection.downloading = false;
+      if (stillCurrent()) connection.request = undefined;
     }
   }
 

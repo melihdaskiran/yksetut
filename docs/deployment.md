@@ -35,6 +35,7 @@
 - Canlı bir sitede arayüz güncellemesi hazır olduğunda `20261203000400_etut_room_access.sql` göçünü uygula. Böylece odaya ilişkin API ve Realtime erişimi e-postası doğrulanmış, profili tamamlanmış hesaplarla sınırlanır. Hesap onayı ve profil tamamlama bu erişim öncesinde kullanılabilir.
 - Yönetici atamasını Supabase SQL Editor üzerinden, açıkça seçilen doğrulanmış hesabın kimliğini `public.etut_admins` tablosuna ekleyerek yap. Normal üyenin `/yonetim` ekranındaki bilgileri okuyamadığını doğrula. Ayrı bir test üyesini engelle, aktif sandalyenin serbest kaldığını ve engelin kaldırılabildiğini kontrol et.
 - Hesap özeti indirmeyi kayıt verisi temizliğiyle birlikte yayımlarken `20261209000100_etut_account_data.sql` ve `20261212000200_etut_signup_metadata_cleanup.sql` göçlerini bu sırayla uygula. `/gizlilik#hesap-verileri` bölümünde, mevcut bir hesapla ve e-postasını yeni doğrulayan bir hesapla ayrı ayrı JSON dosyası indir. Her dosyada oturumdaki hesabın profili, kaydedilmiş günlük hedefi ve son 100’e kadar tamamlanmış turu yer almalı. Oturumsuz API isteği `401` döndürmeli.
+- Hesap özeti hazırlanırken aynı tarayıcının başka bir sekmesinde çıkış yap. İlk sekme bekleyen indirme isteğini iptal etmeli, giriş bağlantısını göstermeli ve dosya oluşturmamalı.
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
 

@@ -161,6 +161,47 @@ describe('Supabase room gateway', () => {
       expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_account_data');
       expect(supabase.client.auth.getSession).toHaveBeenCalledTimes(2);
     });
+
+    it('does not start an export canceled during the first session read', async () => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const sessionRead = Promise.withResolvers<{ data: { session: typeof session }; error: null }>();
+      const fetchSummary = vi.fn();
+      vi.stubGlobal('fetch', fetchSummary);
+      supabase.client.auth.getSession.mockReturnValueOnce(sessionRead.promise);
+
+      const exportRequest = gateway.getAccountData(session.user.id, controller.signal);
+      controller.abort();
+      sessionRead.resolve({ data: { session }, error: null });
+
+      await expect(exportRequest).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchSummary).not.toHaveBeenCalled();
+    });
+
+    it('passes cancellation to fetch and discards an export completed after cancellation', async () => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const requestStarted = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchSummary = vi.fn(() => {
+        requestStarted.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal('fetch', fetchSummary);
+      supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session }, error: null });
+
+      const exportRequest = gateway.getAccountData(session.user.id, controller.signal);
+      await requestStarted.promise;
+      expect(fetchSummary).toHaveBeenCalledExactlyOnceWith('/api/etut/get-account-data', expect.objectContaining({
+        signal: controller.signal,
+        cache: 'no-store',
+      }));
+      controller.abort();
+      response.resolve(Response.json({ data: accountData, error: null }));
+
+      await expect(exportRequest).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    });
   });
 
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
