@@ -3,6 +3,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RoomAccessDeniedError } from './access-error';
+import type { RoomPlaylist } from './playlist-model';
 import type { RoundProgress, SharedRound } from './rooms-gateway';
 import { useSharedSession } from './use-shared-session';
 
@@ -14,6 +15,7 @@ const gateway = vi.hoisted(() => ({
   reportMessage: vi.fn(),
   setChatBlock: vi.fn(),
   subscribeSession: vi.fn(),
+  getPlaylist: vi.fn(),
   getRoundProgress: vi.fn(),
   completeRound: vi.fn(),
   reviewPeer: vi.fn(),
@@ -26,6 +28,7 @@ const epoch = 1_800_000_000_000;
 const durations = { workMinutes: 5, breakMinutes: 1 };
 const waiting: SharedRound = { ...durations, round: 0, serverNow: epoch, startedAt: null };
 const eligible: RoundProgress = { eligible: true, completed: false, minutes: 5, peers: [] };
+const emptyPlaylist: RoomPlaylist = { tracks: [], selectedId: null, startedAt: null, serverNow: epoch };
 
 let realtime: () => void;
 let releaseChannel: ReturnType<typeof vi.fn>;
@@ -42,6 +45,7 @@ beforeEach(() => {
   });
   gateway.getRound.mockResolvedValue(waiting);
   gateway.getChat.mockResolvedValue({ messages: [], blockedUsers: [] });
+  gateway.getPlaylist.mockResolvedValue(emptyPlaylist);
   gateway.getRoundProgress.mockResolvedValue(eligible);
 });
 
@@ -145,6 +149,30 @@ it('resynchronizes immediately on reconnect and ignores a delayed pre-reconnect 
   unmount();
   await act(async () => { window.dispatchEvent(new Event('online')); });
   expect(gateway.getRound).toHaveBeenCalledTimes(3);
+});
+
+it('uses the fresh music selection and its server time when a room reconnects', async () => {
+  const tracks: RoomPlaylist['tracks'] = [
+    { id: 'first', provider: 'youtube', mediaId: 'M7lc1UVf-VE', title: 'İlk parça' },
+    { id: 'second', provider: 'youtube', mediaId: 'dQw4w9WgXcQ', title: 'Güncel parça' },
+  ];
+  const first = { ...emptyPlaylist, tracks, selectedId: 'first', startedAt: epoch };
+  const next = { ...first, selectedId: 'second', startedAt: epoch + 30_000, serverNow: epoch + 42_000 };
+  const previousRead = Promise.withResolvers<RoomPlaylist>();
+  gateway.getPlaylist.mockResolvedValueOnce(first).mockReturnValueOnce(previousRead.promise).mockResolvedValueOnce(next);
+
+  const { result } = renderHook(() => useSharedSession(roomId));
+  await flushRequests();
+  expect(result.current.music.playlist).toBe(first);
+
+  act(() => { realtime(); });
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  await act(async () => { previousRead.resolve(first); });
+
+  expect(result.current.music.playlist).toBe(next);
+  expect(result.current.music.getStartSeconds()).toBe(12);
+  await advance(2_000);
+  expect(result.current.music.getStartSeconds()).toBe(14);
 });
 
 it('resynchronizes when a cached page is restored and skips an ordinary pageshow', async () => {
