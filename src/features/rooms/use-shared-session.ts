@@ -28,6 +28,7 @@ type ChatSnapshot = {
 };
 
 type ScopedError = { roomId: string; message: string };
+type StartError = ScopedError & { previousRound: number };
 
 const focusPollMs = 20_000;
 const breakPollMs = 5_000;
@@ -41,7 +42,7 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
   const [clock, setClock] = useState<RoundClock>();
   const [tick, setTick] = useState(0);
   const [clockError, setClockError] = useState<ScopedError>();
-  const [startError, setStartError] = useState<ScopedError>();
+  const [startError, setStartError] = useState<StartError>();
   const [startingRoom, setStartingRoom] = useState<string>();
   const [chat, setChat] = useState<ChatSnapshot>();
   const clockVersion = useRef(0);
@@ -52,6 +53,9 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
 
   const source = clock?.roomId === roomId ? clock : undefined;
   const round = source?.round;
+  const roundNumber = round?.round ?? 0;
+  const currentStartError = startError?.roomId === roomId && roundNumber <= startError.previousRound
+    ? startError.message : null;
   const now = source ? source.serverAtReceipt + Math.max(0, tick - source.receivedAt) : 0;
   const timer = round ? getRoundState(round.startedAt, now, round.workMinutes, round.breakMinutes) : null;
   const breakRound = round && timer?.phase === "break" ? round.round : null;
@@ -154,7 +158,12 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     function onVisible() {
       if (!document.hidden) synchronize();
     }
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) synchronize();
+    }
     window.addEventListener("focus", synchronize);
+    window.addEventListener("online", synchronize);
+    window.addEventListener("pageshow", onPageShow);
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
@@ -164,6 +173,8 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
       unsubscribe();
       window.clearInterval(poll);
       window.removeEventListener("focus", synchronize);
+      window.removeEventListener("online", synchronize);
+      window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [roomId, breakRound, getSessionScope, invalidateReads, invalidateProgress, invalidatePlaylist, refreshRound, refreshChat, refreshProgress, refreshPlaylist]);
@@ -197,7 +208,11 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     } catch (error) {
       if (getSessionScope() !== scope) return;
       if (notifyAccessLost(scope, error)) return;
-      setStartError({ roomId: scope.roomId, message: errorMessage(error, "Tur başlatılamadı.") });
+      setStartError({
+        roomId: scope.roomId,
+        previousRound: roundNumber,
+        message: errorMessage(error, "Tur başlatılamadı."),
+      });
       void refreshRound();
     } finally {
       if (startRequest.current === scope) {
@@ -234,7 +249,7 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
   return {
     round,
     timer,
-    error: startError?.roomId === roomId ? startError.message : (clockError?.roomId === roomId ? clockError.message : null),
+    error: currentStartError ?? (clockError?.roomId === roomId ? clockError.message : null),
     starting: startingRoom === roomId,
     startRound,
     refreshRound,
