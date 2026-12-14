@@ -182,8 +182,8 @@ export default function EtutApp() {
   const selectedDesk = publicRooms.findIndex((room) => room.id === selectedRoom?.id);
   const joinedDesk = publicRooms.findIndex((room) => room.id === joinedRoom?.id);
   const accessPending = directory.configured && directory.account === undefined;
-  const showingProgress = Boolean(directory.account && progressAccount === directory.account.id && !joinedRoom);
-  const canCreate = !profileBlocked && !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
+  const visibleProgressAccount = progressAccount === directory.account?.id && !joinedRoom ? progressAccount : null;
+  const canCreate = !profileBlocked && !joinedRoom && !visibleProgressAccount && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
     "--et-tone": theme.background,
     "--et-accent": theme.accent,
@@ -321,7 +321,7 @@ export default function EtutApp() {
                 <Link href="/yonetim"><Shield size={16} aria-hidden="true" /> Yönetim</Link>
               </Button>
             )}
-            {directory.account && !profileBlocked && !joinedRoom && !showingProgress && (
+            {directory.account && !profileBlocked && !joinedRoom && !visibleProgressAccount && (
               <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccount(directory.account?.id ?? null)}>
                 <Trophy size={16} aria-hidden="true" /> İlerleme
               </Button>
@@ -386,8 +386,8 @@ export default function EtutApp() {
             seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
           />
         </>
-      ) : showingProgress ? (
-        <ProgressView onClose={() => setProgressAccount(null)} />
+      ) : visibleProgressAccount ? (
+        <ProgressView key={visibleProgressAccount} accountId={visibleProgressAccount} onClose={() => setProgressAccount(null)} />
       ) : (
         <main className="etut-main">
           <header className="etut-heading">
