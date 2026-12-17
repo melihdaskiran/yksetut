@@ -36,3 +36,24 @@
   color: #c7c2da;
   line-height: 1.65;
 }
+
+.privacy-page .privacy-download {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.privacy-download-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .6rem .85rem;
+}
+
+.privacy-download-actions p {
+  margin: 0;
+  font-size: .875rem;
+}
+
+.privacy-download-actions .privacy-download-error {
+  color: #ffc3bc;
+}

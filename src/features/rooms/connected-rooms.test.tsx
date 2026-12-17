@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RoomAccessDeniedError } from './access-error';
+import { AccountAccessDeniedError, RoomAccessDeniedError } from './access-error';
 import type { RoomPlaylist } from './playlist-model';
 import type { Account, ConnectedRoom, ProgressSummary, RoomDirectory, RoomDirectoryCursors, RoomInvite } from './rooms-gateway';
 import EtutApp from './etut-app';
@@ -41,6 +41,15 @@ vi.mock('./rooms-gateway', () => ({
 
 const account: Account = { id: 'student', email: 'student@example.test' };
 const profile = { username: 'ogrenci_17', age: 17, noticeVersion: '2026-12-03', acknowledgedAt: '2026-12-03T15:00:00Z' };
+const progressSummary: ProgressSummary = {
+  targetMinutes: 60,
+  todayMinutes: 25,
+  weekStart: '2026-11-30',
+  myRank: 1,
+  myPoints: 12,
+  leaderboard: [{ rank: 1, label: 'Öğrenci AA', points: 12, isMe: true }],
+  feedback: [{ tag: 'helpful', count: 1 }],
+};
 const publicRoom: ConnectedRoom = {
   id: 'public-room',
   name: 'Matematik etüdü',
@@ -753,19 +762,10 @@ it('discards an in-flight private invite join after denial and still allows sign
 });
 
 it('opens personal progress, retries a failed load and shows the saved daily goal', async () => {
-  const summary: ProgressSummary = {
-    targetMinutes: 60,
-    todayMinutes: 25,
-    weekStart: '2026-11-30',
-    myRank: 1,
-    myPoints: 12,
-    leaderboard: [{ rank: 1, label: 'Öğrenci AA', points: 12, isMe: true }],
-    feedback: [{ tag: 'helpful', count: 1 }],
-  };
   gateway.getProgress
     .mockRejectedValueOnce(new Error('İlerlemen yüklenemedi.'))
-    .mockResolvedValue(summary);
-  gateway.setGoal.mockResolvedValue({ ...summary, targetMinutes: 45 });
+    .mockResolvedValue(progressSummary);
+  gateway.setGoal.mockResolvedValue({ ...progressSummary, targetMinutes: 45 });
   render(<EtutApp />);
 
   fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
@@ -773,13 +773,77 @@ it('opens personal progress, retries a failed load and shows the saved daily goa
   fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
   expect(await screen.findByRole('heading', { name: 'Haftalık sıralama' })).toBeTruthy();
 
+  const olderRefresh = Promise.withResolvers<ProgressSummary>();
+  gateway.getProgress.mockReturnValueOnce(olderRefresh.promise);
+  fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
+  const refreshSignal = gateway.getProgress.mock.lastCall?.[1] as AbortSignal;
+
   const goal = screen.getByRole('spinbutton', { name: 'Günlük hedef (dk)' });
   fireEvent.change(goal, { target: { value: '45' } });
   fireEvent.click(screen.getByRole('button', { name: 'Hedefi kaydet' }));
   await screen.findByText('Hedef güncellendi.');
-  expect(gateway.setGoal).toHaveBeenCalledWith(45);
+  expect(gateway.setGoal).toHaveBeenCalledWith(account.id, 45, expect.any(AbortSignal));
+  expect(refreshSignal.aborted).toBe(true);
+  await act(async () => { olderRefresh.resolve(progressSummary); });
   expect(screen.getByText('Hedefe 20 dk kaldı.')).toBeTruthy();
 
   fireEvent.click(screen.getByRole('button', { name: 'Geri dön' }));
   expect(screen.getByRole('heading', { name: 'Etüt salonu' })).toBeTruthy();
+});
+
+it('cancels the old progress requests when another account signs in', async () => {
+  const other: Account = { id: 'another-student', email: 'another@example.test' };
+  const pendingRead = Promise.withResolvers<ProgressSummary>();
+  const pendingWrite = Promise.withResolvers<ProgressSummary>();
+  gateway.getProgress.mockResolvedValueOnce(progressSummary).mockReturnValueOnce(pendingRead.promise);
+  gateway.setGoal.mockReturnValueOnce(pendingWrite.promise);
+  render(<EtutApp />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
+  const goal = await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Günlük hedef (dk)' });
+  fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
+  fireEvent.change(goal, { target: { value: '45' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Hedefi kaydet' }));
+  const readSignal = gateway.getProgress.mock.lastCall?.[1] as AbortSignal;
+  const writeSignal = gateway.setGoal.mock.lastCall?.[2] as AbortSignal;
+
+  act(() => authUpdate(other));
+  expect(await screen.findByRole('heading', { name: 'Etüt salonu' })).toBeTruthy();
+  expect(readSignal.aborted).toBe(true);
+  expect(writeSignal.aborted).toBe(true);
+  expect(screen.queryByRole('heading', { name: 'Haftalık sıralama' })).toBeNull();
+
+  gateway.getProgress.mockResolvedValueOnce({ ...progressSummary, targetMinutes: 95, todayMinutes: 5 });
+  fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
+  await screen.findByText('Hedefe 90 dk kaldı.');
+  expect(gateway.getProgress).toHaveBeenLastCalledWith(other.id, expect.any(AbortSignal));
+  await act(async () => {
+    pendingRead.resolve(progressSummary);
+    pendingWrite.resolve({ ...progressSummary, targetMinutes: 45 });
+  });
+  expect(screen.getByText('Hedefe 90 dk kaldı.')).toBeTruthy();
+  expect(screen.queryByText('Hedef güncellendi.')).toBeNull();
+});
+
+it('removes the summary and goal draft after confirmed access denial without an account event', async () => {
+  const pendingRead = Promise.withResolvers<ProgressSummary>();
+  gateway.getProgress.mockResolvedValueOnce(progressSummary).mockReturnValueOnce(pendingRead.promise);
+  gateway.setGoal.mockRejectedValueOnce(new AccountAccessDeniedError('İlerleme erişimin sona erdi.'));
+  render(<EtutApp />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
+  const goal = await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Günlük hedef (dk)' });
+  fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
+  const readSignal = gateway.getProgress.mock.lastCall?.[1] as AbortSignal;
+  fireEvent.change(goal, { target: { value: '99' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Hedefi kaydet' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('İlerleme erişimin sona erdi.');
+  expect(readSignal.aborted).toBe(true);
+  await act(async () => { pendingRead.resolve(progressSummary); });
+  expect(screen.queryByRole('heading', { name: 'Haftalık sıralama' })).toBeNull();
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+
+  gateway.getProgress.mockResolvedValueOnce(progressSummary);
+  fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
+  expect((await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Günlük hedef (dk)' })).value).toBe('60');
 });

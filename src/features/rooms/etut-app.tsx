@@ -209,8 +209,8 @@ export default function EtutApp() {
   const publicEmptyMessage = publicPages
     ? "Bu sayfada açık oda yok."
     : emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready);
-  const showingProgress = Boolean(salonAvailable && directory.account && progressAccount === directory.account.id && !joinedRoom);
-  const canCreate = salonAvailable && !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
+  const visibleProgressAccount = salonAvailable && progressAccount === directory.account?.id && !joinedRoom ? progressAccount : null;
+  const canCreate = salonAvailable && !joinedRoom && !visibleProgressAccount && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
     "--et-tone": theme.background,
     "--et-accent": theme.accent,
@@ -354,7 +354,7 @@ export default function EtutApp() {
                 <Link href="/yonetim"><Shield size={16} aria-hidden="true" /> Yönetim</Link>
               </Button>
             )}
-            {directory.account && salonAvailable && !joinedRoom && !showingProgress && (
+            {directory.account && salonAvailable && !joinedRoom && !visibleProgressAccount && (
               <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccount(directory.account?.id ?? null)}>
                 <Trophy size={16} aria-hidden="true" /> İlerleme
               </Button>
@@ -377,7 +377,7 @@ export default function EtutApp() {
           <button type="button" onClick={() => { void directory.refresh(); }}>Tekrar dene</button>
         </div>
       )}
-      {directory.roomAccessNotice && !joinedRoom && !showingProgress && (
+      {directory.roomAccessNotice && !joinedRoom && !visibleProgressAccount && (
         <p className="etut-notice" role="status">{directory.roomAccessNotice}</p>
       )}
       {inviteToken && !directory.configured && (
@@ -440,8 +440,8 @@ export default function EtutApp() {
             seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
           />
         </>
-      ) : showingProgress ? (
-        <ProgressView onClose={() => setProgressAccount(null)} />
+      ) : visibleProgressAccount ? (
+        <ProgressView key={visibleProgressAccount} accountId={visibleProgressAccount} onClose={() => setProgressAccount(null)} />
       ) : (
         <main className="etut-main">
           <header className="etut-heading">

@@ -12,7 +12,8 @@ const migrationNames = [
   '20261203000300_etut_admin.sql',
 ];
 const accessMigration = '20261203000400_etut_room_access.sql';
-const users = Array.from({ length: 6 }, (_, index) => '00000000-0000-4000-8000-00000000000' + (index + 1));
+const signupMetadataMigration = '20261212000200_etut_signup_metadata_cleanup.sql';
+const users = Array.from({ length: 7 }, (_, index) => '00000000-0000-4000-8000-00000000000' + (index + 1));
 const noticeVersion = '2026-12-03';
 const db = new PGlite({ extensions: { pgcrypto } });
 
@@ -26,10 +27,13 @@ async function rpc(name, ...args) {
   return (await db.query('select public.etut_' + name + '(' + parameters + ') as result', args)).rows[0].result;
 }
 
-async function register(index, metadata = null) {
+async function register(index, metadata = null, confirmed = false) {
   await db.exec('set role supabase_auth_admin');
-  await db.query('insert into auth.users (id, raw_user_meta_data) values ($1, $2::jsonb)', [
-    users[index], metadata === null ? null : JSON.stringify(metadata),
+  await db.query(`
+    insert into auth.users (id, raw_user_meta_data, email_confirmed_at)
+    values ($1, $2::jsonb, case when $3 then now() end)
+  `, [
+    users[index], metadata === null ? null : JSON.stringify(metadata), confirmed,
   ]);
 }
 
@@ -40,6 +44,19 @@ async function verify(index) {
 
 function registration(username, age, version = noticeVersion) {
   return { etut_profile: { username, age, noticeVersion: version } };
+}
+
+async function authMetadata(index) {
+  await db.exec('reset role');
+  const { rows } = await db.query('select raw_user_meta_data from auth.users where id = $1', [users[index]]);
+  return rows[0].raw_user_meta_data;
+}
+
+async function setAuthMetadata(index, metadata) {
+  await db.exec('set role supabase_auth_admin');
+  await db.query('update auth.users set raw_user_meta_data = $2::jsonb where id = $1', [
+    users[index], JSON.stringify(metadata),
+  ]);
 }
 
 function assertProfile(actual, username, age) {
@@ -63,7 +80,7 @@ try {
     grant usage on schema auth to authenticated, anon, supabase_auth_admin;
     grant execute on function auth.uid() to authenticated, anon;
     grant insert on auth.users to supabase_auth_admin;
-    grant select (id), update (email_confirmed_at) on auth.users to supabase_auth_admin;
+    grant select (id), update (email_confirmed_at, raw_user_meta_data) on auth.users to supabase_auth_admin;
     create publication supabase_realtime;
   `);
   await register(0);
@@ -140,29 +157,63 @@ try {
   assert.equal((await rpc('list_rooms')).length, 1);
   assert.deepEqual((await db.query('select seat from public.etut_room_members')).rows, []);
 
-  await register(1, {
+  const signupMetadata = {
     etut_profile: { username: ' Yeni_1 ', age: 1, noticeVersion, acknowledgedAt: '2000-01-01T00:00:00Z' },
-  });
+    unrelated: { etut_profile: 'nested provider data' },
+  };
+  const conflictingMetadata = { ...registration(' YENI_1 ', 16), unrelated: 'provider data' };
+  const unresolvedLegacyMetadata = registration('ogrenci_1', 19);
+  await register(1, signupMetadata);
   await register(2, { unrelated: { provider: 'legacy' } });
   await register(3);
-  await register(5, registration(' YENI_1 ', 16));
+  await register(5, conflictingMetadata);
+  await register(6, unresolvedLegacyMetadata, true);
   await db.exec('reset role');
+  await db.query('update auth.users set raw_user_meta_data = $2::jsonb where id = $1', [
+    users[0], JSON.stringify({ ...registration('ogrenci_1', 17), unrelated: { provider: 'legacy' } }),
+  ]);
+  await db.exec(readFileSync(new URL('../migrations/' + signupMetadataMigration, import.meta.url), 'utf8'));
   assert.deepEqual((await db.query('select user_id from public.etut_profiles where username = $1', ['yeni_1'])).rows, []);
+  assert.deepEqual(await authMetadata(0), { unrelated: { provider: 'legacy' } });
+  assert.deepEqual(await authMetadata(1), signupMetadata);
+  assert.deepEqual(await authMetadata(6), unresolvedLegacyMetadata);
+
+  await setAuthMetadata(0, { ...registration('ogrenci_1', 17), unrelated: { provider: 'updated' } });
+  assert.deepEqual(await authMetadata(0), { unrelated: { provider: 'updated' } });
+  const replayedSignupMetadata = { ...signupMetadata, provider_updated: true };
+  await setAuthMetadata(1, replayedSignupMetadata);
+  assert.deepEqual(await authMetadata(1), replayedSignupMetadata);
+  const replayedUnresolvedMetadata = { ...unresolvedLegacyMetadata, provider_updated: true };
+  await setAuthMetadata(6, replayedUnresolvedMetadata);
+  assert.deepEqual(await authMetadata(6), replayedUnresolvedMetadata);
+  await setAccount(0);
+  assert.deepEqual(await rpc('get_profile'), legacyProfile);
 
   await setAccount(1);
   assert.equal(await rpc('can_use_rooms'), false);
   await assert.rejects(rpc('get_profile'), /etut_email_unverified/);
   await assert.rejects(rpc('complete_profile', 'new_user', 17, noticeVersion), /etut_email_unverified/);
   await assert.rejects(rpc('list_rooms'), /etut_email_unverified/);
+  await assert.rejects(db.query('select public._etut_cleanup_signup_profile_metadata()'), /permission denied/);
+  await assert.rejects(db.query('select public._etut_guard_signup_profile_metadata()'), /permission denied/);
   assert.deepEqual((await db.query('select id from public.etut_rooms')).rows, []);
 
   await verify(1);
   await verify(2);
   await verify(3);
   await verify(5);
+  assert.deepEqual(await authMetadata(1), { unrelated: signupMetadata.unrelated, provider_updated: true });
+  assert.deepEqual(await authMetadata(2), { unrelated: { provider: 'legacy' } });
+  assert.equal(await authMetadata(3), null);
+  assert.deepEqual(await authMetadata(5), conflictingMetadata);
   await setAccount(5);
   assert.equal(await rpc('get_profile'), null);
   await assert.rejects(rpc('list_rooms'), /etut_profile_required/);
+  await assert.rejects(rpc('complete_profile', 'YENI_1', 16, noticeVersion), /etut_username_taken/);
+  assert.deepEqual(await authMetadata(5), conflictingMetadata);
+  await setAccount(5);
+  assertProfile(await rpc('complete_profile', 'diger_yeni', 16, noticeVersion), 'diger_yeni', 16);
+  assert.deepEqual(await authMetadata(5), { unrelated: conflictingMetadata.unrelated });
 
   await setAccount(1);
   const newProfile = await rpc('get_profile');
@@ -210,12 +261,8 @@ try {
   assert.deepEqual((await db.query('select id from auth.users where id = $1', [users[4]])).rows, []);
   assert.deepEqual((await db.query('select user_id from public.etut_profiles where user_id = $1', [users[4]])).rows, []);
 
-  await db.query('update auth.users set raw_user_meta_data = $2::jsonb where id = $1', [
-    users[3], JSON.stringify(registration('changed', 10)),
-  ]);
-  await db.query('update auth.users set raw_user_meta_data = $2::jsonb where id = $1', [
-    users[1], JSON.stringify(registration('changed', 10)),
-  ]);
+  await setAuthMetadata(3, registration('changed', 10));
+  await setAuthMetadata(1, registration('changed', 10));
   await setAccount(3);
   assert.equal(await rpc('get_profile'), null);
   await setAccount(1);
@@ -224,8 +271,8 @@ try {
   await db.exec('reset role');
   await db.query('delete from auth.users where id = $1', [users[1]]);
   assert.deepEqual((await db.query('select user_id from public.etut_profiles where user_id = $1', [users[1]])).rows, []);
-  await register(4, registration(' YENI_1 ', 16));
-  await verify(4);
+  await register(4, registration(' YENI_1 ', 16), true);
+  assert.deepEqual(await authMetadata(4), {});
   await setAccount(4);
   assertProfile(await rpc('get_profile'), 'yeni_1', 16);
 
@@ -267,6 +314,7 @@ try {
   assert.equal(await rpc('can_access'), false);
   assert.equal(await rpc('can_use_rooms'), false);
   await assert.rejects(rpc('get_profile'), /etut_member_banned/);
+  await assert.rejects(rpc('complete_profile', 'uyelik_3', 17, noticeVersion), /etut_member_banned/);
   await assert.rejects(rpc('list_rooms'), /etut_member_banned/);
   await assert.rejects(rpc('get_progress'), /etut_member_banned/);
   await assert.rejects(rpc('get_round', targetRoom.id), /etut_member_banned/);
@@ -286,7 +334,7 @@ try {
   await assert.rejects(rpc('get_round', targetRoom.id), /etut_room_not_found/);
   assert.equal((await rpc('get_invite', targetRoom.inviteToken)).id, targetRoom.id);
   assert.equal((await rpc('join_room', ...joinArgs)).mySeat, 2);
-  console.log('Profiles, verified administrator, access restrictions and moderation audit tests passed.');
+  console.log('Profiles, signup metadata cleanup, verified administrator, access restrictions and moderation audit tests passed.');
 } finally {
   await db.close();
 }

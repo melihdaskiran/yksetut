@@ -11,6 +11,7 @@ const password = z.string().max(72).nullable();
 const cursorDate = z.iso.datetime({ offset: true }).max(40).nullable();
 
 export const validators = {
+  etut_get_account_data: empty,
   etut_get_profile: empty,
   etut_complete_profile: z.strictObject({
     p_username: z.string().regex(/^[a-z0-9_]{3,24}$/),
