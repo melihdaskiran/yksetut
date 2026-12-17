@@ -23,6 +23,15 @@ export const validators = {
   etut_admin_members: z.strictObject({ p_search: z.string().max(160), p_offset: z.int().min(0).max(2_147_483_647) }),
   etut_admin_set_ban: z.strictObject({ p_user_id: id, p_banned: z.boolean() }),
   etut_admin_log: empty,
+  etut_admin_list_chat_reports: z.strictObject({
+    p_status: z.enum(['pending', 'reviewed']),
+    p_before_created_at: cursorDate,
+    p_before_id: id.nullable(),
+  }).refine(input => (input.p_before_created_at === null) === (input.p_before_id === null)),
+  etut_admin_review_chat_report: z.strictObject({
+    p_message_id: id,
+    p_decision: z.enum(['violation', 'no_action']),
+  }),
   etut_list_rooms: empty,
   etut_list_room_directory: z.strictObject({
     p_public_created_at: cursorDate,

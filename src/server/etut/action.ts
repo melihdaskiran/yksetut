@@ -9,7 +9,8 @@ import { getAction, validators } from './validation';
 
 const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
 const forbidden = new Set([
-  'etut_admin_required', 'etut_admin_protected', 'etut_member_banned', 'etut_profile_required', 'etut_email_unverified',
+  'etut_admin_required', 'etut_admin_protected', 'etut_admin_mfa_required',
+  'etut_member_banned', 'etut_profile_required', 'etut_email_unverified',
 ]);
 const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 
@@ -73,13 +74,21 @@ export async function runAction(request: Request, segment: string): Promise<Resp
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       global: { headers: { Authorization: authorization } },
     });
-    const auth = await db.auth.getUser(token);
-    if (auth.error || !auth.data.user) return reply(null, 'etut_auth_required', 401);
+    const adminAction = action.startsWith('etut_admin_');
+    const auth = adminAction
+      ? await db.auth.mfa.getAuthenticatorAssuranceLevel(token)
+      : await db.auth.getUser(token);
+    if (auth.error || !auth.data || ('user' in auth.data && !auth.data.user)) {
+      return reply(null, 'etut_auth_required', 401);
+    }
 
-    if (action.startsWith('etut_admin_')) {
+    if (adminAction) {
       const admin = await db.rpc('etut_is_admin');
       if (admin.error) return reply(null, 'etut_api_unavailable', 503);
       if (admin.data !== true) return reply(null, 'etut_admin_required', 403);
+      if (!('currentLevel' in auth.data) || auth.data.currentLevel !== 'aal2') {
+        return reply(null, 'etut_admin_mfa_required', 403);
+      }
     }
 
     const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);

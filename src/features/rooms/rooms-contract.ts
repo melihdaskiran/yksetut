@@ -1,4 +1,6 @@
-import type { AdminMembers, AdminSummary, ModerationEvent } from '../admin/admin-model';
+import type {
+  AdminMembers, AdminSummary, ChatReportDecision, ChatReportReview, ChatReports, ChatReportStatus, ModerationEvent,
+} from '../admin/admin-model';
 import type { AccountProfile } from '../auth/profile-model';
 import type { Room } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
@@ -87,6 +89,14 @@ export type RoomsDatabase = {
       etut_admin_members: { Args: { p_search: string; p_offset: number }; Returns: AdminMembers };
       etut_admin_set_ban: { Args: { p_user_id: string; p_banned: boolean }; Returns: null };
       etut_admin_log: { Args: never; Returns: ModerationEvent[] };
+      etut_admin_list_chat_reports: {
+        Args: { p_status: ChatReportStatus; p_before_created_at: string | null; p_before_id: string | null };
+        Returns: ChatReports;
+      };
+      etut_admin_review_chat_report: {
+        Args: { p_message_id: string; p_decision: ChatReportDecision };
+        Returns: ChatReportReview;
+      };
       etut_list_rooms: { Args: never; Returns: ConnectedRoom[] };
       etut_list_room_directory: {
         Args: {

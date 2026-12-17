@@ -26,3 +26,20 @@ export type ModerationEvent = {
   banned: boolean;
   occurredAt: string;
 };
+
+export type ChatReportDecision = 'violation' | 'no_action';
+export type ChatReportStatus = 'pending' | 'reviewed';
+export type ChatReportCursor = { createdAt: string; id: string };
+export type ChatReportReview = { decision: ChatReportDecision; reviewedAt: string };
+
+export type ChatReport = {
+  messageId: string;
+  message: string;
+  sentAt: string;
+  roomName: string;
+  senderLabel: string;
+  reporterCount: number;
+  review: ChatReportReview | null;
+};
+
+export type ChatReports = { reports: ChatReport[]; nextCursor: ChatReportCursor | null };

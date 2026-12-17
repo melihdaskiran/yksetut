@@ -37,12 +37,27 @@
 - `20261212000200_etut_signup_metadata_cleanup.sql` göçü, e-postası doğrulanmış ve profili kaydedilmiş hesaplardan geçici Supabase Auth kayıt kopyasını kaldırır. Test projesinde onay bekleyen hesabın geçici kayıt verisini koruduğunu, onay sonrası profilin görüntülenebildiğini ve yeni oturum açıldığında Auth yanıtında geçici kopyanın bulunmadığını doğrula. Kullanıcı adı, yaş ve aydınlatma kaydı ETÜT profilinde saklanır. Otomatik onay kullanılan testte ilk kayıt yanıtı ve oturum jetonu sağlayıcının kayıt anındaki kopyasını içerdi. Oturum yenileme, temizlenmiş Auth kaydını döndürdü.
 - Canlı bir sitede arayüz güncellemesi hazır olduğunda `20261203000400_etut_room_access.sql` göçünü uygula. Böylece odaya ilişkin API ve Realtime erişimi e-postası doğrulanmış, profili tamamlanmış hesaplarla sınırlanır. Hesap onayı ve profil tamamlama bu erişim öncesinde kullanılabilir.
 - Sayfalı salonu yayımlamadan önce `20261208000100_etut_room_directory.sql` göçünü uygula. Test projesinde açık ve özel listelerde 24 odayı geçen verilerle ileri ve geri geçişi kontrol et. Listelenen sayfanın dışında kalan aktif bir odaya yeniden girişte oturumun geri geldiğini doğrula.
-- Yönetici atamasını Supabase SQL Editor üzerinden, açıkça seçilen doğrulanmış hesabın kimliğini `public.etut_admins` tablosuna ekleyerek yap. Normal üyenin `/yonetim` ekranındaki bilgileri okuyamadığını doğrula. Özel odadaki test üyesini engelle ve odanın, sohbetin ve müziğin üyenin tarayıcısından kalktığını kontrol et. Engel kaldırıldığında üye salona dönebilmeli ve eski sandalyesine yeniden katılabilmeli.
+- Yönetici atamasını Supabase SQL Editor üzerinden, açıkça seçilen doğrulanmış hesabın kimliğini `public.etut_admins` tablosuna ekleyerek yap. Normal üyenin `/yonetim` ekranındaki bilgileri okuyamadığını doğrula. Özel odadaki test üyesini engelle ve odanın, sohbetin ve müziğin üyenin tarayıcısından kalktığını kontrol et. Engel kaldırıldığında üye salona dönebilmeli ve geçerli davetle özel odaya yeniden katılabilmeli.
+- Yönetim panelini kullanıma açmadan önce Supabase Authentication ayarlarında TOTP kaydı ve doğrulamasının etkin olduğunu doğrula. `20261207000100_etut_admin_mfa.sql` göçü yönetim işlemlerine `aal2` oturumu ve geçerli TOTP faktörü şartı ekler. Yönetici hesabıyla ilk kurulumu güvenilir bir oturumda tamamla. Test projesinde normal üye ve `aal1` yönetici için yönetim ve moderasyon isteklerinin reddedildiğini, TOTP ile doğrulanmış yönetici için çalıştığını ve son doğrulanmış TOTP kaldırıldıktan sonra erişimin kesildiğini kontrol et.
 - Hesap özeti indirmeyi kayıt verisi temizliğiyle birlikte yayımlarken `20261209000100_etut_account_data.sql` ve `20261212000200_etut_signup_metadata_cleanup.sql` göçlerini bu sırayla uygula. `/gizlilik#hesap-verileri` bölümünde, mevcut bir hesapla ve e-postasını yeni doğrulayan bir hesapla ayrı ayrı JSON dosyası indir. Her dosyada oturumdaki hesabın profili, kaydedilmiş günlük hedefi ve son 100’e kadar tamamlanmış turu yer almalı. Oturumsuz API isteği `401` döndürmeli.
 - Hesap özeti hazırlanırken aynı tarayıcının başka bir sekmesinde çıkış yap. İlk sekme bekleyen indirme isteğini iptal etmeli, giriş bağlantısını göstermeli ve dosya oluşturmamalı.
 - Bir hesapla **İlerleme** ekranını aç ve günlük hedefi kaydederken aynı tarayıcının başka sekmesinde farklı bir hesaba geç. Eski ekran kapanmalı. Yeni hesap, ilerleme ekranını açtığında kendi günlük hedefini ve güncel özetini görmeli.
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
+
+### Yönetici doğrulamasını sınama
+
+GitHub Actions, **Administrator MFA browser test** adımında her çekme isteği ve `main` güncellemesi için yönetici doğrulamasını geçici hizmetlerle sınar. Barındırılan test projesinde TOTP ayarlarını ve yönetici girişini ayrıca doğrula.
+
+Docker çalışırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:mfa` çalıştır.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm run test:mfa
+```
+
+Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth ve PostgREST hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. Oluşturduğu normal üye ve yönetici hesaplarıyla ilk kurulum, mevcut faktörle yeni oturum doğrulama ve yönetim API’sine erişim akışlarını sınar. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
 
 ## Uygulama API’si
 
@@ -56,4 +71,10 @@ Test projesinde özel oda davetini ayrı bir hesapta açıp katılım formunu be
 
 ## Sohbet bildirimlerini inceleme
 
-Proje yöneticileri bildirimleri Supabase SQL Editor’da `public.etut_chat_reports` tablosundan inceler. Mesaj metni gerektiğinde `message_id` üzerinden `public.etut_chat_messages.id` ile eşleştirilir. Bildirim inceleme akışı şu anda veritabanı üzerinden yürütülür.
+Yönetim paneli, iki adımlı doğrulamayı tamamlayan yöneticilere **Sohbet bildirimleri** bölümünü açar. Aynı mesaj için gelen bildirimler birleşir. İncelemede bildirilen mesaj, takma ad, oda ve bildirim sayısı görünür. Kararı veren yönetici ve işlem zamanı veritabanında kayıt altına alınır.
+
+**İhlal olarak işaretle ve gizle** kararı, mesajı mola sohbetinden çıkarır ve metni **İncelenen** listesinde saklar. **İşlem gerekmez** kararı sohbet görünümünü korur. İlk karar ve onu veren yönetici kayda geçer.
+
+`npm run test:mfa`, son TOTP faktörü kaldırıldığında açık bir yönetim oturumunun sonraki kararda reddedildiğini ve yüklenmiş bildirim metniyle üye listesinin ekrandan kalktığını sınar. Yeniden deneme yönetici rolünü ve doğrulamayı tekrar kontrol eder.
+
+Yayın için `20261207000100_etut_admin_mfa.sql`, `20261208000300_etut_chat_moderation.sql` ve `20261212000100_etut_hide_reviewed_chat.sql` göçlerini ad sırasıyla uygula. Test projesinde normal üyenin ve tek adımlı yönetici oturumunun bildirim listesini ve karar işlemini kullanamadığını doğrula. Tam doğrulamalı yöneticiyle bir mesajı gizle. Sonraki sohbet yenilemesinde mesajın hem gönderende hem diğer oda üyelerinde kalktığını ve yönetim panelinde inceleme kaydının açıldığını kontrol et.
