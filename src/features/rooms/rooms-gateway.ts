@@ -54,12 +54,12 @@ export type RoomsGateway = {
   updatePassword(password: string): Promise<void>;
   signOut(): Promise<void>;
   listRooms(): Promise<ConnectedRoom[]>;
-  listRoomDirectory(cursors: RoomDirectoryCursors): Promise<RoomDirectory>;
-  createRoom(input: RoomInput): Promise<ConnectedRoom>;
-  joinRoom(input: JoinRoomInput): Promise<ConnectedRoom>;
-  leaveRoom(roomId: string): Promise<void>;
-  getInvite(token: string): Promise<RoomInvite | null>;
-  rotateRoomInvite(roomId: string, expectedToken: string): Promise<string>;
+  listRoomDirectory(expectedAccountId: string, cursors: RoomDirectoryCursors): Promise<RoomDirectory>;
+  createRoom(expectedAccountId: string, input: RoomInput): Promise<ConnectedRoom>;
+  joinRoom(expectedAccountId: string, input: JoinRoomInput): Promise<ConnectedRoom>;
+  leaveRoom(expectedAccountId: string, roomId: string): Promise<void>;
+  getInvite(expectedAccountId: string, token: string): Promise<RoomInvite | null>;
+  rotateRoomInvite(expectedAccountId: string, roomId: string, expectedToken: string): Promise<string>;
   subscribeRooms(listener: () => void): () => void;
   getRound(roomId: string): Promise<SharedRound>;
   startRound(roomId: string): Promise<SharedRound>;
@@ -244,7 +244,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     return requestRpc(action, session.access_token, args);
   }
 
-  async function accountRpc<Action extends AccountAction>(
+  async function scopedRpc<Action extends EtutAction>(
     action: Action, accountId: string, args: RpcArguments<Action>, signal?: AbortSignal,
   ): Promise<RpcResult<Action>> {
     // Session storage may change before the cross-tab auth notification arrives.
@@ -253,10 +253,17 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     signal?.throwIfAborted();
     const result = await requestRpc(action, session.access_token, args, signal);
     signal?.throwIfAborted();
-    const { error } = result;
-    if (error && accountDenials.has(error.message)) throw new AccountAccessDeniedError(roomErrors[error.message]);
     await requireAccountSession(accountId);
     signal?.throwIfAborted();
+    return result;
+  }
+
+  async function accountRpc<Action extends AccountAction>(
+    action: Action, accountId: string, args: RpcArguments<Action>, signal?: AbortSignal,
+  ) {
+    const result = await scopedRpc(action, accountId, args, signal);
+    const { error } = result;
+    if (error && accountDenials.has(error.message)) throw new AccountAccessDeniedError(roomErrors[error.message]);
     return result;
   }
 
@@ -411,18 +418,18 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
     },
 
-    async listRoomDirectory({ publicCursor, privateCursor }) {
-      const { data, error } = await rpc('etut_list_room_directory', {
+    async listRoomDirectory(expectedAccountId, { publicCursor, privateCursor }) {
+      const { data, error } = await scopedRpc('etut_list_room_directory', expectedAccountId, [{
         p_public_created_at: publicCursor?.createdAt ?? null,
         p_public_id: publicCursor?.id ?? null,
         p_private_created_at: privateCursor?.createdAt ?? null,
         p_private_id: privateCursor?.id ?? null,
-      });
+      }]);
       return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
     },
 
-    async createRoom(input) {
-      const { data, error } = await rpc('etut_create_room', {
+    async createRoom(expectedAccountId, input) {
+      const { data, error } = await scopedRpc('etut_create_room', expectedAccountId, [{
         p_name: input.name.trim(),
         p_subject: input.subject.trim(),
         p_capacity: input.capacity,
@@ -430,42 +437,45 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
         p_work_minutes: input.workMinutes,
         p_break_minutes: input.breakMinutes,
         p_password: input.visibility === 'private' ? input.password || null : null,
-      });
+      }]);
       return requireResult(data, error, 'Oda oluşturulamadı. Tekrar dene.');
     },
 
-    async joinRoom(input) {
-      const { data, error } = await rpc('etut_join_room', {
+    async joinRoom(expectedAccountId, input) {
+      const { data, error } = await scopedRpc('etut_join_room', expectedAccountId, [{
         p_room_id: input.roomId ?? null,
         p_seat: input.seat ?? null,
         p_invite_token: input.inviteToken ?? null,
         p_password: input.password || null,
-      });
+      }]);
       const fallback = 'Odaya katılınamadı. Tekrar dene.';
       const result = requireResult(data, error, fallback);
       if ('error' in result) throw toRoomError(result.error, fallback);
       return result;
     },
 
-    async leaveRoom(roomId) {
-      const { error } = await rpc('etut_leave_room', { p_room_id: roomId });
+    async leaveRoom(expectedAccountId, roomId) {
+      const { error } = await scopedRpc('etut_leave_room', expectedAccountId, [{ p_room_id: roomId }]);
       checkRoomError(error, 'Odadan ayrılamadın. Tekrar dene.');
     },
 
-    async getInvite(token) {
-      const { data, error } = await rpc('etut_get_invite', { p_token: token });
+    async getInvite(expectedAccountId, token) {
+      const { data, error } = await scopedRpc('etut_get_invite', expectedAccountId, [{ p_token: token }]);
       checkRoomError(error, 'Davet bağlantısı kontrol edilemedi. Tekrar dene.');
       return data;
     },
 
-    async rotateRoomInvite(roomId, expectedToken) {
+    async rotateRoomInvite(expectedAccountId, roomId, expectedToken) {
       const fallback = 'Davet bağlantısı yenilenemedi. Tekrar dene.';
       if (!roomIdPattern.test(roomId) || !isRoomInviteToken(expectedToken)) throw new Error(fallback);
 
-      const result = await rpc('etut_rotate_room_invite', {
+      const result = await scopedRpc('etut_rotate_room_invite', expectedAccountId, [{
         p_room_id: roomId,
         p_expected_token: expectedToken,
-      }).catch(() => null);
+      }]).catch((error: unknown) => {
+        if (error instanceof AccountAccessDeniedError) throw error;
+        return null;
+      });
       checkRoomError(result?.error ?? null, fallback);
       if (!isRoomInviteToken(result?.data)) throw new Error(fallback);
       return result.data;

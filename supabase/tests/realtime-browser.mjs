@@ -186,12 +186,41 @@ async function verifyRealtime() {
     assert.ok(/^[0-9a-f]{48}$/.test(inviteToken), 'The owner receives a private room invitation');
     redactions.add(inviteToken);
     await owner.page.reload();
-    await owner.page.getByRole('heading', { name: roomName, level: 1, exact: true }).waitFor();
+    const ownerRoom = owner.page.getByRole('heading', { name: roomName, level: 1, exact: true });
+    await ownerRoom.waitFor();
     await owner.watch.waitForSubscription(roomId, 'Owner');
 
     const guest = await signIn(guestEmail);
     await guest.page.goto(`${appOrigin}/salon?davet=${inviteToken}`);
     const dialog = guest.page.getByRole('dialog', { name: 'Özel oda daveti' });
+    await dialog.getByRole('heading', { name: roomName, exact: true }).waitFor();
+    await dialog.getByLabel('Oda parolası').waitFor();
+    const guestContext = guest.page.context();
+    await guestContext.setOffline(true);
+    assert.equal(await guest.page.evaluate(() => navigator.onLine), false);
+
+    const beforeRotation = owner.watch.updates.length;
+    await owner.page.getByText('Davet bağlantısı', { exact: true }).click();
+    await owner.page.getByRole('button', { name: 'Bağlantıyı yenile', exact: true }).click();
+    await owner.page.getByRole('button', { name: 'Yeni bağlantı oluştur', exact: true }).click();
+    await owner.page.getByText('Davet bağlantısı yenilendi.', { exact: true }).waitFor();
+    const link = await owner.page.getByLabel('Özel oda davet bağlantısı').inputValue();
+    const renewedInvite = URL.parse(link);
+    const renewedToken = renewedInvite?.searchParams.get('davet');
+    assert.ok(renewedInvite?.origin === appOrigin && renewedInvite.pathname === '/salon' &&
+      renewedToken && /^[0-9a-f]{48}$/.test(renewedToken) && renewedToken !== inviteToken,
+    'The owner receives a distinct local invitation');
+    redactions.add(renewedToken);
+    await ownerRoom.waitFor();
+    await owner.watch.nextUpdate(roomId, beforeRotation, 'The owner did not receive the invite rotation update');
+
+    await guestContext.setOffline(false);
+    await dialog.waitFor({ state: 'detached' });
+    await guest.page.getByRole('alert').filter({ hasText: 'Bu davet bağlantısı geçersiz.' }).waitFor();
+    assert.equal(await guest.page.getByText(roomName, { exact: true }).count(), 0);
+
+    await guest.page.goto(renewedInvite.href);
+    await dialog.getByRole('heading', { name: roomName, exact: true }).waitFor();
     await dialog.getByLabel('Oda parolası').fill(roomPassword);
     const beforeJoin = owner.watch.updates.length;
     const joinedAt = performance.now();
@@ -201,6 +230,7 @@ async function verifyRealtime() {
     await guest.page.getByText('Başlamaya hazır', { exact: true }).waitFor();
     await guest.watch.waitForSubscription(roomId, 'Guest');
     await owner.watch.nextUpdate(roomId, beforeJoin, 'The owner did not receive the room join update');
+    console.log('Verified private invite rotation, stale form closure on reconnect, and joining with the same room password.');
 
     const ownerBeforeRound = owner.watch.updates.length;
     const guestBeforeRound = guest.watch.updates.length;

@@ -108,7 +108,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     const version = ++readVersion.current;
     const isLatest = () => currentScope.current === scope && version === readVersion.current;
     try {
-      const directory = await gateway.listRoomDirectory({
+      const directory = await gateway.listRoomDirectory(roomAccountId, {
         publicCursor: history.public.at(-1) ?? null,
         privateCursor: history.private.at(-1) ?? null,
       });
@@ -135,15 +135,22 @@ export function useRoomDirectory(inviteToken: string | null) {
       invalidate();
       inviteSync.current?.refresh();
     };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) revalidate();
+    };
     invalidate();
     const unsubscribe = gateway.subscribeRooms(invalidate);
     const poll = window.setInterval(revalidate, 30_000);
     window.addEventListener("focus", revalidate);
+    window.addEventListener("online", revalidate);
+    window.addEventListener("pageshow", restore);
     return () => {
       invalidateReads();
       unsubscribe();
       window.clearInterval(poll);
       window.removeEventListener("focus", revalidate);
+      window.removeEventListener("online", revalidate);
+      window.removeEventListener("pageshow", restore);
     };
   }, [roomAccountId, invalidateReads, refresh]);
 
@@ -167,7 +174,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     const refreshInvite: InviteSync["refresh"] = () => {
       if (!isCurrent() || expired) return;
       const version = ++inviteReadVersion;
-      void gateway.getInvite(token).then((invite) => {
+      void gateway.getInvite(inviteAccountId, token).then((invite) => {
         if (!isCurrent() || version !== inviteReadVersion) return;
         if (invite) setInviteSnapshot({ accountId: inviteAccountId, token, invite });
         else expire(token);
@@ -269,7 +276,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   async function runMutation<T>(
-    mutate: (gateway: RoomsGateway) => Promise<T>,
+    mutate: (gateway: RoomsGateway, accountId: string) => Promise<T>,
     apply: (result: T) => void,
     onSettled?: () => void,
   ) {
@@ -278,7 +285,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     if (!scope || scope.denied || scope.accountId !== roomAccountId) return;
     const isCurrent = () => currentScope.current === scope && version === mutationVersion.current;
     try {
-      const result = await mutate(requireGateway());
+      const result = await mutate(requireGateway(), scope.accountId);
       if (isCurrent()) apply(result);
     } catch (error) {
       if (!isCurrent()) return;
@@ -290,14 +297,14 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   function createRoom(input: RoomInput) {
-    return runMutation(gateway => gateway.createRoom(input), room => updateMembership(room, room));
+    return runMutation((gateway, accountId) => gateway.createRoom(accountId, input), room => updateMembership(room, room));
   }
 
-  function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[0]) {
-    return runMutation(async (gateway) => {
+  function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[1]) {
+    return runMutation(async (gateway, accountId) => {
       const invite = inviteSync.current;
       try {
-        return await gateway.joinRoom(join);
+        return await gateway.joinRoom(accountId, join);
       } catch (error) {
         if (join.inviteToken && isRoomAccessDenied(error) && error.code === "etut_room_not_found") {
           invite?.expire(join.inviteToken);
@@ -308,7 +315,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   function leaveRoom(room: ConnectedRoom) {
-    return runMutation(gateway => gateway.leaveRoom(room.id), () => {
+    return runMutation((gateway, accountId) => gateway.leaveRoom(accountId, room.id), () => {
       const occupiedSeats = room.occupiedSeats.filter((seat) => seat !== room.mySeat);
       updateMembership({ ...room, occupiedSeats, participants: occupiedSeats.length, mySeat: null }, null);
     });
@@ -321,7 +328,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     }
 
     return runMutation(
-      gateway => gateway.rotateRoomInvite(room.id, previousToken),
+      (gateway, accountId) => gateway.rotateRoomInvite(accountId, room.id, previousToken),
       (inviteToken) => {
         invalidateReads();
         setSnapshot((current) => {
