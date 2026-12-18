@@ -264,7 +264,7 @@ export function AdminPage() {
     if (!accountId || !gateway || lostAccess) return;
     let active = true;
     const checkAccess = async () => {
-      const allowed = await gateway.isAdmin();
+      const allowed = await gateway.isAdmin(accountId);
       if (!active) return;
       const state: AdminAccess = allowed ? await getAdminMfaState() : { status: 'denied' };
       if (active) {

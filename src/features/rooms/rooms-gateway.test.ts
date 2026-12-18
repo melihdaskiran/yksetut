@@ -304,6 +304,57 @@ describe('Supabase room gateway', () => {
     expect(isRoomAccessDenied(error)).toBe(false);
   });
 
+  describe('account-scoped profile and role', () => {
+    const input = { username: 'ogrenci', age: 17, noticeVersion: '2026-12-03' };
+    const profile = { ...input, acknowledgedAt: '2026-12-09T09:30:00.000001+00:00' };
+    const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+
+    it('reads a missing profile and saves the submitted details for the current account', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc
+        .mockResolvedValueOnce({ data: null, error: null })
+        .mockResolvedValueOnce({ data: profile, error: null })
+        .mockResolvedValueOnce({ data: false, error: null });
+
+      await expect(gateway.getProfile(studentSession.user.id)).resolves.toBeNull();
+      await expect(gateway.completeProfile(studentSession.user.id, input)).resolves.toEqual(profile);
+      await expect(gateway.isAdmin(studentSession.user.id)).resolves.toBe(false);
+      expect(supabase.client.rpc.mock.calls).toEqual([
+        ['etut_get_profile'],
+        ['etut_complete_profile', { p_username: input.username, p_age: input.age, p_notice_version: input.noticeVersion }],
+        ['etut_is_admin'],
+      ]);
+    });
+
+    it('keeps profile reads, writes and role checks from using a different account session', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+
+      const accountId = studentSession.user.id;
+      const denied = { name: 'AccountAccessDeniedError' };
+      await expect(gateway.getProfile(accountId)).rejects.toMatchObject(denied);
+      await expect(gateway.completeProfile(accountId, input)).rejects.toMatchObject(denied);
+      await expect(gateway.isAdmin(accountId)).rejects.toMatchObject(denied);
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('discards profile and role results after the active account changes', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession
+        .mockResolvedValueOnce({ data: { session: studentSession }, error: null })
+        .mockResolvedValueOnce({ data: { session: otherSession }, error: null })
+        .mockResolvedValueOnce({ data: { session: studentSession }, error: null })
+        .mockResolvedValueOnce({ data: { session: otherSession }, error: null });
+      supabase.client.rpc
+        .mockResolvedValueOnce({ data: profile, error: null })
+        .mockResolvedValueOnce({ data: true, error: null });
+
+      await expect(gateway.getProfile(studentSession.user.id)).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+      await expect(gateway.isAdmin(studentSession.user.id)).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+      expect(supabase.client.rpc.mock.calls).toEqual([['etut_get_profile'], ['etut_is_admin']]);
+    });
+  });
+
   describe('personal data summary', () => {
     const session = { access_token: 'test-access', user: { id: 'student' } };
     const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };

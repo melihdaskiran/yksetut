@@ -22,6 +22,13 @@ function required(name) {
   return value;
 }
 
+function checkEnforcedCsp(navigation, path) {
+  if (process.env.ETUT_CSP_MODE !== 'enforce') return;
+  const headers = navigation?.headers();
+  assert.match(headers?.['content-security-policy'] ?? '', /script-src [^;]*'nonce-[^']+'/, `Enforced CSP on ${path}`);
+  assert.equal(headers?.['content-security-policy-report-only'], undefined, `Report-only CSP is absent on ${path}`);
+}
+
 function decodeBase32(encoded) {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   const result = [];
@@ -78,6 +85,77 @@ async function stopApp(app) {
   if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL');
 }
 
+async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEmail, learnerEmail) {
+  const context = await browser.newContext({ acceptDownloads: true });
+  try {
+    const sessionPage = await context.newPage();
+    const exportPage = await context.newPage();
+    for (const page of [sessionPage, exportPage]) page.setDefaultTimeout(10_000);
+
+    await signedIn(sessionPage, adminEmail);
+    await sessionPage.goto(`${appOrigin}/salon`);
+    await exportPage.goto(`${appOrigin}/gizlilik#hesap-verileri`);
+    const section = exportPage.getByRole('region', { name: 'Hesap verisi özeti' });
+    const downloadButton = section.getByRole('button', { name: 'Verilerimi indir' });
+    const downloads = [];
+    exportPage.on('download', download => downloads.push(download));
+
+    const accountDataUrl = `${appOrigin}/api/etut/get-account-data`;
+    const upstreamExport = Promise.withResolvers();
+    const releaseExport = Promise.withResolvers();
+    let canceled = false;
+    await exportPage.route(accountDataUrl, async route => {
+      try {
+        const response = await route.fetch({ timeout: 5_000 });
+        upstreamExport.resolve(response);
+        await releaseExport.promise;
+        if (!canceled) await route.fulfill({ response });
+      } catch (error) {
+        upstreamExport.reject(error);
+      }
+    }, { times: 1 });
+
+    try {
+      const [response] = await Promise.all([
+        Promise.race([upstreamExport.promise, delay(10_000, undefined, { ref: false }).then(() => {
+          throw new Error('The fixture account export request was not captured.');
+        })]),
+        downloadButton.click(),
+      ]);
+      assert.ok(response.ok(), 'The first account has a valid export response in flight');
+      assert.ok((await response.json()).data?.email === adminEmail, 'The pending export contains the first account only');
+      await section.getByText('Hesap verileri hazırlanıyor…').waitFor();
+
+      const [failed] = await Promise.all([
+        exportPage.waitForEvent('requestfailed', { predicate: request => request.url() === accountDataUrl }),
+        sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).click(),
+        section.getByRole('link', { name: 'Giriş yap', exact: true }).waitFor(),
+      ]);
+      assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending export');
+      canceled = true;
+      assert.equal(downloads.length, 0, 'Sign-out prevents the old account download');
+    } finally {
+      releaseExport.resolve();
+    }
+
+    await signedIn(sessionPage, learnerEmail);
+    const [download] = await Promise.all([exportPage.waitForEvent('download'), downloadButton.click()]);
+    assert.equal(download.suggestedFilename(), 'etut-hesap-verileri.json');
+    const stream = await download.createReadStream();
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const content = Buffer.concat(chunks).toString('utf8');
+    const summary = JSON.parse(content);
+    assert.ok(summary.email === learnerEmail && summary.profile?.username === 'mfa_learner',
+      'The new session downloads only its own fixture account and profile');
+    assert.ok(!content.includes(adminEmail) && !content.includes('mfa_admin'), 'The old account is absent from the download');
+    assert.equal(downloads.length, 1, 'Only the new account creates a download in the original tab');
+    console.log('Account export browser verification passed: cross-tab sign-out cancels old data and the new session downloads its own summary.');
+  } finally {
+    await context.close();
+  }
+}
+
 async function verifyMfa() {
   const appOrigin = localOrigin(process.env.ETUT_MFA_APP_URL ?? 'http://127.0.0.1:3195', 'ETUT_MFA_APP_URL');
   const authOrigin = localOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL, 'NEXT_PUBLIC_SUPABASE_URL');
@@ -87,6 +165,8 @@ async function verifyMfa() {
   const password = required('ETUT_MFA_TEST_PASSWORD');
   redactions.add(apiKey);
   redactions.add(password);
+  redactions.add(adminEmail);
+  redactions.add(learnerEmail);
 
   const app = spawn(process.execPath, [resolve('next/dist/bin/next'), 'start', '--hostname', '127.0.0.1',
     '--port', appOrigin.split(':').at(-1)], { stdio: ['ignore', 'inherit', 'inherit'] });
@@ -107,12 +187,7 @@ async function verifyMfa() {
   }
 
   async function signedIn(page, email) {
-    const navigation = await page.goto(`${appOrigin}/giris`);
-    if (process.env.ETUT_CSP_MODE === 'enforce') {
-      const headers = navigation?.headers();
-      assert.match(headers?.['content-security-policy'] ?? '', /script-src [^;]*'nonce-[^']+'/);
-      assert.equal(headers?.['content-security-policy-report-only'], undefined);
-    }
+    checkEnforcedCsp(await page.goto(`${appOrigin}/giris`), '/giris');
     await page.getByLabel('E-posta', { exact: true }).fill(email);
     await page.getByLabel('Şifre', { exact: true }).fill(password);
     const login = page.waitForResponse(response => {
@@ -127,7 +202,7 @@ async function verifyMfa() {
     assert.ok(user?.email === email, 'The fixture signed in to the intended account');
     assert.equal(assurance(token), 'aal1');
     await page.waitForURL(`${appOrigin}/salon`);
-    await page.goto(`${appOrigin}/yonetim`);
+    checkEnforcedCsp(await page.goto(`${appOrigin}/yonetim`), '/yonetim');
     return { token, userId: user.id };
   }
 
@@ -182,7 +257,13 @@ async function verifyMfa() {
       await admin.getByRole('button', { name: buttonName, exact: true }).click();
       const response = await enrolling;
       assert.ok(response.ok(), 'GoTrue completes TOTP enrollment');
-      await admin.getByRole('img', { name: 'Doğrulama uygulaması için kurulum QR kodu' }).waitFor();
+      const qr = admin.getByRole('img', { name: 'Doğrulama uygulaması için kurulum QR kodu' });
+      const decoded = await qr.evaluate(async image => {
+        if (!(image instanceof HTMLImageElement)) return false;
+        await image.decode();
+        return image.naturalWidth > 0 && image.naturalHeight > 0;
+      });
+      assert.ok(decoded, 'Chromium decodes the GoTrue TOTP setup QR image');
       await admin.getByText('Kurulum anahtarını göster').click();
       const setupKey = await admin.locator('details code').textContent();
       assert.ok(setupKey, 'The browser shows the setup key');
@@ -275,6 +356,7 @@ async function verifyMfa() {
     assert.equal(await evidence.count(), 0);
     await freshContext.close();
     console.log('MFA browser verification passed: role checks, setup recovery, existing factor challenge and removal of revoked admin data.');
+    await verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEmail, learnerEmail);
   } finally {
     try {
       await browser?.close();

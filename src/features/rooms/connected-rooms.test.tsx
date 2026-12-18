@@ -173,7 +173,7 @@ it('lets an existing account complete its private profile before showing the sal
   fireEvent.click(screen.getByRole('checkbox', { name: /aydınlatma metnini okudum/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Kaydet ve salona geç' }));
   await screen.findByRole('heading', { name: 'Etüt salonu' });
-  expect(gateway.completeProfile).toHaveBeenCalledWith({
+  expect(gateway.completeProfile).toHaveBeenCalledWith(account.id, {
     username: profile.username, age: profile.age, noticeVersion: profile.noticeVersion,
   });
 });
