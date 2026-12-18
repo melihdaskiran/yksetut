@@ -45,19 +45,19 @@
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
 
-### Yönetici doğrulamasını sınama
+### Yönetici doğrulaması ve oda bildirimlerini sınama
 
-GitHub Actions, **Administrator MFA browser test** işinde yönetici doğrulamasını sıkı CSP altında geçici hizmetlerle sınar. İş, tüm veritabanı göçlerini sırayla uygular ve iki test hesabının kendi hesap özetini alabildiğini doğrular. Barındırılan test projesinde TOTP ayarlarını ve yönetici girişini ayrıca doğrula.
+GitHub Actions, **Administrator MFA browser test** işinde yönetici doğrulamasını ve özel oda bildirimlerini sıkı CSP altında sınar. İş, tüm veritabanı göçlerini sırayla uygular ve iki test hesabının kendi hesap özetini alabildiğini doğrular. PostgreSQL değişikliklerinin yetkili oda üyesine ulaştığını ve üyeliği biten hesaba sonraki güncellemenin gönderilmediğini kontrol eder. Barındırılan test projesinde TOTP ayarlarını, yönetici girişini ve Realtime bağlantısını ayrıca doğrula.
 
-Docker çalışırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:mfa` çalıştır.
+Docker ve `curl` hazırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:supabase-browser` çalıştır. Test, PostgreSQL’in WAL çözümleyicisini sabit bir sürümden indirir ve sağlama toplamını denetler.
 
 ```sh
 npm ci
 npx playwright-core install chromium
-ETUT_CSP_MODE=enforce npm run test:mfa
+npm run test:supabase-browser
 ```
 
-Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth ve PostgREST hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. Oluşturduğu normal üye ve yönetici hesaplarıyla ilk kurulum, mevcut faktörle yeni oturum doğrulama ve yönetim API’sine erişim akışlarını sınar. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
+Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth, PostgREST ve Realtime hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. İlk MFA kurulumu, mevcut faktörle giriş ve erişim iptali de aynı çalışmada sınanır. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
 
 ## Uygulama API’si
 

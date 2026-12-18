@@ -19,6 +19,8 @@ network="${prefix}-network"
 database="${prefix}-database"
 auth="${prefix}-auth"
 rest="${prefix}-rest"
+realtime="${prefix}-realtime"
+realtime_enabled=${ETUT_TEST_REALTIME:-0}
 gateway_pid=
 random_hex() {
   node -p 'require("node:crypto").randomBytes(32).toString("hex")'
@@ -33,9 +35,9 @@ cleanup() {
     kill "$gateway_pid" 2>/dev/null || true
     wait "$gateway_pid" 2>/dev/null || true
   fi
-  docker rm -f "$rest" "$auth" "$database" >/dev/null 2>&1 || true
+  docker rm -f "$realtime" "$rest" "$auth" "$database" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
-  rm -f -- "$fixture/gateway-url"
+  rm -f -- "$fixture/gateway-url" "$fixture/wal2json.tar.gz"
   rmdir -- "$fixture"
 }
 
@@ -47,13 +49,32 @@ pg_local() {
   docker exec -i "$database" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres "$@"
 }
 
+install_realtime_decoder() {
+  local source="$fixture/wal2json.tar.gz"
+  curl --fail --silent --show-error --location --retry 2 --max-time 30 \
+    'https://codeload.github.com/eulerto/wal2json/tar.gz/refs/tags/wal2json_2_6' --output "$source"
+  printf '%s  %s\n' '18b4bdec28c74a8fc98a11c72de38378a760327ef8e5e42e975b0029eb96ba0d' "$source" \
+    | sha256sum --check --status
+  docker cp "$source" "$database:/tmp/wal2json.tar.gz"
+  docker exec "$database" sh -ec '
+    apk add --no-cache --virtual .etut-realtime-build gcc make musl-dev
+    mkdir /tmp/etut-wal2json
+    tar -xzf /tmp/wal2json.tar.gz -C /tmp/etut-wal2json --strip-components=1
+    make --directory=/tmp/etut-wal2json with_llvm=no install
+    apk del .etut-realtime-build
+    rm -r /tmp/etut-wal2json /tmp/wal2json.tar.gz
+  '
+  pg_local -c "select pg_create_logical_replication_slot('etut_test_decoder', 'wal2json', true);" >/dev/null
+}
+
 wait_for_http() {
-  node --input-type=module - "$1" <<'JS'
-const url = process.argv[2];
+  node --input-type=module - "$1" "${2:-}" <<'JS'
+const [url, token] = process.argv.slice(2);
+const headers = token ? { Authorization: 'Bearer ' + token } : {};
 const deadline = Date.now() + 25_000;
 while (Date.now() < deadline) {
   try {
-    if ((await fetch(url, { signal: AbortSignal.timeout(1000) })).ok) process.exit(0);
+    if ((await fetch(url, { headers, signal: AbortSignal.timeout(1000) })).ok) process.exit(0);
   } catch {}
   await new Promise(resolve => setTimeout(resolve, 400));
 }
@@ -62,14 +83,24 @@ JS
 }
 
 docker network create "$network" >/dev/null
+postgres_options=()
+if [[ $realtime_enabled == 1 ]]; then
+  postgres_options=(-c wal_level=logical -c output_plugin_libraries=pgoutput,wal2json)
+fi
 docker run --detach --name "$database" --network "$network" \
   --tmpfs /var/lib/postgresql/data -e "POSTGRES_PASSWORD=$pg_password" \
-  postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 >/dev/null
+  postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 \
+  "${postgres_options[@]}" >/dev/null
 
 for (( attempt=0; attempt<30; ++attempt )); do
   if docker exec "$database" pg_isready -h 127.0.0.1 -U postgres -q; then break; fi
   sleep 1
 done
+
+if [[ $realtime_enabled == 1 ]]; then
+  # Supabase's Postgres Changes service uses the wal2json logical decoder.
+  install_realtime_decoder
+fi
 
 pg_local -v rest_password="$rest_password" <<'SQL'
 create schema auth;
@@ -107,6 +138,16 @@ docker run --detach --name "$auth" --network "$network" --publish 127.0.0.1::999
 auth_origin="http://$(docker port "$auth" 9999/tcp)"
 wait_for_http "$auth_origin/health"
 
+if [[ $realtime_enabled == 1 ]]; then
+  # The room migration adds its table to the publication when it already exists.
+  pg_local <<'SQL'
+create role service_role nologin;
+create schema _realtime;
+create schema realtime;
+create publication supabase_realtime;
+SQL
+fi
+
 for migration in supabase/migrations/*.sql; do
   pg_local < "$migration"
 done
@@ -120,15 +161,6 @@ docker run --detach --name "$rest" --network "$network" --publish 127.0.0.1::300
 rest_origin="http://$(docker port "$rest" 3000/tcp)"
 wait_for_http "$rest_origin/"
 
-node "$asset_dir/mfa-local-gateway.mjs" "$auth_origin" "$rest_origin" "$fixture/gateway-url" &
-gateway_pid=$!
-for (( attempt=0; attempt<25; ++attempt )); do
-  [[ -s $fixture/gateway-url ]] && break
-  sleep 0.2
-done
-
-export NEXT_PUBLIC_SUPABASE_URL
-NEXT_PUBLIC_SUPABASE_URL=$(cat "$fixture/gateway-url")
 export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$(ETUT_MFA_JWT_SECRET="$jwt_secret" node --input-type=module - <<'JS'
 import { createHmac } from 'node:crypto';
@@ -138,6 +170,32 @@ const body = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode(claims);
 console.log(body + '.' + createHmac('sha256', process.env.ETUT_MFA_JWT_SECRET).update(body).digest('base64url'));
 JS
 )
+
+realtime_origin=
+if [[ $realtime_enabled == 1 ]]; then
+  realtime_encryption_key=$(random_hex)
+  docker run --detach --name "$realtime" --network "$network" --publish 127.0.0.1::4000 \
+    -e PORT=4000 -e "DB_HOST=$database" -e DB_PORT=5432 -e DB_USER=postgres \
+    -e "DB_PASSWORD=$pg_password" -e DB_NAME=postgres \
+    -e 'DB_AFTER_CONNECT_QUERY=SET search_path TO _realtime' \
+    -e "DB_ENC_KEY=${realtime_encryption_key:0:16}" -e "API_JWT_SECRET=$jwt_secret" \
+    -e "SECRET_KEY_BASE=$(random_hex)" -e APP_NAME=realtime -e SEED_SELF_HOST=true \
+    -e ERL_AFLAGS='-proto_dist inet_tcp' -e RLIMIT_NOFILE=1024 -e CLUSTER_STRATEGIES= \
+    supabase/realtime:v2.34.47@sha256:4d2460cb6eb081b7cfec0e6b0af57f547497f60cf897621555303992d299f6e8 >/dev/null
+  realtime_origin="http://$(docker port "$realtime" 4000/tcp)"
+  wait_for_http "$realtime_origin/api/tenants/realtime-dev/health" "$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+  echo 'Local Realtime is ready.'
+fi
+
+node "$asset_dir/mfa-local-gateway.mjs" "$auth_origin" "$rest_origin" "$fixture/gateway-url" "$realtime_origin" &
+gateway_pid=$!
+for (( attempt=0; attempt<25; ++attempt )); do
+  [[ -s $fixture/gateway-url ]] && break
+  sleep 0.2
+done
+
+export NEXT_PUBLIC_SUPABASE_URL
+NEXT_PUBLIC_SUPABASE_URL=$(cat "$fixture/gateway-url")
 export ETUT_MFA_ADMIN_EMAIL=admin-mfa@example.com
 export ETUT_MFA_LEARNER_EMAIL=learner-mfa@example.com
 export ETUT_MFA_TEST_PASSWORD

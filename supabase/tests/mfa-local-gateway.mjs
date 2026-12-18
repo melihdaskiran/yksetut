@@ -1,9 +1,11 @@
 import { writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 
-const [auth, rest, urlFile] = process.argv.slice(2);
+const [auth, rest, urlFile, realtime] = process.argv.slice(2);
 const loopback = /^http:\/\/127\.0\.0\.1:[0-9]+$/;
-if (![auth, rest].every(url => loopback.test(url))) throw new Error('Expected local test service URLs.');
+if (![auth, rest].every(url => loopback.test(url)) || (realtime && !loopback.test(realtime))) {
+  throw new Error('Expected local test service URLs.');
+}
 
 const routes = new Map([['/auth/v1', auth], ['/rest/v1', rest]]);
 const server = createServer((incoming, outgoing) => {
@@ -46,6 +48,43 @@ const server = createServer((incoming, outgoing) => {
   }
   outgoing.writeHead(404).end();
 });
+
+if (realtime) {
+  server.on('upgrade', (incoming, browser, pending) => {
+    const url = URL.parse(incoming.url ?? '/', 'http://127.0.0.1');
+    const origin = incoming.headers.origin;
+    if (url?.pathname !== '/realtime/v1/websocket' || (origin && !loopback.test(origin))) {
+      browser.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      return;
+    }
+
+    const target = new URL('/socket/websocket' + url.search, realtime);
+    // Supabase Realtime resolves the tenant from the first label of the upstream host.
+    const headers = { ...incoming.headers, host: 'realtime-dev.supabase-realtime' };
+    const upstream = request(target, { headers });
+    upstream.on('upgrade', (response, socket, unread) => {
+      const lines = [`HTTP/1.1 ${response.statusCode} ${response.statusMessage}`];
+      for (let index = 0; index < response.rawHeaders.length; index += 2) {
+        lines.push(`${response.rawHeaders[index]}: ${response.rawHeaders[index + 1]}`);
+      }
+      browser.write(lines.join('\r\n') + '\r\n\r\n');
+      if (unread.length) browser.write(unread);
+      if (pending.length) socket.write(pending);
+      browser.pipe(socket).pipe(browser);
+      socket.on('error', () => browser.destroy());
+      socket.on('close', () => browser.destroy());
+      browser.on('close', () => socket.destroy());
+    });
+    upstream.on('response', response => {
+      response.resume();
+      browser.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+    });
+    upstream.on('error', () => browser.destroy());
+    browser.on('error', () => upstream.destroy());
+    browser.on('close', () => upstream.destroy());
+    upstream.end();
+  });
+}
 
 server.listen(0, '127.0.0.1', () => {
   writeFileSync(urlFile, 'http://127.0.0.1:' + server.address().port, { mode: 0o600 });

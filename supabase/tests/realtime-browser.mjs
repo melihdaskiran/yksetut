@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+
+const redactions = new Set();
+const roomName = 'Yerel Realtime etüdü';
+const roomPassword = 'Local-Room-Realtime-8';
+const trackName = 'Yerel Realtime parçası';
+const realtimeTimeout = 8_000;
+
+async function eventually(read, message, timeout = realtimeTimeout) {
+  const deadline = performance.now() + timeout;
+  while (performance.now() < deadline) {
+    const result = await read();
+    if (result) return result;
+    await delay(50);
+  }
+  throw new Error(message);
+}
+
+// Supabase supports the two Phoenix JSON serializers. Retain only the room
+// update identifier from incoming frames, and never log outgoing credentials.
+function phoenixMessage(payload) {
+  if (typeof payload !== 'string') return {};
+  const message = JSON.parse(payload);
+  if (!Array.isArray(message)) return message;
+  const [, ref, topic, event, body] = message;
+  return { ref, topic, event, payload: body };
+}
+
+function watchRoomChanges(page, socketOrigin) {
+  const connections = new Set();
+  const updates = [];
+  let postgresError = false;
+  page.on('websocket', socket => {
+    const url = new URL(socket.url());
+    if (url.origin !== socketOrigin || url.pathname !== '/realtime/v1/websocket') return;
+    const joins = new Map();
+    connections.add(joins);
+    socket.on('framesent', frame => {
+      const { ref, topic, event, payload } = phoenixMessage(frame.payload);
+      if (event === 'phx_leave') joins.delete(topic);
+      if (event !== 'phx_join') return;
+      const filter = payload?.config?.postgres_changes?.find(change =>
+        change.schema === 'public' && change.table === 'etut_rooms' && change.event === 'UPDATE')?.filter;
+      if (!filter?.startsWith('id=eq.')) return;
+      joins.set(topic, { ref, roomId: filter.slice('id=eq.'.length), acknowledged: false, streaming: false });
+    });
+    socket.on('framereceived', frame => {
+      const { ref, topic, event, payload } = phoenixMessage(frame.payload);
+      const join = joins.get(topic);
+      if (event === 'phx_reply' && join && join.ref === ref && payload?.status === 'ok') join.acknowledged = true;
+      if (event === 'system' && join && payload?.extension === 'postgres_changes') {
+        join.streaming = payload.status === 'ok';
+        postgresError ||= payload.status === 'error';
+      }
+      const row = payload?.data;
+      if (event === 'postgres_changes' && row?.schema === 'public' && row.table === 'etut_rooms' &&
+        row.type === 'UPDATE' && row.record?.id && row.record.updated_at) {
+        updates.push({ roomId: row.record.id, updatedAt: row.record.updated_at, scoped: join?.roomId === row.record.id });
+      }
+    });
+    socket.on('close', () => connections.delete(joins));
+  });
+
+  function watching(roomId) {
+    return [...connections].some(joins => [...joins.values()].some(join =>
+      join.roomId === roomId && join.acknowledged && join.streaming));
+  }
+
+  return {
+    updates,
+    watching,
+    async waitForSubscription(roomId, participant) {
+      try {
+        await eventually(() => watching(roomId), `${participant} room Postgres subscription was not ready`);
+      } catch (error) {
+        if (postgresError) throw new Error(`${participant} Realtime reported a Postgres subscription error`);
+        throw error;
+      }
+    },
+    nextUpdate: (roomId, from, message, updatedAt) => eventually(() => updates.slice(from).find(update =>
+      update.roomId === roomId && update.scoped && (updatedAt === undefined || update.updatedAt === updatedAt)), message),
+  };
+}
+
+async function startApp() {
+  const listener = createServer();
+  await once(listener.listen(0, '127.0.0.1'), 'listening');
+  const { port } = listener.address();
+  await new Promise(resolve => listener.close(resolve));
+  const appOrigin = `http://127.0.0.1:${port}`;
+  const resolve = createRequire(import.meta.url).resolve;
+  const app = spawn(process.execPath, [resolve('next/dist/bin/next'), 'start', '--hostname', '127.0.0.1',
+    '--port', String(port)], { stdio: ['ignore', 'inherit', 'inherit'] });
+  return { app, appOrigin };
+}
+
+async function stopApp(app) {
+  if (app.exitCode !== null || app.signalCode !== null) return;
+  const exited = once(app, 'exit');
+  app.kill('SIGTERM');
+  await Promise.race([exited, delay(3_000, undefined, { ref: false })]);
+  if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL');
+}
+
+async function verifyRealtime() {
+  const {
+    NEXT_PUBLIC_SUPABASE_URL: serviceUrl, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key,
+    ETUT_MFA_ADMIN_EMAIL: ownerEmail, ETUT_MFA_LEARNER_EMAIL: guestEmail, ETUT_MFA_TEST_PASSWORD: password,
+  } = process.env;
+  assert.equal(process.env.ETUT_CSP_MODE, 'enforce', 'Run the browser test with CSP enforcement');
+  assert.match(serviceUrl ?? '', /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/, 'Supabase must use a loopback fixture');
+  assert.ok(key && ownerEmail && guestEmail && password, 'The local Supabase fixture credentials are required');
+  for (const value of [key, password, roomPassword]) redactions.add(value);
+
+  const service = new URL(serviceUrl);
+  const socketOrigin = `ws://${service.host}`;
+  const { app, appOrigin } = await startApp();
+  let browser;
+
+  async function signIn(email) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 850 }, reducedMotion: 'reduce' });
+    page.setDefaultTimeout(10_000);
+    const watch = watchRoomChanges(page, socketOrigin);
+    const response = await page.goto(`${appOrigin}/giris`);
+    const headers = response?.headers();
+    const policy = headers?.['content-security-policy'] ?? '';
+    assert.match(policy, /script-src [^;]*'nonce-[^']+'/);
+    assert.ok(policy.split('; ').includes(`connect-src 'self' ${service.origin} ${socketOrigin}`),
+      'Enforced CSP permits the local Realtime WebSocket');
+    assert.equal(headers?.['content-security-policy-report-only'], undefined);
+
+    await page.getByLabel('E-posta', { exact: true }).fill(email);
+    await page.getByLabel('Şifre', { exact: true }).fill(password);
+    const login = page.waitForResponse(candidate => {
+      const url = new URL(candidate.url());
+      return url.origin === service.origin && url.pathname === '/auth/v1/token' &&
+        url.searchParams.get('grant_type') === 'password' && candidate.request().method() === 'POST';
+    });
+    await page.getByRole('button', { name: 'Giriş yap', exact: true }).click();
+    const auth = await login;
+    assert.ok(auth.ok(), 'Local GoTrue signs in the fixture account');
+    const { access_token: token, user } = await auth.json();
+    assert.ok(user?.email === email && typeof token === 'string', 'GoTrue returns the intended fixture session');
+    redactions.add(token);
+    await page.waitForURL(`${appOrigin}/salon`);
+    return { page, token, watch };
+  }
+
+  async function action(token, name, body) {
+    const response = await fetch(`${appOrigin}/api/etut/${name}`, {
+      method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    });
+    assert.equal(response.status, 200, `Normal room action ${name} succeeds`);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    const payload = await response.json();
+    assert.equal(payload.error, null);
+    return payload.data;
+  }
+
+  try {
+    await eventually(async () => {
+      if (app.exitCode !== null) throw new Error('Next.js exited before the Realtime test started');
+      try {
+        const response = await fetch(`${appOrigin}/giris`, { signal: AbortSignal.timeout(500) });
+        await response.body?.cancel();
+        return response.ok;
+      } catch {
+        return false;
+      }
+    }, 'The local Next.js listener did not become ready', 15_000);
+    browser = await chromium.launch({ executablePath: process.env.ETUT_CHROMIUM_PATH });
+
+    const owner = await signIn(ownerEmail);
+    const { id: roomId, inviteToken } = await action(owner.token, 'create-room', {
+      p_name: roomName, p_subject: 'Matematik', p_capacity: 4, p_visibility: 'private',
+      p_work_minutes: 25, p_break_minutes: 5, p_password: roomPassword,
+    });
+    assert.match(roomId, /^[0-9a-f-]{36}$/);
+    assert.ok(/^[0-9a-f]{48}$/.test(inviteToken), 'The owner receives a private room invitation');
+    redactions.add(inviteToken);
+    await owner.page.reload();
+    await owner.page.getByRole('heading', { name: roomName, level: 1, exact: true }).waitFor();
+    await owner.watch.waitForSubscription(roomId, 'Owner');
+
+    const guest = await signIn(guestEmail);
+    await guest.page.goto(`${appOrigin}/salon?davet=${inviteToken}`);
+    const dialog = guest.page.getByRole('dialog', { name: 'Özel oda daveti' });
+    await dialog.getByLabel('Oda parolası').fill(roomPassword);
+    const beforeJoin = owner.watch.updates.length;
+    const joinedAt = performance.now();
+    await dialog.getByRole('button', { name: 'Odaya katıl', exact: true }).click();
+    const guestRoom = guest.page.getByRole('heading', { name: roomName, level: 1, exact: true });
+    await guestRoom.waitFor();
+    await guest.page.getByText('Başlamaya hazır', { exact: true }).waitFor();
+    await guest.watch.waitForSubscription(roomId, 'Guest');
+    await owner.watch.nextUpdate(roomId, beforeJoin, 'The owner did not receive the room join update');
+
+    const ownerBeforeRound = owner.watch.updates.length;
+    const guestBeforeRound = guest.watch.updates.length;
+    const round = await action(owner.token, 'start-round', { p_room_id: roomId });
+    assert.equal(round.round, 1);
+    const roundUpdate = await owner.watch.nextUpdate(roomId, ownerBeforeRound, 'The owner did not receive the round update');
+    await guest.watch.nextUpdate(roomId, guestBeforeRound, 'The current guest did not receive the round update', roundUpdate.updatedAt);
+    await guest.page.getByText('Odaklanma', { exact: true }).waitFor({ timeout: realtimeTimeout });
+    assert.ok(performance.now() - joinedAt < 20_000, 'The guest clock changed before its first periodic sync');
+
+    const beforeLeave = owner.watch.updates.length;
+    await action(guest.token, 'leave-room', { p_room_id: roomId });
+    const leaveUpdate = await owner.watch.nextUpdate(roomId, beforeLeave, 'The owner did not receive the membership update');
+    const beforeTrack = owner.watch.updates.length;
+    await action(owner.token, 'add-track', {
+      p_room_id: roomId, p_provider: 'youtube', p_media_id: 'M7lc1UVf-VE', p_title: trackName,
+    });
+    const trackUpdate = await owner.watch.nextUpdate(roomId, beforeTrack, 'The owner did not receive the playlist update');
+    assert.notEqual(trackUpdate.updatedAt, leaveUpdate.updatedAt);
+    await owner.page.getByRole('link', { name: trackName, exact: true }).waitFor({ timeout: realtimeTimeout });
+
+    // The owner frame confirms delivery of the committed mutation. Give the
+    // remaining open guest subscription time to receive a frame if delivered.
+    await delay(1_000);
+    assert.ok(!guest.watch.updates.some(update => update.roomId === roomId &&
+      [leaveUpdate.updatedAt, trackUpdate.updatedAt].includes(update.updatedAt)),
+    'Private room updates must not reach the former guest on any topic');
+    assert.ok(guest.watch.watching(roomId), 'The guest remained subscribed through the delivery check');
+    assert.equal(await guest.page.getByRole('link', { name: trackName, exact: true }).count(), 0);
+    const directory = guest.page.waitForResponse(response =>
+      response.url() === `${appOrigin}/api/etut/list-room-directory` && response.ok());
+    await guest.page.reload();
+    const refreshedDirectory = await (await directory).json();
+    assert.equal(refreshedDirectory.data?.activeRoom, null, 'The refreshed directory has no active private room');
+    await guest.page.getByRole('heading', { name: 'Etüt salonu', exact: true }).waitFor();
+    assert.equal(await guestRoom.count(), 0, 'Refreshing clears the former guest’s active private room');
+    console.log('Verified private room Realtime, synchronized clock, and membership removal under enforced CSP.');
+  } finally {
+    try {
+      await browser?.close();
+    } finally {
+      await stopApp(app);
+    }
+  }
+}
+
+try {
+  await verifyRealtime();
+} catch (error) {
+  let message = error instanceof Error ? `${error.message}\n${error.stack?.split('\n').find(line =>
+    line.includes('realtime-browser.mjs:')) ?? ''}` : 'The local Realtime browser test failed';
+  for (const secret of redactions) message = message.replaceAll(secret, '[redacted]');
+  console.error(message.trim());
+  process.exitCode = 1;
+}
