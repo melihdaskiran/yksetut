@@ -47,14 +47,14 @@
 
 ### Yönetici doğrulamasını sınama
 
-GitHub Actions, **Administrator MFA browser test** adımında her çekme isteği ve `main` güncellemesi için yönetici doğrulamasını geçici hizmetlerle sınar. Barındırılan test projesinde TOTP ayarlarını ve yönetici girişini ayrıca doğrula.
+GitHub Actions, **Administrator MFA browser test** işinde yönetici doğrulamasını sıkı CSP altında geçici hizmetlerle sınar. İş, tüm veritabanı göçlerini sırayla uygular ve iki test hesabının kendi hesap özetini alabildiğini doğrular. Barındırılan test projesinde TOTP ayarlarını ve yönetici girişini ayrıca doğrula.
 
 Docker çalışırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:mfa` çalıştır.
 
 ```sh
 npm ci
 npx playwright-core install chromium
-npm run test:mfa
+ETUT_CSP_MODE=enforce npm run test:mfa
 ```
 
 Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth ve PostgREST hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. Oluşturduğu normal üye ve yönetici hesaplarıyla ilk kurulum, mevcut faktörle yeni oturum doğrulama ve yönetim API’sine erişim akışlarını sınar. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
@@ -68,6 +68,24 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 Test projesinde açık ve özel toplam beş oda açıp her birinden ayrıl. Altıncı istekte form değerleri korunmalı, salon listeleri ve aktif oda değişmemeli. Ayrı bir hesap kendi kotasıyla oda açabilmeli. Davet yenileme işlemi mevcut odanın oluşturulma zamanını değiştirmeden güncel bağlantıyı göstermeli.
 
 Test projesinde özel oda davetini ayrı bir hesapta açıp katılım formunu beklet. Oda sahibi bağlantıyı yenilediğinde ikinci sekmeye dön. Eski davet formu kapanmalı ve geçersiz bağlantı uyarısı görünmeli. Yeni davetle aynı oda parolası kullanılabilmeli. Odaya daha önce katılan hesabın koltuğu korunmalı.
+
+## İçerik güvenlik politikası
+
+- Üretim derlemesi varsayılan olarak `Content-Security-Policy-Report-Only` başlığını ekler. Yeni kuralların ihlallerini test tarayıcısının konsolundan izleyebilirsin. Mevcut çerçeve, form ve nesne kuralları `Content-Security-Policy` başlığında uygulanır.
+- Her sayfa yanıtı kendi betik anahtarıyla dinamik oluşturulur. Bu yanıtları CDN’de ortak önbelleğe alma. Supabase için izin verilen HTTPS ve WSS adresleri uygulamanın yapılandırmasından gelir. Özel çerçeve izni YouTube’un `youtube-nocookie.com` oynatıcısını kapsar.
+- Test projesinde üyelik, giriş, parola yenileme, salon, Realtime ve müzik akışlarında ihlal olmadığını doğruladıktan sonra ilgili Vercel ortamında `ETUT_CSP_MODE=enforce` ayarla ve yeni dağıtım oluştur. Bu değer sıkı politikayı uygulamaya alır. Tarayıcıda aynı akışları tekrar doğrula. Önizlemede Vercel araç çubuğu kullanılıyorsa politika uyumluluğunu araç çubuğu devre dışıyken sınayabilirsin.
+
+### İçerik güvenlik politikasını sınama
+
+GitHub Actions, **Content security policy browser test** işiyle çekme isteklerinde ve `main` güncellemelerinde aynı tarayıcı testini çalıştırır.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm run test:csp
+```
+
+Komut geçici bir Next.js üretim derlemesinde raporlama ve engelleme modlarını kontrol eder. HTML hata sayfası, statik görsel, oturum, oda ve WebSocket akışları yerel test hizmetiyle çalışır. Parola yenileme testi, kurtarma bağlantısının açılmasını ve yeni parolayla boş bir tarayıcı oturumunda giriş yapılmasını doğrular. İzin verilen YouTube çerçevesinde yerel test içeriği yüklenir. Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile çalıştırılabilir dosyayı seçebilirsin.
 
 ## Sohbet bildirimlerini inceleme
 

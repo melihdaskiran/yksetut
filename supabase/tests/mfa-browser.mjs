@@ -107,7 +107,12 @@ async function verifyMfa() {
   }
 
   async function signedIn(page, email) {
-    await page.goto(`${appOrigin}/giris`);
+    const navigation = await page.goto(`${appOrigin}/giris`);
+    if (process.env.ETUT_CSP_MODE === 'enforce') {
+      const headers = navigation?.headers();
+      assert.match(headers?.['content-security-policy'] ?? '', /script-src [^;]*'nonce-[^']+'/);
+      assert.equal(headers?.['content-security-policy-report-only'], undefined);
+    }
     await page.getByLabel('E-posta', { exact: true }).fill(email);
     await page.getByLabel('Şifre', { exact: true }).fill(password);
     const login = page.waitForResponse(response => {
@@ -126,6 +131,19 @@ async function verifyMfa() {
     return { token, userId: user.id };
   }
 
+  async function checkAccountSummary(email, token) {
+    const response = await fetch(`${appOrigin}/api/etut/get-account-data`, {
+      method: 'POST', body: '{}',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    const payload = await response.json();
+    assert.ok(payload.data?.email === email, 'Account summaries belong to the authenticated fixture account');
+    assert.equal(payload.error, null);
+  }
+
   try {
     await waitForApp(app, appOrigin);
     await adminAction('summary', {}, undefined, 401, 'etut_auth_required');
@@ -135,6 +153,7 @@ async function verifyMfa() {
     learner.setDefaultTimeout(10_000);
     const { token: learnerToken, userId: learnerId } = await signedIn(learner, learnerEmail);
     assert.ok(typeof learnerId === 'string' && learnerId.length === 36, 'Expected the fixture learner ID');
+    await checkAccountSummary(learnerEmail, learnerToken);
     const protectedActions = [
       ['summary', {}],
       ['members', { p_search: '', p_offset: 0 }],
@@ -153,6 +172,7 @@ async function verifyMfa() {
     const admin = await browser.newPage({ viewport: { width: 390, height: 844 } });
     admin.setDefaultTimeout(10_000);
     const { token: initialToken } = await signedIn(admin, adminEmail);
+    await checkAccountSummary(adminEmail, initialToken);
     await admin.getByRole('heading', { name: 'İki adımlı doğrulama' }).waitFor();
     await expectDenied(initialToken, 'etut_admin_mfa_required');
 
