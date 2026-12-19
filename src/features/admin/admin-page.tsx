@@ -229,6 +229,7 @@ export function AdminPage() {
   const [revision, setRevision] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
+  const accountScope = useRef<{ accountId: string } | null>(null);
   const accountId = account?.id;
   const sameAccount = accountId && access?.accountId === accountId ? access : undefined;
   const lostAccess = sameAccount?.state.status === 'revoked' ? sameAccount.state : undefined;
@@ -237,14 +238,22 @@ export function AdminPage() {
     const gateway = getRoomsGateway();
     let active = true;
     let authChanged = false;
+    function showAccount(next: Account | null) {
+      if (accountScope.current?.accountId !== next?.id) {
+        accountScope.current = next ? { accountId: next.id } : null;
+        setAccess(undefined);
+        setError('');
+      }
+      setAccount(next);
+    }
     const scheduled = window.setTimeout(() => {
       if (!active) return;
       if (!gateway) {
-        setAccount(null);
+        showAccount(null);
         return;
       }
       void gateway.getAccount().then(next => {
-        if (active && !authChanged) setAccount(next);
+        if (active && !authChanged) showAccount(next);
       }).catch(reason => {
         if (active && !authChanged) setError(accessError(reason, 'Oturum açılamadı.'));
       });
@@ -252,7 +261,7 @@ export function AdminPage() {
     const unsubscribe = gateway?.subscribeAccount(next => {
       authChanged = true;
       if (active) {
-        setAccount(next);
+        showAccount(next);
         setRevision(value => value + 1);
       }
     });
@@ -261,19 +270,21 @@ export function AdminPage() {
 
   useEffect(() => {
     const gateway = getRoomsGateway();
-    if (!accountId || !gateway || lostAccess) return;
+    const scope = accountScope.current;
+    if (!accountId || scope?.accountId !== accountId || !gateway || lostAccess) return;
     let active = true;
+    const isCurrent = () => active && accountScope.current === scope;
     const checkAccess = async () => {
       const allowed = await gateway.isAdmin(accountId);
-      if (!active) return;
-      const state: AdminAccess = allowed ? await getAdminMfaState() : { status: 'denied' };
-      if (active) {
+      if (!isCurrent()) return;
+      const state: AdminAccess = allowed ? await getAdminMfaState(accountId) : { status: 'denied' };
+      if (isCurrent()) {
         setError('');
         setAccess({ accountId, revision, state });
       }
     };
     void checkAccess().catch(reason => {
-      if (active) setError(accessError(reason, 'Yetki kontrol edilemedi.'));
+      if (isCurrent()) setError(accessError(reason, 'Yetki kontrol edilemedi.'));
     });
     return () => { active = false; };
   }, [accountId, attempt, lostAccess, revision]);
@@ -296,8 +307,10 @@ export function AdminPage() {
   }
 
   async function verify(factorId: string, code: string) {
-    await verifyAdminTotp(factorId, code);
-    setRevision(value => value + 1);
+    const scope = accountScope.current;
+    if (!scope || scope.accountId !== accountId) throw new Error('Yönetim erişimini yeniden doğrula.');
+    await verifyAdminTotp(scope.accountId, factorId, code);
+    if (accountScope.current === scope) setRevision(value => value + 1);
   }
 
   return (
@@ -313,14 +326,14 @@ export function AdminPage() {
           </Card>
         ) : accountId && current?.status === 'verified' ? (
           <AdminDashboard key={`${accountId}:${revision}`} accountId={accountId} onAccessDenied={onAccessDenied} />
-        ) : current?.status === 'challenge' || current?.status === 'missing' ? (
+        ) : accountId && (current?.status === 'challenge' || current?.status === 'missing') ? (
           <AdminMfaPanel
             key={accountId}
             factorId={current.status === 'challenge' ? current.factorId : undefined}
             pendingFactorId={current.status === 'missing' ? current.pendingFactorId : undefined}
-            onEnroll={enrollAdminTotp}
+            onEnroll={pendingFactorId => enrollAdminTotp(accountId, pendingFactorId)}
             onVerify={verify}
-            onCancel={cancelAdminTotp}
+            onCancel={factorId => cancelAdminTotp(accountId, factorId)}
           />
         ) : account === null || current?.status === 'denied' ? (
           <Card className="admin-access-card">

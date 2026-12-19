@@ -59,8 +59,8 @@ it('rechecks the privileged session after a code is verified before loading dash
   fireEvent.change(code, { target: { value: '012345' } });
   fireEvent.click(screen.getByRole('button', { name: 'Doğrula' }));
   await screen.findByText('Toplam üye');
-  expect(mfa.verifyAdminTotp).toHaveBeenCalledExactlyOnceWith('verified-factor', '012345');
-  expect(mfa.getAdminMfaState).toHaveBeenCalledTimes(2);
+  expect(mfa.verifyAdminTotp).toHaveBeenCalledExactlyOnceWith('admin', 'verified-factor', '012345');
+  expect(mfa.getAdminMfaState.mock.calls).toEqual([['admin'], ['admin']]);
   expect(gateway.getAdminSummary).toHaveBeenCalledExactlyOnceWith('admin');
   expect(gateway.getAdminMembers).toHaveBeenCalledExactlyOnceWith('admin', '', 0);
   expect(gateway.getModerationLog).toHaveBeenCalledExactlyOnceWith('admin');
@@ -92,12 +92,67 @@ it('offers an explicit restart for an abandoned setup and displays its replaceme
   expect(mfa.enrollAdminTotp).not.toHaveBeenCalled();
   fireEvent.click(restart);
   expect(await screen.findByText('TESTNEWBASE32KEY')).toBeTruthy();
-  expect(mfa.enrollAdminTotp).toHaveBeenCalledExactlyOnceWith('abandoned');
+  expect(mfa.enrollAdminTotp).toHaveBeenCalledExactlyOnceWith('admin', 'abandoned');
   expect(gateway.getAdminMembers).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
   expect(await screen.findByRole('button', { name: 'Doğrulamayı kur' })).toBeTruthy();
-  expect(mfa.cancelAdminTotp).toHaveBeenCalledExactlyOnceWith('replacement');
+  expect(mfa.cancelAdminTotp).toHaveBeenCalledExactlyOnceWith('admin', 'replacement');
+});
+
+it('discards an old enrollment after another administrator signs in', async () => {
+  const rejectedEnrollment = { factorId: 'previous-factor', secret: 'PREVIOUSKEY', qrCode: '' };
+  const nextEnrollment = { factorId: 'next-factor', secret: 'NEXTKEY', qrCode: '' };
+  const pendingEnrollment = Promise.withResolvers<typeof rejectedEnrollment>();
+  gateway.isAdmin.mockResolvedValue(true);
+  mfa.getAdminMfaState.mockResolvedValue({ status: 'missing' });
+  mfa.enrollAdminTotp.mockReturnValueOnce(pendingEnrollment.promise).mockResolvedValueOnce(nextEnrollment);
+
+  render(<AdminPage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Doğrulamayı kur' }));
+  expect(mfa.enrollAdminTotp).toHaveBeenCalledExactlyOnceWith('admin', undefined);
+
+  const [notifyAccount] = gateway.subscribeAccount.mock.calls[0];
+  const nextAccount = { id: 'other-admin', email: 'other-admin@example.test' };
+  await act(() => notifyAccount(nextAccount));
+  const nextSetup = await screen.findByRole('button', { name: 'Doğrulamayı kur' });
+  await act(() => pendingEnrollment.resolve(rejectedEnrollment));
+  expect(screen.queryByText(rejectedEnrollment.secret)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Doğrulamayı kur' })).toBe(nextSetup);
+
+  fireEvent.click(nextSetup);
+  await screen.findByText(nextEnrollment.secret);
+  expect(mfa.enrollAdminTotp).toHaveBeenLastCalledWith(nextAccount.id, undefined);
+});
+
+it.each(['other-admin', 'admin'])('ignores a delayed verification after signing out and returning as %s', async nextId => {
+  const pendingVerification = Promise.withResolvers<void>();
+  gateway.isAdmin.mockResolvedValue(true);
+  mfa.getAdminMfaState.mockResolvedValueOnce({ status: 'challenge', factorId: 'verified-factor' });
+  mfa.verifyAdminTotp.mockReturnValueOnce(pendingVerification.promise);
+  gateway.getAdminSummary.mockResolvedValue({
+    members: 1, verifiedMembers: 1, bannedMembers: 0, rooms: 0, occupiedSeats: 0, reports: 0,
+  });
+  gateway.getAdminMembers.mockResolvedValue({ total: 0, members: [] });
+  gateway.getModerationLog.mockResolvedValue([]);
+
+  render(<AdminPage />);
+  const code = await screen.findByLabelText('Altı haneli doğrulama kodu');
+  fireEvent.change(code, { target: { value: '012345' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Doğrula' }));
+  expect(mfa.verifyAdminTotp).toHaveBeenCalledExactlyOnceWith('admin', 'verified-factor', '012345');
+
+  const [notifyAccount] = gateway.subscribeAccount.mock.calls[0];
+  await act(() => notifyAccount(null));
+  await screen.findByRole('link', { name: 'Giriş yap' });
+  await act(() => notifyAccount({ id: nextId, email: `${nextId}@example.test` }));
+  const dashboard = await screen.findByRole('region', { name: 'Site istatistikleri' });
+
+  await act(() => pendingVerification.resolve());
+  expect(screen.getByRole('region', { name: 'Site istatistikleri' })).toBe(dashboard);
+  expect(screen.queryByText('Doğrulama tamamlandı.')).toBeNull();
+  expect(mfa.getAdminMfaState.mock.calls).toEqual([['admin'], [nextId]]);
+  expect(gateway.getAdminSummary).toHaveBeenCalledExactlyOnceWith(nextId);
 });
 
 it('shows an authorized dashboard and refreshes moderation state after a ban and reinstatement', async () => {

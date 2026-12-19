@@ -59,6 +59,8 @@ npm run test:supabase-browser
 
 Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth, PostgREST ve Realtime hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. İlk MFA kurulumu, mevcut faktörle giriş ve erişim iptali de aynı çalışmada sınanır. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
 
+Yönetim ekranı MFA durumunu, kurulumu, iptali ve kod isteğini açık olan hesabın erişim belirteciyle yürütür. Bu istekler için kullanılan Auth istemcisi tarayıcı oturumunu saklamaz. Kod doğrulaması, oturumu yükselten Supabase SDK çağrısına geçmeden önce açık hesabı yeniden kontrol eder. Hesap değişiminde önceki kurulum bilgileri ve doğrulama sonucu panelden kaldırılır.
+
 ## Uygulama API’si
 
 Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/[action]` üzerinden `src/server/etut` katmanına gider. Bu katman isteğin biçimini ve Supabase oturumunu doğrular. Veritabanı fonksiyonları ve satır erişim politikaları, gönderen hesabın yetkisini kendi işlem bağlamında denetler. Hesap oturumları ve Realtime abonelikleri için Supabase SDK’sı kullanılır. Uygulamanın çalışması için `service_role` anahtarı gerekmez.
