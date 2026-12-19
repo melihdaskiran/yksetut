@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import type { AuthError, SupabaseClient, User } from '@supabase/supabase-js';
 
 import { accountPath, salonPath } from '../auth/auth-navigation';
+import { createIsolatedSupabaseAuth } from '../auth/isolated-supabase-auth';
 import type {
   AdminMembers, AdminSummary, ChatReportCursor, ChatReportDecision, ChatReportReview, ChatReports, ChatReportStatus,
   ModerationEvent,
@@ -51,8 +52,8 @@ export type RoomsGateway = {
   listAdminChatReports(expectedAccountId: string, status: ChatReportStatus, cursor?: ChatReportCursor | null): Promise<ChatReports>;
   reviewAdminChatReport(expectedAccountId: string, messageId: string, decision: ChatReportDecision): Promise<ChatReportReview>;
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
-  subscribeRecovery(listener: () => void): () => void;
-  updatePassword(password: string): Promise<void>;
+  subscribeRecovery(listener: (accountId: string) => void): () => void;
+  updatePassword(expectedAccountId: string, password: string): Promise<void>;
   signOut(): Promise<void>;
   listRooms(): Promise<ConnectedRoom[]>;
   listRoomDirectory(expectedAccountId: string, cursors: RoomDirectoryCursors): Promise<RoomDirectory>;
@@ -189,6 +190,12 @@ function requireResult<T>(data: T | null, error: { message: string } | null, fal
 }
 
 const roomIdPattern = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
+const recoveryExpired = 'Şifre yenileme oturumu sona erdi. Yeni bir bağlantı iste.';
+
+function checkRecoveryError(error: AuthError | null) {
+  if (error?.name === 'AuthSessionMissingError') throw new Error(recoveryExpired);
+  if (error) throw toAuthError(error, 'Şifre güncellenemedi. Tekrar dene.');
+}
 
 function isRoomInviteToken(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{48}$/.test(value);
@@ -398,18 +405,35 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     subscribeRecovery(listener) {
-      const { data } = client.auth.onAuthStateChange((event) => {
-        if (event === 'PASSWORD_RECOVERY') listener();
+      const { data } = client.auth.onAuthStateChange((event, session) => {
+        if (event === 'PASSWORD_RECOVERY' && session?.user.id) listener(session.user.id);
       });
       return () => data.subscription.unsubscribe();
     },
 
-    async updatePassword(password) {
-      const { error } = await client.auth.updateUser({ password });
-      if (error?.name === 'AuthSessionMissingError') {
-        throw new Error('Şifre yenileme oturumu sona erdi. Yeni bir bağlantı iste.');
+    async updatePassword(expectedAccountId, password) {
+      async function recoverySession() {
+        const session = await currentSession();
+        if (session?.user.id !== expectedAccountId) throw new Error(recoveryExpired);
+        return session;
       }
-      if (error) throw toAuthError(error, 'Şifre güncellenemedi. Tekrar dene.');
+
+      const session = await recoverySession();
+      const config = readConfiguration();
+      if (!config) throw new Error(recoveryExpired);
+      // Auth updates its stored session on success. Keep that write out of the shared browser session.
+      const auth = createIsolatedSupabaseAuth(config, session.access_token);
+      try {
+        const { data, error } = await auth.setSession({ access_token: session.access_token, refresh_token: session.refresh_token });
+        checkRecoveryError(error);
+        if (data.session?.user.id !== expectedAccountId) throw new Error(recoveryExpired);
+        await recoverySession();
+        const update = await auth.updateUser({ password });
+        checkRecoveryError(update.error);
+      } finally {
+        await auth.dispose();
+      }
+      await recoverySession();
     },
 
     async signOut() {

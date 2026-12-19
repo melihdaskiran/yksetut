@@ -1,5 +1,5 @@
-import { AuthClient } from '@supabase/supabase-js';
 import type { AuthError, Factor, Session } from '@supabase/supabase-js';
+import { createIsolatedSupabaseAuth } from '../auth/isolated-supabase-auth';
 import { getSupabaseConfig } from '../auth/supabase-config';
 import { getBrowserSupabaseClient } from '../rooms/rooms-gateway';
 
@@ -15,7 +15,6 @@ const mfaUnavailable = 'Doğrulama uygulaması şu anda kullanılamıyor.';
 const adminTotpName = 'ETÜT yönetim paneli';
 const setupChanged = 'Doğrulama kurulumu değişti. Sayfayı yenileyip tekrar dene.';
 const loginRequired = 'İki adımlı doğrulamayı kullanmak için tekrar giriş yap.';
-let requestNumber = 0;
 const mfaErrors: Readonly<Record<string, string>> = {
   mfa_challenge_expired: 'Doğrulama isteğinin süresi doldu. Yeni bir kodla tekrar dene.',
   mfa_factor_not_found: 'Doğrulama yöntemi bulunamadı. Tekrar giriş yap.',
@@ -39,7 +38,7 @@ function toMfaError(error: AuthError, fallback: string) {
   return new Error(code && Object.hasOwn(mfaErrors, code) ? mfaErrors[code] : fallback);
 }
 
-type SupabaseAuth = InstanceType<typeof AuthClient>;
+type SupabaseAuth = ReturnType<typeof createIsolatedSupabaseAuth>;
 
 async function requireAccountSession(auth: SupabaseAuth, accountId: string) {
   const { data, error } = await auth.getSession();
@@ -60,14 +59,7 @@ async function withMfaRequest<T>(accountId: string, run: (request: MfaRequest) =
   const config = getSupabaseConfig(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
   if (!config) throw new Error('İki adımlı doğrulama bağlantısı kurulamadı.');
   // Bind these requests to this token without letting Auth change the browser's shared session.
-  const provider = new AuthClient({
-    url: `${config.url}/auth/v1`,
-    headers: { apikey: config.key, Authorization: `Bearer ${token}` },
-    storageKey: `etut-admin-mfa-request-${++requestNumber}`,
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false,
-  });
+  const provider = createIsolatedSupabaseAuth(config, token);
   const value = await run({ provider, token, ensureCurrent }).finally(() => provider.dispose());
   await ensureCurrent();
   return value;

@@ -26,7 +26,7 @@
 
 - Kullanıcılara açmadan önce gizlilik sayfasına işletmecinin iletişim bilgilerini ve hesap silme başvurularının nasıl alınacağını ekle.
 - Dağıtımdaki `/`, `/salon`, `/giris`, `/uye-ol`, `/sifremi-unuttum`, `/sifre-yenile`, `/gizlilik` ve `/yonetim` yollarını aç. Oturumsuz `POST /api/etut/list-rooms` isteğinin `401` döndürdüğünü kontrol et.
-- İki ayrı tarayıcı oturumunda üyelik e-postasını onayla ve giriş yap. Bir hesapla parola kurtarmayı dene. E-postadaki bağlantı `/sifre-yenile` ekranını açmalı ve yeni parolayla giriş yapılabilmeli.
+- İki ayrı tarayıcı oturumunda üyelik e-postasını onayla ve giriş yap. Bir hesapla parola kurtarmayı dene. E-postadaki bağlantı `/sifre-yenile` ekranını açmalı ve yeni parolayla giriş yapılabilmeli. Yenileme formu açıkken aynı tarayıcının başka bir sekmesinden hesap değiştir. Önceki form kapanmalı ve yeni bağlantı isteme seçeneği görünmeli.
 - İlk hesapla özel bir oda aç ve daveti ikinci hesapta kullan. Geçerli eski `/?davet=…` bağlantısı aynı davetle `/salon` yoluna gitmeli. Katılan hesap sayfayı yenilediğinde koltuğunu ve ortak turu görmeli. Ayrıldığında diğer ekranda doluluk güncellenmeli.
 - Davet yenilemeyi yayımlamadan önce `20261208000200_etut_invite_rotation.sql` göçünü uygula. İlk özel oda sayfasının dışında kalan aktif bir odada sahip olarak bağlantıyı yenile. Eski bağlantıyla yeni katılımın reddedildiğini, yeni bağlantının aynı parolayla çalıştığını ve mevcut katılımcıların masada kaldığını doğrula.
 - Ortak tur başlat. Molada iki hesaptan da mesaj gönder, bir mesajı bildir ve iki hesabın karşılıklı mesaj görünürlüğünü engelleme ayarıyla kontrol et. Yeterli süre katılan hesapla etüdü kaydet ve ilerleme ekranını doğrula.
@@ -60,6 +60,8 @@ npm run test:supabase-browser
 Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth, PostgREST ve Realtime hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. İlk MFA kurulumu, mevcut faktörle giriş ve erişim iptali de aynı çalışmada sınanır. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
 
 Yönetim ekranı MFA durumunu, kurulumu, iptali ve kod isteğini açık olan hesabın erişim belirteciyle yürütür. Bu istekler için kullanılan Auth istemcisi tarayıcı oturumunu saklamaz. Kod doğrulaması, oturumu yükselten Supabase SDK çağrısına geçmeden önce açık hesabı yeniden kontrol eder. Hesap değişiminde önceki kurulum bilgileri ve doğrulama sonucu panelden kaldırılır.
+
+Parola yenileme formu, Supabase’in kurtarma bağlantısında doğruladığı hesaba bağlıdır. Parola güncellemesi ayrı bir Auth istemcisinde çalışır. Chromium testi, diğer sekmeden çıkış yapılıp başka bir hesap açıldığında yenileme formunun kapalı kaldığını da doğrular.
 
 ## Uygulama API’si
 

@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 
 const resolve = createRequire(import.meta.url).resolve;
 const redactions = new Set();
+const consumedMessages = new Set();
 const fixtureId = randomUUID().replaceAll('-', '').slice(0, 12);
 const email = `email-${fixtureId}@example.com`;
 const username = `email_${fixtureId}`;
@@ -56,7 +57,7 @@ async function emailLink(mailbox, provider, type, redirect) {
   for (let attempt = 0; attempt < 48; attempt++) {
     const { messages } = await mailboxRequest(mailbox, '/api/v1/messages');
     for (const message of messages ?? []) {
-      if (seen.has(message.ID) || !message.To?.some(recipient => recipient.Address === email)) continue;
+      if (seen.has(message.ID) || consumedMessages.has(message.ID) || !message.To?.some(recipient => recipient.Address === email)) continue;
       seen.add(message.ID);
       const { HTML } = await mailboxRequest(mailbox, '/api/v1/message/' + encodeURIComponent(message.ID));
       for (const [, href] of (HTML ?? '').matchAll(/\bhref="([^"]+)"/gi)) {
@@ -66,6 +67,7 @@ async function emailLink(mailbox, provider, type, redirect) {
         assert.ok(link.searchParams.get('redirect_to') === redirect, 'The message preserves the application route and invite.');
         const token = link.searchParams.get('token');
         assert.ok(token, 'The verification link contains a provider-issued token.');
+        consumedMessages.add(message.ID);
         redactions.add(token);
         redactions.add(link.href);
         return link.href;
@@ -86,9 +88,9 @@ function waitForCallback(page, app, path) {
   return page.waitForURL(url => url.origin === app && url.pathname === path && url.search === inviteQuery && !url.hash);
 }
 
-async function fillSignIn(page, app, secret) {
+async function fillSignIn(page, app, accountEmail, secret) {
   await page.goto(app + '/giris');
-  await page.getByLabel('E-posta', { exact: true }).fill(email);
+  await page.getByLabel('E-posta', { exact: true }).fill(accountEmail);
   await page.getByLabel('Şifre', { exact: true }).fill(secret);
 }
 
@@ -106,7 +108,7 @@ async function checkSignup(browser, app, gateway, mailbox, provider) {
     await page.getByRole('status').getByText('E-postanı onayla', { exact: true }).waitFor();
 
     const link = await emailLink(mailbox, provider, 'signup', app + '/salon' + inviteQuery);
-    await fillSignIn(page, app, password);
+    await fillSignIn(page, app, email, password);
     await page.getByRole('button', { name: 'Giriş yap', exact: true }).click();
     await page.getByRole('alert').filter({ hasText: 'Giriş yapmadan önce e-posta adresini doğrula.' }).waitFor();
 
@@ -128,17 +130,21 @@ async function checkSignup(browser, app, gateway, mailbox, provider) {
   }
 }
 
+async function openRecoveryLink(page, app, mailbox, provider) {
+  checkCsp(await page.goto(app + '/sifremi-unuttum' + inviteQuery));
+  await page.getByLabel('E-posta', { exact: true }).fill(email);
+  await page.getByRole('button', { name: 'Yenileme bağlantısı gönder', exact: true }).click();
+  await page.getByRole('status').getByText('E-postanı kontrol et', { exact: true }).waitFor();
+  const link = await emailLink(mailbox, provider, 'recovery', app + '/sifre-yenile' + inviteQuery);
+  checkCsp(await page.goto(link));
+  await waitForCallback(page, app, '/sifre-yenile');
+}
+
 async function checkRecovery(browser, app, mailbox, provider) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(12_000);
   try {
-    checkCsp(await page.goto(app + '/sifremi-unuttum' + inviteQuery));
-    await page.getByLabel('E-posta', { exact: true }).fill(email);
-    await page.getByRole('button', { name: 'Yenileme bağlantısı gönder', exact: true }).click();
-    await page.getByRole('status').getByText('E-postanı kontrol et', { exact: true }).waitFor();
-    const link = await emailLink(mailbox, provider, 'recovery', app + '/sifre-yenile' + inviteQuery);
-    checkCsp(await page.goto(link));
-    await waitForCallback(page, app, '/sifre-yenile');
+    await openRecoveryLink(page, app, mailbox, provider);
     await page.getByLabel('Yeni şifre', { exact: true }).fill(newPassword);
     await page.getByLabel('Yeni şifreyi doğrula', { exact: true }).fill(newPassword);
     await page.getByRole('button', { name: 'Şifreyi güncelle', exact: true }).click();
@@ -151,7 +157,7 @@ async function checkRecovery(browser, app, mailbox, provider) {
   const fresh = await browser.newPage();
   fresh.setDefaultTimeout(12_000);
   try {
-    await fillSignIn(fresh, app, password);
+    await fillSignIn(fresh, app, email, password);
     await fresh.getByRole('button', { name: 'Giriş yap', exact: true }).click();
     await fresh.getByRole('alert').filter({ hasText: 'E-posta adresi veya şifre yanlış.' }).waitFor();
     await fresh.getByLabel('Şifre', { exact: true }).fill(newPassword);
@@ -160,6 +166,47 @@ async function checkRecovery(browser, app, mailbox, provider) {
     await fresh.getByRole('button', { name: 'Çıkış yap', exact: true }).waitFor();
   } finally {
     await fresh.close();
+  }
+}
+
+async function checkRecoveryAccountSwitch(browser, app, mailbox, provider) {
+  const learnerEmail = process.env.ETUT_MFA_LEARNER_EMAIL;
+  const learnerPassword = process.env.ETUT_MFA_TEST_PASSWORD;
+  assert.ok(learnerEmail && learnerPassword, 'The second local account is configured.');
+  redactions.add(learnerEmail);
+  redactions.add(learnerPassword);
+
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+  context.setDefaultTimeout(12_000);
+  try {
+    const recovery = await context.newPage();
+    await openRecoveryLink(recovery, app, mailbox, provider);
+    const passwordField = recovery.getByLabel('Yeni şifre', { exact: true });
+    const requestNewLink = recovery.getByRole('link', { name: 'Yeni bağlantı iste', exact: true });
+    await passwordField.waitFor();
+
+    const accountPage = await context.newPage();
+    await accountPage.goto(app + '/salon');
+    const signOut = accountPage.getByRole('button', { name: 'Çıkış yap', exact: true });
+    await signOut.click();
+    await requestNewLink.waitFor();
+    assert.equal(await passwordField.count(), 0, 'Signing out in another tab closes the recovery form.');
+
+    await fillSignIn(accountPage, app, learnerEmail, learnerPassword);
+    const [profileResponse] = await Promise.all([
+      accountPage.waitForResponse(response => response.url() === app + '/api/etut/get-profile' && response.ok()),
+      accountPage.getByRole('button', { name: 'Giriş yap', exact: true }).click(),
+    ]);
+    const { data: profile } = await profileResponse.json();
+    assert.ok(profile?.username === 'mfa_learner', 'The second local account opens its own profile.');
+    await accountPage.waitForURL(app + '/salon');
+    await signOut.waitFor();
+
+    await requestNewLink.waitFor();
+    assert.equal(await passwordField.count(), 0, 'Signing in to the second account does not reopen the recovery form.');
+    assert.equal(await requestNewLink.getAttribute('href'), '/sifremi-unuttum' + inviteQuery);
+  } finally {
+    await context.close();
   }
 }
 
@@ -179,6 +226,8 @@ async function main() {
     console.log('Signup email verified with local GoTrue and SMTP under enforced CSP.');
     await checkRecovery(browser, appOrigin, mailbox, provider);
     console.log('Password recovery email and fresh sign-in verified under enforced CSP.');
+    await checkRecoveryAccountSwitch(browser, appOrigin, mailbox, provider);
+    console.log('Password recovery closes on cross-tab account change under enforced CSP.');
   } finally {
     try {
       await browser?.close();

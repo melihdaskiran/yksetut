@@ -27,15 +27,17 @@ const supabase = vi.hoisted(() => {
     channel: vi.fn(() => channel),
     removeChannel: vi.fn().mockResolvedValue('ok'),
   };
-  return { client, channel, unsubscribe, createClient: vi.fn(() => client) };
+  const detachedAuth = { setSession: vi.fn(), updateUser: vi.fn(), dispose: vi.fn() };
+  const createAuthClient = vi.fn(function () { return detachedAuth; });
+  return { client, channel, unsubscribe, detachedAuth, createAuthClient, createClient: vi.fn(() => client) };
 });
 
-vi.mock('@supabase/supabase-js', () => ({ createClient: supabase.createClient }));
+vi.mock('@supabase/supabase-js', () => ({ AuthClient: supabase.createAuthClient, createClient: supabase.createClient }));
 
 const localSite = new URL('https://etut.test/odalar?davet=abc123#access_token=ignore');
 const projectUrl = 'https://etut-test.supabase.co';
 const publishableKey = 'sb_publishable_test-project';
-const studentSession = { access_token: 'test-access', user: { id: 'student' } };
+const studentSession = { access_token: 'test-access', refresh_token: 'test-refresh', user: { id: 'student' } };
 const inviteToken = 'a1'.repeat(24);
 const invalidInviteToken = `${inviteToken}&next=https://external.test`;
 
@@ -45,6 +47,9 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', projectUrl);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', publishableKey);
   supabase.client.auth.getSession.mockResolvedValue({ data: { session: studentSession }, error: null });
+  supabase.detachedAuth.setSession.mockResolvedValue({ data: { session: studentSession, user: studentSession.user }, error: null });
+  supabase.detachedAuth.updateUser.mockResolvedValue({ data: { user: studentSession.user }, error: null });
+  supabase.detachedAuth.dispose.mockResolvedValue(undefined);
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
     expect(path).toMatch(/^\/api\/etut\//);
     expect(options).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer test-access' } });
@@ -856,24 +861,87 @@ describe('Supabase room gateway', () => {
     );
   });
 
-  it('subscribes only to password recovery events and updates the password as entered', async () => {
+  it('emits only the account from a password recovery session', async () => {
     const gateway = await browserGateway();
     const { auth } = supabase.client;
     const listener = vi.fn();
     const stop = gateway.subscribeRecovery(listener);
     const [[onAuthChange]] = auth.onAuthStateChange.mock.calls;
     onAuthChange('INITIAL_SESSION', null);
-    onAuthChange('SIGNED_IN', null);
+    onAuthChange('SIGNED_IN', studentSession as Session);
+    onAuthChange('PASSWORD_RECOVERY', null);
     expect(listener).not.toHaveBeenCalled();
 
-    onAuthChange('PASSWORD_RECOVERY', null);
-    expect(listener).toHaveBeenCalledOnce();
+    onAuthChange('PASSWORD_RECOVERY', studentSession as Session);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(studentSession.user.id);
     stop();
     expect(supabase.unsubscribe).toHaveBeenCalledOnce();
+  });
 
-    auth.updateUser.mockResolvedValueOnce({ error: null });
-    await expect(gateway.updatePassword(' YeniSifre1 ')).resolves.toBeUndefined();
-    expect(auth.updateUser).toHaveBeenCalledExactlyOnceWith({ password: ' YeniSifre1 ' });
+  it('updates the exact entered password in an isolated Auth client for the recovery account', async () => {
+    const gateway = await browserGateway();
+    await expect(gateway.updatePassword(studentSession.user.id, ' YeniSifre1 ')).resolves.toBeUndefined();
+    expect(supabase.createAuthClient).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      url: `${projectUrl}/auth/v1`,
+      headers: expect.objectContaining({ apikey: publishableKey, Authorization: `Bearer ${studentSession.access_token}` }),
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    }));
+    expect(supabase.detachedAuth.setSession).toHaveBeenCalledExactlyOnceWith({
+      access_token: studentSession.access_token, refresh_token: studentSession.refresh_token,
+    });
+    expect(supabase.detachedAuth.updateUser).toHaveBeenCalledExactlyOnceWith({ password: ' YeniSifre1 ' });
+    expect(supabase.detachedAuth.dispose).toHaveBeenCalledOnce();
+    expect(supabase.client.auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('does not open the isolated Auth client when a different account is active', async () => {
+    const gateway = await browserGateway();
+    await expect(gateway.updatePassword('previous-student', 'YeniSifre1')).rejects.toThrow();
+    expect(supabase.createAuthClient).not.toHaveBeenCalled();
+    expect(supabase.client.auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('does not update the password if the account changes during isolated session validation', async () => {
+    const gateway = await browserGateway();
+    supabase.detachedAuth.setSession.mockImplementationOnce(async () => {
+      supabase.client.auth.getSession.mockResolvedValue({
+        data: { session: { ...studentSession, user: { id: 'other-student' } } }, error: null,
+      });
+      return { data: { session: studentSession, user: studentSession.user }, error: null };
+    });
+
+    await expect(gateway.updatePassword(studentSession.user.id, 'YeniSifre1')).rejects.toThrow();
+    expect(supabase.detachedAuth.updateUser).not.toHaveBeenCalled();
+    expect(supabase.detachedAuth.dispose).toHaveBeenCalledOnce();
+    expect(supabase.client.auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('does not update the password if the provider identifies a different account', async () => {
+    const gateway = await browserGateway();
+    const otherSession = { ...studentSession, user: { id: 'other-student' } };
+    supabase.detachedAuth.setSession.mockResolvedValueOnce({
+      data: { session: otherSession, user: otherSession.user }, error: null,
+    });
+
+    await expect(gateway.updatePassword(studentSession.user.id, 'YeniSifre1')).rejects.toThrow();
+    expect(supabase.detachedAuth.updateUser).not.toHaveBeenCalled();
+    expect(supabase.detachedAuth.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('rejects the completed password update after the account changes without writing shared Auth', async () => {
+    const gateway = await browserGateway();
+    supabase.detachedAuth.updateUser.mockImplementationOnce(async () => {
+      supabase.client.auth.getSession.mockResolvedValue({
+        data: { session: { ...studentSession, user: { id: 'other-student' } } }, error: null,
+      });
+      return { data: { user: studentSession.user }, error: null };
+    });
+
+    await expect(gateway.updatePassword(studentSession.user.id, 'YeniSifre1')).rejects.toThrow();
+    expect(supabase.detachedAuth.dispose).toHaveBeenCalledOnce();
+    expect(supabase.client.auth.updateUser).not.toHaveBeenCalled();
   });
 
   it('maps recovery errors to Turkish without exposing provider details', async () => {
@@ -884,8 +952,8 @@ describe('Supabase room gateway', () => {
       'Şifre yenileme e-postası gönderilemedi. Tekrar dene.',
     );
 
-    auth.updateUser.mockResolvedValueOnce({ error: { name: 'AuthSessionMissingError' } });
-    await expect(gateway.updatePassword('YeniSifre1')).rejects.toThrow(
+    supabase.detachedAuth.updateUser.mockResolvedValueOnce({ error: { name: 'AuthSessionMissingError' } });
+    await expect(gateway.updatePassword(studentSession.user.id, 'YeniSifre1')).rejects.toThrow(
       'Şifre yenileme oturumu sona erdi. Yeni bir bağlantı iste.',
     );
   });
