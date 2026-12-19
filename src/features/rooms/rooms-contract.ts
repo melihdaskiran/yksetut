@@ -1,9 +1,19 @@
-import type { AdminMembers, AdminSummary, ModerationEvent } from '../admin/admin-model';
+import type {
+  AdminMembers, AdminSummary, ChatReportDecision, ChatReportReview, ChatReports, ChatReportStatus, ModerationEvent,
+} from '../admin/admin-model';
 import type { AccountProfile } from '../auth/profile-model';
 import type { Room } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
 
 export type Account = { id: string; email: string };
+
+export type AccountData = {
+  email: string;
+  createdAt: string;
+  profile: AccountProfile | null;
+  dailyGoalMinutes: number | null;
+  completedRounds: { focusEndedAt: string; creditedMinutes: number }[];
+};
 
 export type ConnectedRoom = Room & {
   occupiedSeats: number[];
@@ -11,6 +21,11 @@ export type ConnectedRoom = Room & {
   mySeat: number | null;
   inviteToken: string | null;
 };
+
+export type RoomCursor = { createdAt: string; id: string };
+export type RoomDirectoryCursors = { publicCursor: RoomCursor | null; privateCursor: RoomCursor | null };
+export type RoomPage = { rooms: ConnectedRoom[]; nextCursor: RoomCursor | null };
+export type RoomDirectory = { publicPage: RoomPage; privatePage: RoomPage; activeRoom: ConnectedRoom | null };
 
 export type RoomInvite = Pick<Room, 'id' | 'name' | 'subject' | 'capacity'> & {
   requiresPassword: boolean;
@@ -63,6 +78,7 @@ export type RoomsDatabase = {
     Tables: Record<string, never>;
     Views: Record<string, never>;
     Functions: {
+      etut_get_account_data: { Args: never; Returns: AccountData };
       etut_get_profile: { Args: never; Returns: AccountProfile | null };
       etut_complete_profile: {
         Args: { p_username: string; p_age: number; p_notice_version: string };
@@ -73,7 +89,24 @@ export type RoomsDatabase = {
       etut_admin_members: { Args: { p_search: string; p_offset: number }; Returns: AdminMembers };
       etut_admin_set_ban: { Args: { p_user_id: string; p_banned: boolean }; Returns: null };
       etut_admin_log: { Args: never; Returns: ModerationEvent[] };
+      etut_admin_list_chat_reports: {
+        Args: { p_status: ChatReportStatus; p_before_created_at: string | null; p_before_id: string | null };
+        Returns: ChatReports;
+      };
+      etut_admin_review_chat_report: {
+        Args: { p_message_id: string; p_decision: ChatReportDecision };
+        Returns: ChatReportReview;
+      };
       etut_list_rooms: { Args: never; Returns: ConnectedRoom[] };
+      etut_list_room_directory: {
+        Args: {
+          p_public_created_at: string | null;
+          p_public_id: string | null;
+          p_private_created_at: string | null;
+          p_private_id: string | null;
+        };
+        Returns: RoomDirectory;
+      };
       etut_create_room: {
         Args: {
           p_name: string;
@@ -97,6 +130,7 @@ export type RoomsDatabase = {
       };
       etut_leave_room: { Args: { p_room_id: string }; Returns: null };
       etut_get_invite: { Args: { p_token: string }; Returns: RoomInvite | null };
+      etut_rotate_room_invite: { Args: { p_room_id: string; p_expected_token: string }; Returns: string };
       etut_get_round: { Args: { p_room_id: string }; Returns: SharedRound };
       etut_start_round: { Args: { p_room_id: string }; Returns: SharedRound };
       etut_get_chat: { Args: { p_room_id: string }; Returns: ChatFeed };

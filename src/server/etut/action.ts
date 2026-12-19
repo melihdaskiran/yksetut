@@ -1,16 +1,34 @@
 import 'server-only';
 
 import { createClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
-import type { EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
+import type { AccountData, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
 import { RequestBodyError, readJson } from './body';
 import { getAction, validators } from './validation';
 
 const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
 const forbidden = new Set([
-  'etut_admin_required', 'etut_admin_protected', 'etut_member_banned', 'etut_profile_required', 'etut_email_unverified',
+  'etut_admin_required', 'etut_admin_protected', 'etut_admin_mfa_required',
+  'etut_member_banned', 'etut_profile_required', 'etut_email_unverified',
 ]);
 const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+
+const accountDataResponse = z.object({
+  email: z.string(),
+  createdAt: z.string(),
+  profile: z.object({
+    username: z.string(),
+    age: z.int().min(1).max(120),
+    noticeVersion: z.string(),
+    acknowledgedAt: z.string(),
+  }).nullable(),
+  dailyGoalMinutes: z.int().min(5).max(600).nullable(),
+  completedRounds: z.array(z.object({
+    focusEndedAt: z.string(),
+    creditedMinutes: z.int().min(1).max(120),
+  })).max(100),
+}) satisfies z.ZodType<AccountData>;
 
 function reply(data: unknown, message: string | null = null, status = 200) {
   return Response.json({ data, error: message ? { message } : null }, { status, headers: securityHeaders });
@@ -56,18 +74,31 @@ export async function runAction(request: Request, segment: string): Promise<Resp
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       global: { headers: { Authorization: authorization } },
     });
-    const auth = await db.auth.getUser(token);
-    if (auth.error || !auth.data.user) return reply(null, 'etut_auth_required', 401);
+    const adminAction = action.startsWith('etut_admin_');
+    const auth = adminAction
+      ? await db.auth.mfa.getAuthenticatorAssuranceLevel(token)
+      : await db.auth.getUser(token);
+    if (auth.error || !auth.data || ('user' in auth.data && !auth.data.user)) {
+      return reply(null, 'etut_auth_required', 401);
+    }
 
-    if (action.startsWith('etut_admin_')) {
+    if (adminAction) {
       const admin = await db.rpc('etut_is_admin');
       if (admin.error) return reply(null, 'etut_api_unavailable', 503);
       if (admin.data !== true) return reply(null, 'etut_admin_required', 403);
+      if (!('currentLevel' in auth.data) || auth.data.currentLevel !== 'aal2') {
+        return reply(null, 'etut_admin_mfa_required', 403);
+      }
     }
 
     const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
-    if (!error) return reply(data);
+    if (!error) {
+      if (action !== 'etut_get_account_data') return reply(data);
+      const accountData = accountDataResponse.safeParse(data);
+      return accountData.success ? reply(accountData.data) : reply(null, 'etut_api_unavailable', 503);
+    }
     const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
+    if (code === 'etut_room_creation_rate_limited') return reply(null, code, 429);
     return reply(null, code, forbidden.has(code) ? 403 : 400);
   } catch {
     return reply(null, 'etut_api_unavailable', 503);

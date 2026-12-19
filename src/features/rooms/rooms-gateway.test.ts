@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
-import type { ChatFeed, ProgressSummary, RoundProgress, SharedRound } from './rooms-gateway';
+import type { ChatReport, ChatReports } from '../admin/admin-model';
+import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
   const channel = {
@@ -34,6 +35,7 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: supabase.createClient })
 const localSite = new URL('https://etut.test/odalar?davet=abc123#access_token=ignore');
 const projectUrl = 'https://etut-test.supabase.co';
 const publishableKey = 'sb_publishable_test-project';
+const studentSession = { access_token: 'test-access', user: { id: 'student' } };
 const inviteToken = 'a1'.repeat(24);
 const invalidInviteToken = `${inviteToken}&next=https://external.test`;
 
@@ -42,7 +44,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', projectUrl);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', publishableKey);
-  supabase.client.auth.getSession.mockResolvedValue({ data: { session: { access_token: 'test-access' } }, error: null });
+  supabase.client.auth.getSession.mockResolvedValue({ data: { session: studentSession }, error: null });
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
     expect(path).toMatch(/^\/api\/etut\//);
     expect(options).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer test-access' } });
@@ -104,6 +106,615 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  it.each([
+    {
+      code: 'etut_member_banned', account: true, message: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
+    },
+    {
+      code: 'etut_email_unverified', account: true, message: 'Devam etmek için e-posta adresini doğrula.',
+    },
+    {
+      code: 'etut_profile_required', account: true, message: 'Salonu kullanmak için önce profilini tamamla.',
+    },
+    {
+      code: 'etut_room_not_found', account: false, message: 'Oda bulunamadı veya davet bağlantısı artık geçerli değil.',
+    },
+  ])('preserves the typed denial and localized message for $code', async ({ code, account, message }) => {
+    const gateway = await browserGateway();
+    const { isAccountAccessDenied, isRoomAccessDenied, RoomAccessDeniedError } = await import('./access-error');
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+    const error = await gateway.getRound(studentSession.user.id, 'room-1').catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(RoomAccessDeniedError);
+    expect(error).toMatchObject({ code, message });
+    expect(isAccountAccessDenied(error)).toBe(account);
+    expect(isRoomAccessDenied(error)).toBe(true);
+  });
+
+  it.each([
+    { code: 'etut_auth_required', message: 'Devam etmek için giriş yap.' },
+    { code: 'etut_api_unavailable', message: 'Çalışma turu yüklenemedi. Tekrar dene.' },
+  ])('does not classify $code as loss of access', async ({ code, message }) => {
+    const gateway = await browserGateway();
+    const { isRoomAccessDenied } = await import('./access-error');
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+    const error = await gateway.getRound(studentSession.user.id, 'room-1').catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ message });
+    expect(isRoomAccessDenied(error)).toBe(false);
+  });
+
+  it('retains the localized denial when joining returns a room error in its result', async () => {
+    const gateway = await browserGateway();
+    supabase.client.rpc.mockResolvedValueOnce({ data: { error: 'etut_room_not_found' }, error: null });
+
+    await expect(gateway.joinRoom(studentSession.user.id, { inviteToken })).rejects.toMatchObject({
+      code: 'etut_room_not_found',
+      message: 'Oda bulunamadı veya davet bağlantısı artık geçerli değil.',
+    });
+  });
+
+  it('sends page cursors without changing timestamp precision or time zone offsets', async () => {
+    const gateway = await browserGateway();
+    const publicCursor = { createdAt: '2026-12-08T14:20:30.123456+00:00', id: '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90' };
+    const privateCursor = { createdAt: '2026-12-08T17:20:30.123455+03:00', id: 'd7f0c46d-bbe8-4373-a3af-0ccad5a3c343' };
+    const publicRoom: ConnectedRoom = {
+      id: publicCursor.id,
+      name: 'Açık etüt',
+      subject: 'Matematik',
+      capacity: 4,
+      visibility: 'public',
+      participants: 0,
+      workMinutes: 25,
+      breakMinutes: 5,
+      status: 'waiting',
+      occupiedSeats: [],
+      ownerId: 'öğrenci',
+      mySeat: null,
+      inviteToken: null,
+    };
+    const privateRoom: ConnectedRoom = {
+      ...publicRoom,
+      id: privateCursor.id,
+      name: 'Özel etüt',
+      visibility: 'private',
+      participants: 1,
+      occupiedSeats: [1],
+      mySeat: 1,
+      inviteToken,
+    };
+    const firstPage: RoomDirectory = {
+      publicPage: { rooms: [publicRoom], nextCursor: publicCursor },
+      privatePage: { rooms: [privateRoom], nextCursor: privateCursor },
+      activeRoom: privateRoom,
+    };
+    const lastPage: RoomDirectory = {
+      publicPage: { rooms: [], nextCursor: null },
+      privatePage: { rooms: [], nextCursor: null },
+      activeRoom: privateRoom,
+    };
+    supabase.client.rpc.mockResolvedValueOnce({ data: firstPage, error: null })
+      .mockResolvedValueOnce({ data: lastPage, error: null });
+
+    const directory = await gateway.listRoomDirectory(studentSession.user.id, { publicCursor: null, privateCursor: null });
+    expect(directory).toEqual(firstPage);
+    await expect(gateway.listRoomDirectory(studentSession.user.id, {
+      publicCursor: directory.publicPage.nextCursor,
+      privateCursor: directory.privatePage.nextCursor,
+    })).resolves.toEqual(lastPage);
+
+    expect(supabase.client.rpc.mock.calls).toEqual([
+      ['etut_list_room_directory', {
+        p_public_created_at: null,
+        p_public_id: null,
+        p_private_created_at: null,
+        p_private_id: null,
+      }],
+      ['etut_list_room_directory', {
+        p_public_created_at: '2026-12-08T14:20:30.123456+00:00',
+        p_public_id: publicCursor.id,
+        p_private_created_at: '2026-12-08T17:20:30.123455+03:00',
+        p_private_id: privateCursor.id,
+      }],
+    ]);
+  });
+
+  it('provides a localized error if the directory cursor is invalid', async () => {
+    const gateway = await browserGateway();
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_room_cursor' } });
+
+    await expect(gateway.listRoomDirectory(studentSession.user.id, { publicCursor: null, privateCursor: null }))
+      .rejects.toThrow('Oda listesindeki sayfa geçersiz. Listeyi yenile.');
+  });
+
+  describe('private room invite rotation', () => {
+    const roomId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
+    const rotatedToken = 'b2'.repeat(24);
+    const failure = 'Davet bağlantısı yenilenemedi. Tekrar dene.';
+
+    it('forwards the current invite separately from the room ID and returns the new token', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: rotatedToken, error: null });
+
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken)).resolves.toBe(rotatedToken);
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', {
+        p_room_id: roomId,
+        p_expected_token: inviteToken,
+      });
+    });
+
+    it('rejects malformed room or token values before requesting rotation', async () => {
+      const gateway = await browserGateway();
+
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, 'not-a-room-id', inviteToken)).rejects.toThrow(failure);
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken.toUpperCase())).rejects.toThrow(failure);
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken.slice(1))).rejects.toThrow(failure);
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid token response and omits provider details from errors', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: rotatedToken.toUpperCase(), error: null })
+        .mockResolvedValueOnce({ data: { inviteToken: rotatedToken }, error: null })
+        .mockResolvedValueOnce({ data: null, error: { message: `Provider detail: ${inviteToken}` } });
+
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+    });
+
+    it('preserves an account denial so the salon can clear its room data', async () => {
+      const gateway = await browserGateway();
+      const { isAccountAccessDenied } = await import('./access-error');
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_member_banned' } });
+
+      const error = await gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken).catch((reason: unknown) => reason);
+
+      expect(isAccountAccessDenied(error)).toBe(true);
+      expect(error).toMatchObject({
+        code: 'etut_member_banned',
+        message: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
+      });
+    });
+
+    it('conceals details from an unexpected response body', async () => {
+      const gateway = await browserGateway();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(rotatedToken, {
+        headers: { 'Content-Type': 'application/json' },
+      })).mockResolvedValueOnce(Response.json(null)));
+
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken)).rejects.toMatchObject({ message: failure });
+    });
+  });
+
+  it('shows the room creation limit without classifying it as an access denial', async () => {
+    const gateway = await browserGateway();
+    const { isRoomAccessDenied } = await import('./access-error');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      data: null, error: { message: 'etut_room_creation_rate_limited' },
+    }, { status: 429 })));
+
+    const error = await gateway.createRoom(studentSession.user.id, {
+      name: 'Yeni etüt', subject: 'Matematik', capacity: 4, visibility: 'public', workMinutes: 25, breakMinutes: 5,
+    }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ message: 'Son 30 dakikada 5 oda açtın. Yeni oda açmak için biraz bekle.' });
+    expect(isRoomAccessDenied(error)).toBe(false);
+  });
+
+  describe('account-scoped room directory and membership', () => {
+    const cursors = { publicCursor: null, privateCursor: null };
+    const roomId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
+    const roomInput = {
+      name: 'Özel etüt', subject: 'Matematik', capacity: 4, visibility: 'private' as const, workMinutes: 25, breakMinutes: 5,
+    };
+    const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+
+    it('does not send directory, invite, or membership requests for a different account', async () => {
+      const gateway = await browserGateway();
+      const fetchRooms = vi.fn();
+      vi.stubGlobal('fetch', fetchRooms);
+      const accountId = otherSession.user.id;
+      const denied = { name: 'AccountAccessDeniedError' };
+
+      await expect(gateway.listRoomDirectory(accountId, cursors)).rejects.toMatchObject(denied);
+      await expect(gateway.getInvite(accountId, inviteToken)).rejects.toMatchObject(denied);
+      await expect(gateway.createRoom(accountId, roomInput)).rejects.toMatchObject(denied);
+      await expect(gateway.joinRoom(accountId, { inviteToken })).rejects.toMatchObject(denied);
+      await expect(gateway.leaveRoom(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.rotateRoomInvite(accountId, roomId, inviteToken)).rejects.toMatchObject(denied);
+      expect(fetchRooms).not.toHaveBeenCalled();
+    });
+
+    it.each(['directory', 'invite'] as const)('discards a private %s response after the active account changes', async kind => {
+      const gateway = await browserGateway();
+      const accountId = studentSession.user.id;
+      const privateRoom: ConnectedRoom = {
+        ...roomInput, id: roomId, participants: 1, status: 'waiting', occupiedSeats: [1], ownerId: accountId, mySeat: 1, inviteToken,
+      };
+      const directory: RoomDirectory = {
+        publicPage: { rooms: [], nextCursor: null },
+        privatePage: { rooms: [privateRoom], nextCursor: null },
+        activeRoom: privateRoom,
+      };
+      const invite: RoomInvite = { id: roomId, name: roomInput.name, subject: roomInput.subject, capacity: roomInput.capacity, requiresPassword: true };
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<{ data: RoomDirectory | RoomInvite; error: null }>();
+      supabase.client.rpc.mockImplementationOnce(() => {
+        started.resolve();
+        return response.promise;
+      });
+
+      const request = kind === 'directory'
+        ? gateway.listRoomDirectory(accountId, cursors)
+        : gateway.getInvite(accountId, inviteToken);
+      await started.promise;
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+      response.resolve({ data: kind === 'directory' ? directory : invite, error: null });
+
+      await expect(request).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+      expect(supabase.client.rpc).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('account-scoped study room operations', () => {
+    const roomId = 'room-1';
+    const round = 2;
+    const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+
+    it('does not send timer, chat, music, or progress requests for a different account', async () => {
+      const gateway = await browserGateway();
+      const fetchRoom = vi.fn();
+      vi.stubGlobal('fetch', fetchRoom);
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+      const accountId = studentSession.user.id;
+      const denied = { name: 'AccountAccessDeniedError' };
+
+      await expect(gateway.getRound(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.startRound(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.getChat(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.sendMessage(accountId, roomId, 'İyi çalışmalar!', 'message-1')).rejects.toMatchObject(denied);
+      await expect(gateway.reportMessage(accountId, roomId, 'message-1')).rejects.toMatchObject(denied);
+      await expect(gateway.setChatBlock(accountId, roomId, 'member-2', true)).rejects.toMatchObject(denied);
+      await expect(gateway.getPlaylist(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.addTrack(accountId, roomId, {
+        provider: 'youtube', mediaId: 'M7lc1UVf-VE', title: 'Odak müziği',
+      })).rejects.toMatchObject(denied);
+      await expect(gateway.selectTrack(accountId, roomId, null)).rejects.toMatchObject(denied);
+      await expect(gateway.removeTrack(accountId, roomId, 'track-1')).rejects.toMatchObject(denied);
+      await expect(gateway.getRoundProgress(accountId, roomId, round)).rejects.toMatchObject(denied);
+      await expect(gateway.completeRound(accountId, roomId, round)).rejects.toMatchObject(denied);
+      await expect(gateway.reviewPeer(accountId, roomId, round, 'member-2', 'focused')).rejects.toMatchObject(denied);
+      expect(fetchRoom).not.toHaveBeenCalled();
+    });
+
+    it('discards a late chat response after the active account changes', async () => {
+      const gateway = await browserGateway();
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<{ data: ChatFeed; error: null }>();
+      supabase.client.rpc.mockImplementationOnce(() => {
+        started.resolve();
+        return response.promise;
+      });
+
+      const read = gateway.getChat(studentSession.user.id, roomId);
+      await started.promise;
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+      response.resolve({ data: {
+        messages: [{
+          id: 'message-1', senderId: 'member-1', senderLabel: 'Üye A',
+          body: 'İyi çalışmalar!', createdAt: '2026-12-01T12:00:00Z',
+        }],
+        blockedUsers: [],
+      }, error: null });
+
+      await expect(read).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_chat', { p_room_id: roomId });
+    });
+  });
+
+  describe('account-scoped profile and role', () => {
+    const input = { username: 'ogrenci', age: 17, noticeVersion: '2026-12-03' };
+    const profile = { ...input, acknowledgedAt: '2026-12-09T09:30:00.000001+00:00' };
+    const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+
+    it('reads a missing profile and saves the submitted details for the current account', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc
+        .mockResolvedValueOnce({ data: null, error: null })
+        .mockResolvedValueOnce({ data: profile, error: null })
+        .mockResolvedValueOnce({ data: false, error: null });
+
+      await expect(gateway.getProfile(studentSession.user.id)).resolves.toBeNull();
+      await expect(gateway.completeProfile(studentSession.user.id, input)).resolves.toEqual(profile);
+      await expect(gateway.isAdmin(studentSession.user.id)).resolves.toBe(false);
+      expect(supabase.client.rpc.mock.calls).toEqual([
+        ['etut_get_profile'],
+        ['etut_complete_profile', { p_username: input.username, p_age: input.age, p_notice_version: input.noticeVersion }],
+        ['etut_is_admin'],
+      ]);
+    });
+
+    it('keeps profile reads, writes and role checks from using a different account session', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+
+      const accountId = studentSession.user.id;
+      const denied = { name: 'AccountAccessDeniedError' };
+      await expect(gateway.getProfile(accountId)).rejects.toMatchObject(denied);
+      await expect(gateway.completeProfile(accountId, input)).rejects.toMatchObject(denied);
+      await expect(gateway.isAdmin(accountId)).rejects.toMatchObject(denied);
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('discards profile and role results after the active account changes', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession
+        .mockResolvedValueOnce({ data: { session: studentSession }, error: null })
+        .mockResolvedValueOnce({ data: { session: otherSession }, error: null })
+        .mockResolvedValueOnce({ data: { session: studentSession }, error: null })
+        .mockResolvedValueOnce({ data: { session: otherSession }, error: null });
+      supabase.client.rpc
+        .mockResolvedValueOnce({ data: profile, error: null })
+        .mockResolvedValueOnce({ data: true, error: null });
+
+      await expect(gateway.getProfile(studentSession.user.id)).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+      await expect(gateway.isAdmin(studentSession.user.id)).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+      expect(supabase.client.rpc.mock.calls).toEqual([['etut_get_profile'], ['etut_is_admin']]);
+    });
+  });
+
+  describe('personal data summary', () => {
+    const session = { access_token: 'test-access', user: { id: 'student' } };
+    const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+    const accountData: AccountData = {
+      email: 'student@example.test',
+      createdAt: '2026-12-09T09:30:00.000001+00:00',
+      profile: {
+        username: 'ogrenci',
+        age: 17,
+        noticeVersion: '2026-12-03',
+        acknowledgedAt: '2026-12-09T09:30:00.000001+00:00',
+      },
+      dailyGoalMinutes: 45,
+      completedRounds: [{ focusEndedAt: '2026-12-09T10:10:00.123456+00:00', creditedMinutes: 25 }],
+    };
+
+    it('sends an empty body with the expected account session and accepts a refresh of that account', async () => {
+      const gateway = await browserGateway();
+      const fetchSummary = vi.fn(globalThis.fetch);
+      vi.stubGlobal('fetch', fetchSummary);
+      supabase.client.auth.getSession
+        .mockResolvedValueOnce({ data: { session }, error: null })
+        .mockResolvedValueOnce({ data: { session: { ...session, access_token: 'refreshed-access' } }, error: null });
+      supabase.client.rpc.mockResolvedValueOnce({ data: accountData, error: null });
+
+      await expect(gateway.getAccountData(session.user.id)).resolves.toEqual(accountData);
+      expect(fetchSummary).toHaveBeenCalledExactlyOnceWith('/api/etut/get-account-data', expect.objectContaining({
+        body: '{}',
+        headers: { Authorization: 'Bearer test-access', 'Content-Type': 'application/json' },
+      }));
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_account_data');
+    });
+
+    it.each([
+      { state: 'there is no session', current: null },
+      { state: 'another account is in session storage', current: otherSession },
+    ])('does not request personal data when $state', async ({ current }) => {
+      const gateway = await browserGateway();
+      const fetchSummary = vi.fn();
+      vi.stubGlobal('fetch', fetchSummary);
+      supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session: current }, error: null });
+
+      await expect(gateway.getAccountData(session.user.id)).rejects.toThrow('Devam etmek için giriş yap.');
+      expect(fetchSummary).not.toHaveBeenCalled();
+    });
+
+    it('discards returned data if the account changed in storage while the request was in flight', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession
+        .mockResolvedValueOnce({ data: { session }, error: null })
+        .mockResolvedValueOnce({ data: { session: otherSession }, error: null });
+      supabase.client.rpc.mockResolvedValueOnce({ data: accountData, error: null });
+
+      await expect(gateway.getAccountData(session.user.id)).rejects.toThrow('Devam etmek için giriş yap.');
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_account_data');
+      expect(supabase.client.auth.getSession).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not start an export canceled during the first session read', async () => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const sessionRead = Promise.withResolvers<{ data: { session: typeof session }; error: null }>();
+      const fetchSummary = vi.fn();
+      vi.stubGlobal('fetch', fetchSummary);
+      supabase.client.auth.getSession.mockReturnValueOnce(sessionRead.promise);
+
+      const exportRequest = gateway.getAccountData(session.user.id, controller.signal);
+      controller.abort();
+      sessionRead.resolve({ data: { session }, error: null });
+
+      await expect(exportRequest).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchSummary).not.toHaveBeenCalled();
+    });
+
+    it('passes cancellation to fetch and discards an export completed after cancellation', async () => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const requestStarted = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchSummary = vi.fn(() => {
+        requestStarted.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal('fetch', fetchSummary);
+      supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session }, error: null });
+
+      const exportRequest = gateway.getAccountData(session.user.id, controller.signal);
+      await requestStarted.promise;
+      expect(fetchSummary).toHaveBeenCalledExactlyOnceWith('/api/etut/get-account-data', expect.objectContaining({
+        signal: controller.signal,
+        cache: 'no-store',
+      }));
+      controller.abort();
+      response.resolve(Response.json({ data: accountData, error: null }));
+
+      await expect(exportRequest).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('administrator actions and chat reports', () => {
+    const accountId = studentSession.user.id;
+    const otherSession = { access_token: 'other-access', user: { id: 'different-account' } };
+    const messageId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
+    const sentAt = '2026-12-08T12:00:00.123456+03:00';
+    const reviewedAt = '2026-12-08T12:01:00.654321+03:00';
+
+    it('preserves the full cursor from the report list when requesting the next page', async () => {
+      const gateway = await browserGateway();
+      const report: ChatReport = {
+        messageId,
+        message: 'Bildirilen mesaj',
+        sentAt,
+        roomName: 'Matematik etüdü',
+        senderLabel: 'Öğrenci 1234ABCD',
+        reporterCount: 2,
+        review: { decision: 'no_action', reviewedAt },
+      };
+      const firstPage: ChatReports = {
+        reports: [report],
+        nextCursor: { createdAt: sentAt, id: messageId },
+      };
+      const lastPage: ChatReports = { reports: [], nextCursor: null };
+      supabase.client.rpc.mockResolvedValueOnce({ data: firstPage, error: null })
+        .mockResolvedValueOnce({ data: lastPage, error: null });
+
+      const page = await gateway.listAdminChatReports(accountId, 'reviewed');
+      expect(page).toEqual(firstPage);
+      await expect(gateway.listAdminChatReports(accountId, 'reviewed', page.nextCursor)).resolves.toEqual(lastPage);
+      expect(supabase.client.rpc.mock.calls).toEqual([
+        ['etut_admin_list_chat_reports', {
+          p_status: 'reviewed',
+          p_before_created_at: null,
+          p_before_id: null,
+        }],
+        ['etut_admin_list_chat_reports', {
+          p_status: 'reviewed',
+          p_before_created_at: '2026-12-08T12:00:00.123456+03:00',
+          p_before_id: messageId,
+        }],
+      ]);
+    });
+
+    it.each(['violation', 'no_action'] as const)('forwards and returns the %s decision', async decision => {
+      const gateway = await browserGateway();
+      const review = { decision, reviewedAt };
+      supabase.client.rpc.mockResolvedValueOnce({ data: review, error: null });
+
+      await expect(gateway.reviewAdminChatReport(accountId, messageId, decision)).resolves.toEqual(review);
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_admin_review_chat_report', {
+        p_message_id: messageId,
+        p_decision: decision,
+      });
+    });
+
+    it('maps invalid cursors and report decisions to Turkish', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_report_cursor' } })
+        .mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_report_review' } });
+
+      await expect(gateway.listAdminChatReports(accountId, 'pending', { createdAt: sentAt, id: messageId }))
+        .rejects.toThrow('Bildirim sayfası açılamadı. Listeyi yenile.');
+      await expect(gateway.reviewAdminChatReport(accountId, messageId, 'violation'))
+        .rejects.toThrow('Bildirim kararını kontrol edip tekrar dene.');
+    });
+
+    it.each([
+      ['etut_auth_required', 'Devam etmek için giriş yap.'],
+      ['etut_admin_required', 'Bu işlem için yönetici yetkisi gerekiyor.'],
+      ['etut_admin_mfa_required', 'Yönetim panelini kullanmak için iki adımlı doğrulamayı tamamla.'],
+    ])('preserves the %s access denial from an admin action', async (code, message) => {
+      const gateway = await browserGateway();
+      const { AdminAccessDeniedError } = await import('./access-error');
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+      const result = gateway.reviewAdminChatReport(accountId, messageId, 'violation');
+      await expect(result).rejects.toBeInstanceOf(AdminAccessDeniedError);
+      await expect(result).rejects.toMatchObject({ code, message });
+    });
+
+    it('signals a missing session before making an admin request', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: null });
+
+      await expect(gateway.getAdminSummary(accountId)).rejects.toMatchObject({ name: 'AdminAccessDeniedError', code: 'etut_auth_required' });
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('does not send admin requests when a different account is active', async () => {
+      const gateway = await browserGateway();
+      const fetchAdmin = vi.fn();
+      vi.stubGlobal('fetch', fetchAdmin);
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+
+      const denied = { name: 'AdminAccessDeniedError', code: 'etut_auth_required' };
+      await expect(gateway.getAdminSummary(accountId)).rejects.toMatchObject(denied);
+      await expect(gateway.getAdminMembers(accountId, '', 0)).rejects.toMatchObject(denied);
+      await expect(gateway.setMemberBan(accountId, messageId, true)).rejects.toMatchObject(denied);
+      await expect(gateway.getModerationLog(accountId)).rejects.toMatchObject(denied);
+      await expect(gateway.listAdminChatReports(accountId, 'pending')).rejects.toMatchObject(denied);
+      await expect(gateway.reviewAdminChatReport(accountId, messageId, 'violation')).rejects.toMatchObject(denied);
+      expect(fetchAdmin).not.toHaveBeenCalled();
+    });
+
+    it('discards a pending report page after the active account changes', async () => {
+      const gateway = await browserGateway();
+      const requestStarted = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<{ data: ChatReports; error: null }>();
+      supabase.client.rpc.mockImplementationOnce(() => {
+        requestStarted.resolve();
+        return response.promise;
+      });
+
+      const result = gateway.listAdminChatReports(accountId, 'pending');
+      await requestStarted.promise;
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+      response.resolve({
+        data: {
+          reports: [{
+            messageId,
+            message: 'Bildirilen özel mesaj',
+            sentAt,
+            roomName: 'Özel etüt',
+            senderLabel: 'Öğrenci 1234ABCD',
+            reporterCount: 1,
+            review: null,
+          }],
+          nextCursor: null,
+        },
+        error: null,
+      });
+
+      await expect(result).rejects.toMatchObject({ name: 'AdminAccessDeniedError', code: 'etut_auth_required' });
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_admin_list_chat_reports', {
+        p_status: 'pending', p_before_created_at: null, p_before_id: null,
+      });
+    });
+
+    it('keeps protected member errors scoped to the attempted action', async () => {
+      const gateway = await browserGateway();
+      const { AdminAccessDeniedError } = await import('./access-error');
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_admin_protected' } });
+
+      const result = gateway.setMemberBan(accountId, messageId, true);
+      await expect(result).rejects.not.toBeInstanceOf(AdminAccessDeniedError);
+      await expect(result).rejects.toThrow('Yönetici hesapları engellenemez.');
+    });
+  });
+
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
     const gateway = await browserGateway();
     const rpc = supabase.client.rpc;
@@ -115,10 +726,10 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce({ data: null, error: null })
       .mockResolvedValueOnce({ data: null, error: { message: 'etut_music_host_required' } });
 
-    await expect(gateway.getPlaylist('room-1')).resolves.toEqual(playlist);
-    await gateway.addTrack('room-1', { ...track, title: '  Odak müziği  ' });
-    await gateway.selectTrack('room-1', null);
-    await expect(gateway.removeTrack('room-1', track.id)).rejects.toThrow('Parça seçimini ve kaldırmayı oda sahibi yapabilir.');
+    await expect(gateway.getPlaylist(studentSession.user.id, 'room-1')).resolves.toEqual(playlist);
+    await gateway.addTrack(studentSession.user.id, 'room-1', { ...track, title: '  Odak müziği  ' });
+    await gateway.selectTrack(studentSession.user.id, 'room-1', null);
+    await expect(gateway.removeTrack(studentSession.user.id, 'room-1', track.id)).rejects.toThrow('Parça seçimini ve kaldırmayı oda sahibi yapabilir.');
 
     expect(rpc.mock.calls).toEqual([
       ['etut_get_playlist', { p_room_id: 'room-1' }],
@@ -148,7 +759,7 @@ describe('Supabase room gateway', () => {
 
     expect(supabase.createClient).toHaveBeenCalledExactlyOnceWith(projectUrl, publishableKey);
     supabase.client.rpc.mockResolvedValueOnce({ data: room, error: null });
-    await expect(gateway.createRoom({ ...room, password: ' sifre123 ' })).resolves.toEqual(room);
+    await expect(gateway.createRoom(studentSession.user.id, { ...room, password: ' sifre123 ' })).resolves.toEqual(room);
     expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_create_room', {
       p_name: 'Deneme',
       p_subject: 'Matematik',
@@ -160,7 +771,7 @@ describe('Supabase room gateway', () => {
     });
 
     supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_seat_taken' } });
-    await expect(gateway.joinRoom({ roomId: room.id, seat: 1 })).rejects.toThrow('Bu sandalye doldu.');
+    await expect(gateway.joinRoom(studentSession.user.id, { roomId: room.id, seat: 1 })).rejects.toThrow('Bu sandalye doldu.');
     expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_join_room', {
       p_room_id: room.id,
       p_seat: 1,
@@ -169,7 +780,7 @@ describe('Supabase room gateway', () => {
     });
 
     supabase.client.rpc.mockResolvedValueOnce({ data: room, error: null });
-    await expect(gateway.joinRoom({ inviteToken: 'token-1', password: ' Şifre123 ' })).resolves.toEqual(room);
+    await expect(gateway.joinRoom(studentSession.user.id, { inviteToken: 'token-1', password: ' Şifre123 ' })).resolves.toEqual(room);
     expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_join_room', {
       p_room_id: null,
       p_seat: null,
@@ -178,12 +789,16 @@ describe('Supabase room gateway', () => {
     });
 
     supabase.client.rpc.mockResolvedValueOnce({ data: { error: 'etut_bad_password' }, error: null });
-    await expect(gateway.joinRoom({ inviteToken: 'token-1', password: 'yanlis' })).rejects.toThrow('Oda şifresi yanlış.');
+    await expect(gateway.joinRoom(studentSession.user.id, { inviteToken: 'token-1', password: 'yanlis' })).rejects.toThrow('Oda şifresi yanlış.');
     supabase.client.rpc.mockResolvedValueOnce({ data: { error: 'etut_password_rate_limited' }, error: null });
-    await expect(gateway.joinRoom({ inviteToken: 'token-1', password: 'yanlis' })).rejects.toThrow('Çok fazla yanlış şifre denedin.');
+    await expect(gateway.joinRoom(studentSession.user.id, { inviteToken: 'token-1', password: 'yanlis' })).rejects.toThrow('Çok fazla yanlış şifre denedin.');
 
     supabase.client.rpc.mockResolvedValueOnce({ data: null, error: null });
-    await expect(gateway.getInvite('expired')).resolves.toBeNull();
+    await expect(gateway.getInvite(studentSession.user.id, 'expired')).resolves.toBeNull();
+
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: null });
+    await expect(gateway.leaveRoom(studentSession.user.id, room.id)).resolves.toBeUndefined();
+    expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_leave_room', { p_room_id: room.id });
   });
 
   it('awaits account confirmation and maps sign-in errors', async () => {
@@ -312,11 +927,11 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce({ data: started, error: null })
       .mockResolvedValueOnce({ data: null, error: { message: 'etut_host_required' } });
 
-    await expect(gateway.getRound('room-1')).resolves.toEqual(waiting);
-    await expect(gateway.startRound('room-1')).resolves.toEqual(started);
+    await expect(gateway.getRound(studentSession.user.id, 'room-1')).resolves.toEqual(waiting);
+    await expect(gateway.startRound(studentSession.user.id, 'room-1')).resolves.toEqual(started);
     expect(supabase.client.rpc).toHaveBeenNthCalledWith(1, 'etut_get_round', { p_room_id: 'room-1' });
     expect(supabase.client.rpc).toHaveBeenNthCalledWith(2, 'etut_start_round', { p_room_id: 'room-1' });
-    await expect(gateway.startRound('room-1')).rejects.toThrow('Çalışma turunu yalnızca oda sahibi başlatabilir.');
+    await expect(gateway.startRound(studentSession.user.id, 'room-1')).rejects.toThrow('Çalışma turunu yalnızca oda sahibi başlatabilir.');
   });
 
   it('relays chat reads, idempotent sends, reports, and block changes', async () => {
@@ -339,17 +954,17 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce(success)
       .mockResolvedValueOnce({ data: null, error: { message: 'etut_chat_closed' } });
 
-    await expect(gateway.getChat('room-1')).resolves.toEqual(feed);
-    await expect(gateway.sendMessage('room-1', 'İyi çalışmalar!', 'message-2')).resolves.toBeUndefined();
-    await expect(gateway.reportMessage('room-1', 'message-1')).resolves.toBeUndefined();
-    await expect(gateway.setChatBlock('room-1', 'member-2', false)).resolves.toBeUndefined();
+    await expect(gateway.getChat(studentSession.user.id, 'room-1')).resolves.toEqual(feed);
+    await expect(gateway.sendMessage(studentSession.user.id, 'room-1', 'İyi çalışmalar!', 'message-2')).resolves.toBeUndefined();
+    await expect(gateway.reportMessage(studentSession.user.id, 'room-1', 'message-1')).resolves.toBeUndefined();
+    await expect(gateway.setChatBlock(studentSession.user.id, 'room-1', 'member-2', false)).resolves.toBeUndefined();
     expect(supabase.client.rpc.mock.calls).toEqual([
       ['etut_get_chat', { p_room_id: 'room-1' }],
       ['etut_send_message', { p_room_id: 'room-1', p_body: 'İyi çalışmalar!', p_message_id: 'message-2' }],
       ['etut_report_message', { p_room_id: 'room-1', p_message_id: 'message-1' }],
       ['etut_set_chat_block', { p_room_id: 'room-1', p_user_id: 'member-2', p_blocked: false }],
     ]);
-    await expect(gateway.sendMessage('room-1', 'Bir mesaj', 'message-3')).rejects.toThrow('Sohbet mola sırasında açık.');
+    await expect(gateway.sendMessage(studentSession.user.id, 'room-1', 'Bir mesaj', 'message-3')).rejects.toThrow('Sohbet mola sırasında açık.');
   });
 
   it('listens only to updates for the specified room, including subscription recovery', async () => {
@@ -403,11 +1018,11 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce({ data: completed, error: null })
       .mockResolvedValueOnce({ data: null, error: null });
 
-    await expect(gateway.getProgress()).resolves.toEqual(summary);
-    await expect(gateway.setGoal(90)).resolves.toEqual(newGoal);
-    await expect(gateway.getRoundProgress('room-1', 2)).resolves.toEqual(round);
-    await expect(gateway.completeRound('room-1', 2)).resolves.toEqual(completed);
-    await expect(gateway.reviewPeer('room-1', 2, 'member-2', 'focused')).resolves.toBeUndefined();
+    await expect(gateway.getProgress(studentSession.user.id)).resolves.toEqual(summary);
+    await expect(gateway.setGoal(studentSession.user.id, 90)).resolves.toEqual(newGoal);
+    await expect(gateway.getRoundProgress(studentSession.user.id, 'room-1', 2)).resolves.toEqual(round);
+    await expect(gateway.completeRound(studentSession.user.id, 'room-1', 2)).resolves.toEqual(completed);
+    await expect(gateway.reviewPeer(studentSession.user.id, 'room-1', 2, 'member-2', 'focused')).resolves.toBeUndefined();
     expect(supabase.client.rpc.mock.calls).toEqual([
       ['etut_get_progress'],
       ['etut_set_goal', { p_target_minutes: 90 }],
@@ -425,9 +1040,45 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_review' } })
       .mockResolvedValueOnce({ data: null, error: { message: 'database details' } });
 
-    await expect(gateway.setGoal(0)).rejects.toThrow('Günlük hedef için geçerli bir dakika değeri gir.');
-    await expect(gateway.completeRound('room-1', 2)).rejects.toThrow('Bu çalışma turu hesabına eklenemiyor.');
-    await expect(gateway.reviewPeer('room-1', 2, 'member-2', 'focused')).rejects.toThrow('Bu tur için bu katılımcıya geri bildirim gönderilemiyor.');
-    await expect(gateway.getProgress()).rejects.toThrow('Çalışma özeti yüklenemedi. Tekrar dene.');
+    await expect(gateway.setGoal(studentSession.user.id, 0)).rejects.toThrow('Günlük hedef için geçerli bir dakika değeri gir.');
+    await expect(gateway.completeRound(studentSession.user.id, 'room-1', 2)).rejects.toThrow('Bu çalışma turu hesabına eklenemiyor.');
+    await expect(gateway.reviewPeer(studentSession.user.id, 'room-1', 2, 'member-2', 'focused')).rejects.toThrow('Bu tur için bu katılımcıya geri bildirim gönderilemiyor.');
+    await expect(gateway.getProgress(studentSession.user.id)).rejects.toThrow('Çalışma özeti yüklenemedi. Tekrar dene.');
+  });
+
+  it('does not send progress reads or goal writes for a different account in session storage', async () => {
+    const gateway = await browserGateway();
+    const fetchProgress = vi.fn();
+    vi.stubGlobal('fetch', fetchProgress);
+
+    await expect(gateway.getProgress('previous-student')).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+    await expect(gateway.setGoal('previous-student', 90)).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+    expect(fetchProgress).not.toHaveBeenCalled();
+  });
+
+  it.each(['read', 'save'])('discards the result of a progress %s if the session changes during the request', async operation => {
+    const gateway = await browserGateway();
+    const summary: ProgressSummary = {
+      targetMinutes: 90, todayMinutes: 25, weekStart: '2026-11-30', myRank: null, myPoints: 0, leaderboard: [], feedback: [],
+    };
+    supabase.client.auth.getSession
+      .mockResolvedValueOnce({ data: { session: studentSession }, error: null })
+      .mockResolvedValueOnce({ data: { session: { access_token: 'other-access', user: { id: 'other-student' } } }, error: null });
+    supabase.client.rpc.mockResolvedValueOnce({ data: summary, error: null });
+
+    const request = operation === 'read'
+      ? gateway.getProgress(studentSession.user.id)
+      : gateway.setGoal(studentSession.user.id, 90);
+    await expect(request).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+    expect(supabase.client.rpc).toHaveBeenCalledOnce();
+  });
+
+  it('signals an authoritative refusal while requesting progress for the current account', async () => {
+    const gateway = await browserGateway();
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_member_banned' } });
+
+    await expect(gateway.getProgress(studentSession.user.id)).rejects.toMatchObject({
+      name: 'AccountAccessDeniedError', message: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
+    });
   });
 });

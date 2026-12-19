@@ -36,6 +36,7 @@ describe('ProgressPanel', () => {
     render(<ProgressPanel summary={summary} error={null} onRefresh={vi.fn()} onSaveGoal={vi.fn()} onClose={vi.fn()} />);
 
     expect(screen.getByText('35 dk')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Hesap verilerim' }).getAttribute('href')).toBe('/gizlilik#hesap-verileri');
     expect(screen.getByText('Hedefe 25 dk kaldı.')).toBeTruthy();
     const meter = screen.getByRole('progressbar', { name: 'Günlük hedef ilerlemesi' });
     expect(meter.getAttribute('max')).toBe('60');
