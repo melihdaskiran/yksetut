@@ -20,7 +20,9 @@ database="${prefix}-database"
 auth="${prefix}-auth"
 rest="${prefix}-rest"
 realtime="${prefix}-realtime"
+mailbox="${prefix}-mailbox"
 realtime_enabled=${ETUT_TEST_REALTIME:-0}
+email_enabled=${ETUT_TEST_EMAIL:-0}
 gateway_pid=
 random_hex() {
   node -p 'require("node:crypto").randomBytes(32).toString("hex")'
@@ -35,7 +37,7 @@ cleanup() {
     kill "$gateway_pid" 2>/dev/null || true
     wait "$gateway_pid" 2>/dev/null || true
   fi
-  docker rm -f "$realtime" "$rest" "$auth" "$database" >/dev/null 2>&1 || true
+  docker rm -f "$mailbox" "$realtime" "$rest" "$auth" "$database" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   rm -f -- "$fixture/gateway-url" "$fixture/wal2json.tar.gz"
   rmdir -- "$fixture"
@@ -82,6 +84,17 @@ throw new Error(`Local test service unavailable at ${url}`);
 JS
 }
 
+fixture_jwt() {
+  ETUT_MFA_JWT_SECRET="$jwt_secret" node --input-type=module - "$1" "$2" <<'JS'
+import { createHmac } from 'node:crypto';
+const [role, lifetime] = process.argv.slice(2);
+const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+const claims = { role, aud: 'authenticated', exp: Math.floor(Date.now() / 1000) + Number(lifetime) };
+const body = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode(claims);
+console.log(body + '.' + createHmac('sha256', process.env.ETUT_MFA_JWT_SECRET).update(body).digest('base64url'));
+JS
+}
+
 docker network create "$network" >/dev/null
 postgres_options=()
 if [[ $realtime_enabled == 1 ]]; then
@@ -124,19 +137,62 @@ grant usage on schema auth to anon, authenticated;
 grant execute on function auth.jwt(), auth.uid() to anon, authenticated;
 SQL
 
-docker run --detach --name "$auth" --network "$network" --publish 127.0.0.1::9999 \
-  -e GOTRUE_API_HOST=0.0.0.0 -e GOTRUE_API_PORT=9999 -e API_EXTERNAL_URL=http://127.0.0.1:9999 \
+auth_publish_port=
+auth_external_url=http://127.0.0.1:9999
+auth_site_url=$auth_external_url
+auth_autoconfirm=true
+mail_options=()
+if [[ $email_enabled == 1 ]]; then
+  export ETUT_TEST_AUTH_EMAIL_APP_URL=${ETUT_TEST_AUTH_EMAIL_APP_URL:-http://127.0.0.1:3197}
+  if [[ ! $ETUT_TEST_AUTH_EMAIL_APP_URL =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
+    echo 'The email test app must use an HTTP loopback origin with a port.' >&2
+    exit 2
+  fi
+  docker run --detach --name "$mailbox" --network "$network" --publish 127.0.0.1::8025 \
+    axllent/mailpit:v1.27.10@sha256:b1f1be18af530d939a11ee8820b379e0c88eeec204d904bfad68862adced3a5a >/dev/null
+  export ETUT_TEST_MAILBOX_URL
+  ETUT_TEST_MAILBOX_URL="http://$(docker port "$mailbox" 8025/tcp)"
+  wait_for_http "$ETUT_TEST_MAILBOX_URL/readyz"
+
+  # GoTrue needs the browser-facing address before it can compose verification links.
+  auth_publish_port=$(node --input-type=module - <<'JS'
+import { createServer } from 'node:net';
+const socket = createServer();
+socket.listen(0, '127.0.0.1', () => {
+  console.log(socket.address().port);
+  socket.close();
+});
+JS
+)
+  auth_external_url="http://127.0.0.1:$auth_publish_port"
+  auth_site_url=$ETUT_TEST_AUTH_EMAIL_APP_URL
+  auth_autoconfirm=false
+  mail_options=(
+    -e "GOTRUE_URI_ALLOW_LIST=$auth_site_url/salon,$auth_site_url/sifre-yenile"
+    -e GOTRUE_JWT_ADMIN_ROLES=service_role
+    -e "GOTRUE_SMTP_HOST=$mailbox" -e GOTRUE_SMTP_PORT=1025
+    -e GOTRUE_SMTP_MAX_FREQUENCY=0s
+    -e GOTRUE_SMTP_ADMIN_EMAIL=etut-mail@example.test -e GOTRUE_SMTP_SENDER_NAME=ETUT
+  )
+fi
+
+docker run --detach --name "$auth" --network "$network" --publish "127.0.0.1:$auth_publish_port:9999" \
+  -e GOTRUE_API_HOST=0.0.0.0 -e GOTRUE_API_PORT=9999 -e "API_EXTERNAL_URL=$auth_external_url" \
   -e GOTRUE_DB_DRIVER=postgres -e GOTRUE_DB_NAMESPACE=auth \
   -e "GOTRUE_DB_DATABASE_URL=postgres://postgres:${pg_password}@${database}:5432/postgres?sslmode=disable" \
-  -e GOTRUE_SITE_URL=http://127.0.0.1:9999 -e GOTRUE_DISABLE_SIGNUP=false \
+  -e "GOTRUE_SITE_URL=$auth_site_url" -e GOTRUE_DISABLE_SIGNUP=false \
   -e "GOTRUE_JWT_SECRET=$jwt_secret" -e GOTRUE_JWT_AUD=authenticated \
   -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated -e GOTRUE_JWT_EXP=1200 \
-  -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true -e GOTRUE_MAILER_AUTOCONFIRM=true \
+  -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true -e "GOTRUE_MAILER_AUTOCONFIRM=$auth_autoconfirm" \
   -e GOTRUE_MFA_TOTP_ENROLL_ENABLED=true -e GOTRUE_MFA_TOTP_VERIFY_ENABLED=true \
+  "${mail_options[@]}" \
   supabase/gotrue:v2.199.0 >/dev/null
 
 auth_origin="http://$(docker port "$auth" 9999/tcp)"
 wait_for_http "$auth_origin/health"
+if [[ $email_enabled == 1 ]]; then
+  export ETUT_TEST_AUTH_ORIGIN=$auth_origin
+fi
 
 if [[ $realtime_enabled == 1 ]]; then
   # The room migration adds its table to the publication when it already exists.
@@ -162,14 +218,7 @@ rest_origin="http://$(docker port "$rest" 3000/tcp)"
 wait_for_http "$rest_origin/"
 
 export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$(ETUT_MFA_JWT_SECRET="$jwt_secret" node --input-type=module - <<'JS'
-import { createHmac } from 'node:crypto';
-const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-const claims = { role: 'anon', aud: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 };
-const body = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode(claims);
-console.log(body + '.' + createHmac('sha256', process.env.ETUT_MFA_JWT_SECRET).update(body).digest('base64url'));
-JS
-)
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$(fixture_jwt anon 3600)
 
 realtime_origin=
 if [[ $realtime_enabled == 1 ]]; then
@@ -200,7 +249,11 @@ export ETUT_MFA_ADMIN_EMAIL=admin-mfa@example.com
 export ETUT_MFA_LEARNER_EMAIL=learner-mfa@example.com
 export ETUT_MFA_TEST_PASSWORD
 ETUT_MFA_TEST_PASSWORD="Test-A9-$(random_hex)"
-admin_id=$(node --input-type=module - <<'JS'
+fixture_admin_key=
+if [[ $email_enabled == 1 ]]; then
+  fixture_admin_key=$(fixture_jwt service_role 60)
+fi
+admin_id=$(ETUT_MFA_FIXTURE_ADMIN_KEY="$fixture_admin_key" node --input-type=module - <<'JS'
 import { createClient } from '@supabase/supabase-js';
 const {
   NEXT_PUBLIC_SUPABASE_URL: origin,
@@ -208,19 +261,25 @@ const {
   ETUT_MFA_ADMIN_EMAIL: admin,
   ETUT_MFA_LEARNER_EMAIL: learner,
   ETUT_MFA_TEST_PASSWORD: password,
+  ETUT_MFA_FIXTURE_ADMIN_KEY: fixtureAdminKey,
 } = process.env;
-const { auth } = createClient(origin, key, { auth: { persistSession: false, autoRefreshToken: false } });
+
+const { auth } = createClient(origin, fixtureAdminKey || key, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
 for (const [email, username] of [[admin, 'mfa_admin'], [learner, 'mfa_learner']]) {
-  const { data, error } = await auth.signUp({
-    email, password, options: { data: { etut_profile: { username, age: 18, noticeVersion: '2026-12-03' } } },
-  });
-  if (error || !data.session || !data.user?.email_confirmed_at) {
-    throw new Error('The local fixture account could not be confirmed: ' + (error?.message ?? 'missing session'));
+  const profile = { etut_profile: { username, age: 18, noticeVersion: '2026-12-03' } };
+  const { data, error } = fixtureAdminKey
+    ? await auth.admin.createUser({ email, password, email_confirm: true, user_metadata: profile })
+    : await auth.signUp({ email, password, options: { data: profile } });
+  if (error || !data.user?.email_confirmed_at || (!fixtureAdminKey && !data.session)) {
+    throw new Error('The local fixture account could not be confirmed: ' + (error?.message ?? 'missing confirmation'));
   }
   if (email === admin) console.log(data.user.id);
 }
 JS
 )
+unset fixture_admin_key
 ETUT_MFA_MODERATION_ROOM_ID=$(pg_local -v admin_id="$admin_id" -v learner_email="$ETUT_MFA_LEARNER_EMAIL" <<'SQL'
 insert into public.etut_admins(user_id) values (:'admin_id');
 

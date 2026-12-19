@@ -45,9 +45,9 @@
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
 
-### Yönetici doğrulaması ve oda bildirimlerini sınama
+### E-posta, yönetici doğrulaması ve oda bildirimlerini sınama
 
-GitHub Actions, **Administrator MFA browser test** işinde yönetici doğrulamasını ve özel oda bildirimlerini sıkı CSP altında sınar. İş, tüm veritabanı göçlerini sırayla uygular ve Chromium’un yönetim sayfasındaki TOTP kurulum QR kodunu yüklediğini doğrular. İki test hesabı kendi hesap özetini alabilir. Başka bir sekmede çıkış yapıldığında bekleyen indirme iptal edilir. Yeni oturumla aynı sekmede yalnızca yeni hesabın özeti indirilir. PostgreSQL değişikliklerinin yetkili oda üyesine ulaştığını ve üyeliği biten hesaba sonraki güncellemenin gönderilmediğini kontrol eder. Barındırılan test projesinde TOTP ayarlarını, yönetici girişini ve Realtime bağlantısını ayrıca doğrula.
+GitHub Actions, **Administrator MFA browser test** işinde yönetici doğrulamasını ve özel oda bildirimlerini sıkı CSP altında sınar. Yerel Supabase Auth, üyelik onayı ve parola yenileme e-postalarını geçici Mailpit kutusuna gönderir. Chromium e-postadaki bağlantıları açar, hesabı doğrular ve yeni parolayla giriş yapar. İş, tüm veritabanı göçlerini sırayla uygular ve Chromium’un yönetim sayfasındaki TOTP kurulum QR kodunu yüklediğini doğrular. İki test hesabı kendi hesap özetini alabilir. Başka bir sekmede çıkış yapıldığında bekleyen indirme iptal edilir. Yeni oturumla aynı sekmede yalnızca yeni hesabın özeti indirilir. PostgreSQL değişikliklerinin yetkili oda üyesine ulaştığını ve üyeliği biten hesaba sonraki güncellemenin gönderilmediğini kontrol eder. Barındırılan test projesinde özel SMTP teslimatını, TOTP ayarlarını, yönetici girişini ve Realtime bağlantısını ayrıca doğrula.
 
 Docker ve `curl` hazırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:supabase-browser` çalıştır. Test, PostgreSQL’in WAL çözümleyicisini sabit bir sürümden indirir ve sağlama toplamını denetler.
 
