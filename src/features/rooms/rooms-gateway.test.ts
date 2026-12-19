@@ -124,7 +124,7 @@ describe('Supabase room gateway', () => {
     const { isAccountAccessDenied, isRoomAccessDenied, RoomAccessDeniedError } = await import('./access-error');
     supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
 
-    const error = await gateway.getRound('room-1').catch((reason: unknown) => reason);
+    const error = await gateway.getRound(studentSession.user.id, 'room-1').catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(RoomAccessDeniedError);
     expect(error).toMatchObject({ code, message });
     expect(isAccountAccessDenied(error)).toBe(account);
@@ -139,7 +139,7 @@ describe('Supabase room gateway', () => {
     const { isRoomAccessDenied } = await import('./access-error');
     supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
 
-    const error = await gateway.getRound('room-1').catch((reason: unknown) => reason);
+    const error = await gateway.getRound(studentSession.user.id, 'room-1').catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({ message });
     expect(isRoomAccessDenied(error)).toBe(false);
@@ -356,6 +356,62 @@ describe('Supabase room gateway', () => {
 
       await expect(request).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
       expect(supabase.client.rpc).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('account-scoped study room operations', () => {
+    const roomId = 'room-1';
+    const round = 2;
+    const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+
+    it('does not send timer, chat, music, or progress requests for a different account', async () => {
+      const gateway = await browserGateway();
+      const fetchRoom = vi.fn();
+      vi.stubGlobal('fetch', fetchRoom);
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+      const accountId = studentSession.user.id;
+      const denied = { name: 'AccountAccessDeniedError' };
+
+      await expect(gateway.getRound(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.startRound(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.getChat(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.sendMessage(accountId, roomId, 'İyi çalışmalar!', 'message-1')).rejects.toMatchObject(denied);
+      await expect(gateway.reportMessage(accountId, roomId, 'message-1')).rejects.toMatchObject(denied);
+      await expect(gateway.setChatBlock(accountId, roomId, 'member-2', true)).rejects.toMatchObject(denied);
+      await expect(gateway.getPlaylist(accountId, roomId)).rejects.toMatchObject(denied);
+      await expect(gateway.addTrack(accountId, roomId, {
+        provider: 'youtube', mediaId: 'M7lc1UVf-VE', title: 'Odak müziği',
+      })).rejects.toMatchObject(denied);
+      await expect(gateway.selectTrack(accountId, roomId, null)).rejects.toMatchObject(denied);
+      await expect(gateway.removeTrack(accountId, roomId, 'track-1')).rejects.toMatchObject(denied);
+      await expect(gateway.getRoundProgress(accountId, roomId, round)).rejects.toMatchObject(denied);
+      await expect(gateway.completeRound(accountId, roomId, round)).rejects.toMatchObject(denied);
+      await expect(gateway.reviewPeer(accountId, roomId, round, 'member-2', 'focused')).rejects.toMatchObject(denied);
+      expect(fetchRoom).not.toHaveBeenCalled();
+    });
+
+    it('discards a late chat response after the active account changes', async () => {
+      const gateway = await browserGateway();
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<{ data: ChatFeed; error: null }>();
+      supabase.client.rpc.mockImplementationOnce(() => {
+        started.resolve();
+        return response.promise;
+      });
+
+      const read = gateway.getChat(studentSession.user.id, roomId);
+      await started.promise;
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+      response.resolve({ data: {
+        messages: [{
+          id: 'message-1', senderId: 'member-1', senderLabel: 'Üye A',
+          body: 'İyi çalışmalar!', createdAt: '2026-12-01T12:00:00Z',
+        }],
+        blockedUsers: [],
+      }, error: null });
+
+      await expect(read).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_chat', { p_room_id: roomId });
     });
   });
 
@@ -618,10 +674,10 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce({ data: null, error: null })
       .mockResolvedValueOnce({ data: null, error: { message: 'etut_music_host_required' } });
 
-    await expect(gateway.getPlaylist('room-1')).resolves.toEqual(playlist);
-    await gateway.addTrack('room-1', { ...track, title: '  Odak müziği  ' });
-    await gateway.selectTrack('room-1', null);
-    await expect(gateway.removeTrack('room-1', track.id)).rejects.toThrow('Parça seçimini ve kaldırmayı oda sahibi yapabilir.');
+    await expect(gateway.getPlaylist(studentSession.user.id, 'room-1')).resolves.toEqual(playlist);
+    await gateway.addTrack(studentSession.user.id, 'room-1', { ...track, title: '  Odak müziği  ' });
+    await gateway.selectTrack(studentSession.user.id, 'room-1', null);
+    await expect(gateway.removeTrack(studentSession.user.id, 'room-1', track.id)).rejects.toThrow('Parça seçimini ve kaldırmayı oda sahibi yapabilir.');
 
     expect(rpc.mock.calls).toEqual([
       ['etut_get_playlist', { p_room_id: 'room-1' }],
@@ -819,11 +875,11 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce({ data: started, error: null })
       .mockResolvedValueOnce({ data: null, error: { message: 'etut_host_required' } });
 
-    await expect(gateway.getRound('room-1')).resolves.toEqual(waiting);
-    await expect(gateway.startRound('room-1')).resolves.toEqual(started);
+    await expect(gateway.getRound(studentSession.user.id, 'room-1')).resolves.toEqual(waiting);
+    await expect(gateway.startRound(studentSession.user.id, 'room-1')).resolves.toEqual(started);
     expect(supabase.client.rpc).toHaveBeenNthCalledWith(1, 'etut_get_round', { p_room_id: 'room-1' });
     expect(supabase.client.rpc).toHaveBeenNthCalledWith(2, 'etut_start_round', { p_room_id: 'room-1' });
-    await expect(gateway.startRound('room-1')).rejects.toThrow('Çalışma turunu yalnızca oda sahibi başlatabilir.');
+    await expect(gateway.startRound(studentSession.user.id, 'room-1')).rejects.toThrow('Çalışma turunu yalnızca oda sahibi başlatabilir.');
   });
 
   it('relays chat reads, idempotent sends, reports, and block changes', async () => {
@@ -846,17 +902,17 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce(success)
       .mockResolvedValueOnce({ data: null, error: { message: 'etut_chat_closed' } });
 
-    await expect(gateway.getChat('room-1')).resolves.toEqual(feed);
-    await expect(gateway.sendMessage('room-1', 'İyi çalışmalar!', 'message-2')).resolves.toBeUndefined();
-    await expect(gateway.reportMessage('room-1', 'message-1')).resolves.toBeUndefined();
-    await expect(gateway.setChatBlock('room-1', 'member-2', false)).resolves.toBeUndefined();
+    await expect(gateway.getChat(studentSession.user.id, 'room-1')).resolves.toEqual(feed);
+    await expect(gateway.sendMessage(studentSession.user.id, 'room-1', 'İyi çalışmalar!', 'message-2')).resolves.toBeUndefined();
+    await expect(gateway.reportMessage(studentSession.user.id, 'room-1', 'message-1')).resolves.toBeUndefined();
+    await expect(gateway.setChatBlock(studentSession.user.id, 'room-1', 'member-2', false)).resolves.toBeUndefined();
     expect(supabase.client.rpc.mock.calls).toEqual([
       ['etut_get_chat', { p_room_id: 'room-1' }],
       ['etut_send_message', { p_room_id: 'room-1', p_body: 'İyi çalışmalar!', p_message_id: 'message-2' }],
       ['etut_report_message', { p_room_id: 'room-1', p_message_id: 'message-1' }],
       ['etut_set_chat_block', { p_room_id: 'room-1', p_user_id: 'member-2', p_blocked: false }],
     ]);
-    await expect(gateway.sendMessage('room-1', 'Bir mesaj', 'message-3')).rejects.toThrow('Sohbet mola sırasında açık.');
+    await expect(gateway.sendMessage(studentSession.user.id, 'room-1', 'Bir mesaj', 'message-3')).rejects.toThrow('Sohbet mola sırasında açık.');
   });
 
   it('listens only to updates for the specified room, including subscription recovery', async () => {
@@ -912,9 +968,9 @@ describe('Supabase room gateway', () => {
 
     await expect(gateway.getProgress(studentSession.user.id)).resolves.toEqual(summary);
     await expect(gateway.setGoal(studentSession.user.id, 90)).resolves.toEqual(newGoal);
-    await expect(gateway.getRoundProgress('room-1', 2)).resolves.toEqual(round);
-    await expect(gateway.completeRound('room-1', 2)).resolves.toEqual(completed);
-    await expect(gateway.reviewPeer('room-1', 2, 'member-2', 'focused')).resolves.toBeUndefined();
+    await expect(gateway.getRoundProgress(studentSession.user.id, 'room-1', 2)).resolves.toEqual(round);
+    await expect(gateway.completeRound(studentSession.user.id, 'room-1', 2)).resolves.toEqual(completed);
+    await expect(gateway.reviewPeer(studentSession.user.id, 'room-1', 2, 'member-2', 'focused')).resolves.toBeUndefined();
     expect(supabase.client.rpc.mock.calls).toEqual([
       ['etut_get_progress'],
       ['etut_set_goal', { p_target_minutes: 90 }],
@@ -933,8 +989,8 @@ describe('Supabase room gateway', () => {
       .mockResolvedValueOnce({ data: null, error: { message: 'database details' } });
 
     await expect(gateway.setGoal(studentSession.user.id, 0)).rejects.toThrow('Günlük hedef için geçerli bir dakika değeri gir.');
-    await expect(gateway.completeRound('room-1', 2)).rejects.toThrow('Bu çalışma turu hesabına eklenemiyor.');
-    await expect(gateway.reviewPeer('room-1', 2, 'member-2', 'focused')).rejects.toThrow('Bu tur için bu katılımcıya geri bildirim gönderilemiyor.');
+    await expect(gateway.completeRound(studentSession.user.id, 'room-1', 2)).rejects.toThrow('Bu çalışma turu hesabına eklenemiyor.');
+    await expect(gateway.reviewPeer(studentSession.user.id, 'room-1', 2, 'member-2', 'focused')).rejects.toThrow('Bu tur için bu katılımcıya geri bildirim gönderilemiyor.');
     await expect(gateway.getProgress(studentSession.user.id)).rejects.toThrow('Çalışma özeti yüklenemedi. Tekrar dene.');
   });
 

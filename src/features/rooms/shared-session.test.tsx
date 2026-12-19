@@ -24,6 +24,7 @@ const gateway = vi.hoisted(() => ({
 vi.mock('./rooms-gateway', () => ({ getRoomsGateway: () => gateway }));
 
 const roomId = 'study-room';
+const accountId = 'student';
 const epoch = 1_800_000_000_000;
 const durations = { workMinutes: 5, breakMinutes: 1 };
 const waiting: SharedRound = { ...durations, round: 0, serverNow: epoch, startedAt: null };
@@ -67,7 +68,7 @@ it('derives the phase from the server clock even when the device clock changes',
   gateway.getRound.mockImplementation(async () => ({
     ...durations, round: 1, startedAt, serverNow: epoch + performance.now(),
   }));
-  const first = renderHook(() => useSharedSession(roomId));
+  const first = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(first.result.current.timer).toEqual({ phase: 'focus', remainingMs: 1000 });
   expect(gateway.getChat).not.toHaveBeenCalled();
@@ -76,11 +77,11 @@ it('derives the phase from the server clock even when the device clock changes',
   vi.setSystemTime(new Date('2001-01-01T00:00:00Z'));
   await advance(1_000);
   expect(first.result.current.timer).toEqual({ phase: 'break', remainingMs: 60_000 });
-  expect(gateway.getChat).toHaveBeenCalledWith(roomId);
-  expect(gateway.getRoundProgress).toHaveBeenCalledWith(roomId, 1);
+  expect(gateway.getChat).toHaveBeenCalledWith(accountId, roomId);
+  expect(gateway.getRoundProgress).toHaveBeenCalledWith(accountId, roomId, 1);
 
   await advance(20_000);
-  const refreshed = renderHook(() => useSharedSession(roomId));
+  const refreshed = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(refreshed.result.current.timer).toEqual(first.result.current.timer);
 
@@ -90,14 +91,14 @@ it('derives the phase from the server clock even when the device clock changes',
 });
 
 it('applies a successful start and refreshes on Realtime notifications', async () => {
-  const { result, unmount } = renderHook(() => useSharedSession(roomId));
+  const { result, unmount } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(result.current.timer?.phase).toBe('waiting');
   const active = { ...waiting, round: 1, startedAt: epoch };
   gateway.startRound.mockResolvedValueOnce(active);
 
   await act(async () => { await result.current.startRound(); });
-  expect(gateway.startRound).toHaveBeenCalledWith(roomId);
+  expect(gateway.startRound).toHaveBeenCalledWith(accountId, roomId);
   expect(result.current.timer?.phase).toBe('focus');
 
   const next = { ...waiting, round: 2, startedAt: epoch + 360_000, serverNow: epoch + 361_000 };
@@ -112,7 +113,7 @@ it('applies a successful start and refreshes on Realtime notifications', async (
 it('retries a disconnected clock and keeps a refused start visible', async () => {
   gateway.getRound.mockRejectedValueOnce(new Error('Bağlantı kesildi.'));
   gateway.startRound.mockRejectedValueOnce(new Error('Tur zaten başladı.'));
-  const { result } = renderHook(() => useSharedSession(roomId));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(result.current.error).toBe('Bağlantı kesildi.');
 
@@ -128,7 +129,7 @@ it('retries a disconnected clock and keeps a refused start visible', async () =>
 it('resynchronizes immediately on reconnect and ignores a delayed pre-reconnect clock', async () => {
   const slowRead = Promise.withResolvers<SharedRound>();
   gateway.getRound.mockRejectedValueOnce(new Error('Bağlantı kesildi.')).mockReturnValueOnce(slowRead.promise);
-  const { result, unmount } = renderHook(() => useSharedSession(roomId));
+  const { result, unmount } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(result.current.error).toBe('Bağlantı kesildi.');
 
@@ -161,7 +162,7 @@ it('uses the fresh music selection and its server time when a room reconnects', 
   const previousRead = Promise.withResolvers<RoomPlaylist>();
   gateway.getPlaylist.mockResolvedValueOnce(first).mockReturnValueOnce(previousRead.promise).mockResolvedValueOnce(next);
 
-  const { result } = renderHook(() => useSharedSession(roomId));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(result.current.music.playlist).toBe(first);
 
@@ -176,7 +177,7 @@ it('uses the fresh music selection and its server time when a room reconnects', 
 });
 
 it('resynchronizes when a cached page is restored and skips an ordinary pageshow', async () => {
-  const { result, unmount } = renderHook(() => useSharedSession(roomId));
+  const { result, unmount } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
 
   await act(async () => { window.dispatchEvent(new PageTransitionEvent('pageshow')); });
@@ -197,7 +198,7 @@ it('resynchronizes when a cached page is restored and skips an ordinary pageshow
 it('keeps a confirmed newer round visible after a delayed start failure', async () => {
   const start = Promise.withResolvers<SharedRound>();
   gateway.startRound.mockReturnValueOnce(start.promise);
-  const { result } = renderHook(() => useSharedSession(roomId));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
 
   act(() => { void result.current.startRound(); });
@@ -213,9 +214,9 @@ it('keeps a confirmed newer round visible after a delayed start failure', async 
   expect(result.current.starting).toBe(false);
 });
 
-it('sends, reports and blocks with room scope and refreshes the feed', async () => {
+it('sends, reports and blocks with account and room scope and refreshes the feed', async () => {
   gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
-  const { result } = renderHook(() => useSharedSession(roomId));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(result.current.timer?.phase).toBe('break');
 
@@ -224,9 +225,9 @@ it('sends, reports and blocks with room scope and refreshes the feed', async () 
     await result.current.reportMessage('other-message');
     await result.current.setChatBlock('other-student', true);
   });
-  expect(gateway.sendMessage).toHaveBeenCalledWith(roomId, 'Kolay gelsin', 'message-id');
-  expect(gateway.reportMessage).toHaveBeenCalledWith(roomId, 'other-message');
-  expect(gateway.setChatBlock).toHaveBeenCalledWith(roomId, 'other-student', true);
+  expect(gateway.sendMessage).toHaveBeenCalledWith(accountId, roomId, 'Kolay gelsin', 'message-id');
+  expect(gateway.reportMessage).toHaveBeenCalledWith(accountId, roomId, 'other-message');
+  expect(gateway.setChatBlock).toHaveBeenCalledWith(accountId, roomId, 'other-student', true);
   expect(gateway.getChat).toHaveBeenCalledTimes(3);
 });
 
@@ -245,7 +246,7 @@ it('keeps a moderated message out of the feed when an earlier read finishes late
   const updatedFeed: ChatFeed = { messages: [], blockedUsers: [] };
   gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
   gateway.getChat.mockResolvedValue(previousFeed);
-  const { result } = renderHook(() => useSharedSession(roomId));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(result.current.chat).toEqual(previousFeed);
 
@@ -258,8 +259,35 @@ it('keeps a moderated message out of the feed when an earlier read finishes late
   expect(result.current.chat).toEqual(updatedFeed);
 });
 
+it('clears a prior account’s chat and ignores its pending read in the same room', async () => {
+  const priorFeed: ChatFeed = { messages: [], blockedUsers: [{ id: 'member', label: 'Öğrenci' }] };
+  const nextFeed: ChatFeed = { messages: [], blockedUsers: [] };
+  const lateRead = Promise.withResolvers<ChatFeed>();
+  const nextRound = Promise.withResolvers<SharedRound>();
+  const activeRound = { ...waiting, round: 1, startedAt: epoch - 310_000 };
+  gateway.getRound.mockResolvedValue(activeRound);
+  gateway.getChat.mockResolvedValueOnce(priorFeed).mockReturnValueOnce(lateRead.promise).mockResolvedValue(nextFeed);
+  const { result, rerender } = renderHook(({ viewer }) => useSharedSession(roomId, viewer), { initialProps: { viewer: accountId } });
+  await flushRequests();
+  expect(result.current.chat).toEqual(priorFeed);
+
+  act(() => realtime());
+  gateway.getRound.mockReturnValueOnce(nextRound.promise);
+  const nextAccount = 'next-student';
+  rerender({ viewer: nextAccount });
+  expect(result.current.round).toBeUndefined();
+  expect(result.current.chat).toBeNull();
+
+  await act(async () => lateRead.resolve(priorFeed));
+  expect(result.current.chat).toBeNull();
+  await act(async () => nextRound.resolve(activeRound));
+  expect(gateway.getRound).toHaveBeenLastCalledWith(nextAccount, roomId);
+  expect(gateway.getChat).toHaveBeenLastCalledWith(nextAccount, roomId);
+  expect(result.current.chat).toEqual(nextFeed);
+});
+
 it('does not create live requests for a prototype room', async () => {
-  const { result } = renderHook(() => useSharedSession(null));
+  const { result } = renderHook(() => useSharedSession(null, null));
   await flushRequests();
   expect(result.current.timer).toBeNull();
   expect(gateway.getRound).not.toHaveBeenCalled();
@@ -272,23 +300,23 @@ it('records the completed round and routes a positive review for an eligible pee
   gateway.getRound.mockResolvedValue({ ...waiting, round: 3, startedAt: epoch - 310_000 });
   gateway.completeRound.mockResolvedValue(completed);
   gateway.reviewPeer.mockResolvedValue(undefined);
-  const { result } = renderHook(() => useSharedSession(roomId));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(result.current.progress.progress).toEqual(eligible);
   await act(async () => { await result.current.progress.complete(); });
-  expect(gateway.completeRound).toHaveBeenCalledWith(roomId, 3);
+  expect(gateway.completeRound).toHaveBeenCalledWith(accountId, roomId, 3);
   expect(result.current.progress.progress).toEqual(completed);
 
   gateway.getRoundProgress.mockResolvedValue({ ...completed, peers: [{ ...peer, reviewed: true }] });
   await act(async () => { await result.current.progress.review(peer.id, 'helpful'); });
-  expect(gateway.reviewPeer).toHaveBeenCalledWith(roomId, 3, peer.id, 'helpful');
+  expect(gateway.reviewPeer).toHaveBeenCalledWith(accountId, roomId, 3, peer.id, 'helpful');
   expect(result.current.progress.progress?.peers[0].reviewed).toBe(true);
 });
 
 it('retries a failed round progress load without stopping the timer or chat', async () => {
   gateway.getRound.mockResolvedValue({ ...waiting, round: 2, startedAt: epoch - 310_000 });
   gateway.getRoundProgress.mockRejectedValueOnce(new Error('İlerleme yüklenemedi.'));
-  const { result } = renderHook(() => useSharedSession(roomId));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();
   expect(result.current.progress.error).toBe('İlerleme yüklenemedi.');
   expect(result.current.timer?.phase).toBe('break');
@@ -302,7 +330,7 @@ it('reports a fresh room denial once and discards an older in-flight clock', asy
   const accessLost = vi.fn();
   const slowRead = Promise.withResolvers<SharedRound>();
   const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
-  const { result } = renderHook(() => useSharedSession(roomId, accessLost));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
   await flushRequests();
 
   gateway.getRound.mockReturnValueOnce(slowRead.promise);
@@ -321,7 +349,7 @@ it('reports a fresh room denial once and discards an older in-flight clock', asy
 it('keeps chat after a transient error and reports an authoritative chat denial', async () => {
   gateway.getRound.mockResolvedValue({ ...waiting, round: 4, startedAt: epoch - 310_000 });
   const accessLost = vi.fn();
-  const { result } = renderHook(() => useSharedSession(roomId, accessLost));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
   await flushRequests();
   const feed = result.current.chat;
 
@@ -346,7 +374,7 @@ it('revokes the shared room when only the playlist refresh reports lost access',
   const accessLost = vi.fn();
   const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
   gateway.getPlaylist.mockResolvedValueOnce(selected);
-  const { result } = renderHook(() => useSharedSession(roomId, accessLost));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
   await flushRequests();
   expect(result.current.music.playlist).toBe(selected);
 
@@ -367,7 +395,7 @@ it('reports a denied start even if a poll ran while it was pending', async () =>
   const start = Promise.withResolvers<SharedRound>();
   const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
   gateway.startRound.mockReturnValueOnce(start.promise);
-  const { result } = renderHook(() => useSharedSession(roomId, accessLost));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
   await flushRequests();
 
   act(() => { void result.current.startRound(); });
@@ -385,7 +413,7 @@ it('ignores a stale start denial after changing rooms or unmounting', async () =
   const denial = new RoomAccessDeniedError('etut_member_banned', 'Hesabın oda erişimi engellendi.');
   gateway.startRound.mockReturnValueOnce(oldStart.promise).mockReturnValueOnce(newStart.promise);
   const { result, rerender, unmount } = renderHook(
-    ({ joinedRoomId }) => useSharedSession(joinedRoomId, accessLost),
+    ({ joinedRoomId }) => useSharedSession(joinedRoomId, accountId, accessLost),
     { initialProps: { joinedRoomId: roomId } },
   );
   await flushRequests();

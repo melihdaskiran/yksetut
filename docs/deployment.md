@@ -67,7 +67,7 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 
 Test projesinde açık ve özel toplam beş oda açıp her birinden ayrıl. Altıncı istekte form değerleri korunmalı, salon listeleri ve aktif oda değişmemeli. Ayrı bir hesap kendi kotasıyla oda açabilmeli. Davet yenileme işlemi mevcut odanın oluşturulma zamanını değiştirmeden güncel bağlantıyı göstermeli.
 
-`npm run test:supabase-browser`, misafir çevrimdışıyken oda sahibinin daveti yenilemesini sınar. Misafirin bağlantısı geri geldiğinde eski form kapanır ve yeni davet aynı parolayla çalışır. Barındırılan test projesinde açık davet formuna dönüldüğünde aynı kontrolü yap. Davet yenilendiğinde mevcut katılımcının koltuğu korunmalı.
+`npm run test:supabase-browser`, misafir çevrimdışıyken oda sahibinin daveti yenilemesini sınar. Misafirin bağlantısı geri geldiğinde eski form kapanır ve yeni davet aynı parolayla çalışır. Oda sahibi ortak turu oda ekranından başlatır ve kuyruğa parça önerir. Barındırılan test projesinde açık davet formuna dönüldüğünde aynı kontrolü yap. Davet yenilendiğinde mevcut katılımcının koltuğu korunmalı.
 
 ## İçerik güvenlik politikası
 

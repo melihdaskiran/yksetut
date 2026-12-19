@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { getRoomsGateway } from "./rooms-gateway";
-import type { PeerTag, RoundProgress, RoomsGateway } from "./rooms-gateway";
+import type { PeerTag, RoundProgress } from "./rooms-gateway";
 import { errorMessage } from "./use-room-directory";
 
 type RoundProgressState = {
@@ -11,20 +11,20 @@ type RoundProgressState = {
   error: string | null;
 };
 
-export function useRoundProgress(roomId: string | null, round: number | null) {
+export function useRoundProgress(roomId: string | null, round: number | null, accountId: string | null) {
   const [snapshot, setSnapshot] = useState<RoundProgressState>();
   const version = useRef(0);
-  const key = roomId && round !== null ? `${roomId}:${round}` : null;
+  const key = accountId && roomId && round !== null ? `${accountId}:${roomId}:${round}` : null;
   const active = snapshot?.key === key ? snapshot : undefined;
 
   const invalidate = useCallback(() => { version.current++; }, []);
 
   const refresh = useCallback(async () => {
     const gateway = getRoomsGateway();
-    if (!gateway || !key || !roomId || round === null) return;
+    if (!gateway || !key || !accountId || !roomId || round === null) return;
     const request = ++version.current;
     try {
-      const progress = await gateway.getRoundProgress(roomId, round);
+      const progress = await gateway.getRoundProgress(accountId, roomId, round);
       if (request === version.current) setSnapshot({ key, progress, error: null });
     } catch (error) {
       if (request !== version.current) return;
@@ -34,27 +34,27 @@ export function useRoundProgress(roomId: string | null, round: number | null) {
         error: errorMessage(error, "Etüt ilerlemesi yüklenemedi."),
       }));
     }
-  }, [key, roomId, round]);
+  }, [key, accountId, roomId, round]);
 
-  function connection(): { gateway: RoomsGateway; roomId: string; round: number; key: string } {
+  function connection() {
     const gateway = getRoomsGateway();
-    if (!gateway || !key || !roomId || round === null) throw new Error("Etüt bilgisi bulunamadı.");
-    return { gateway, roomId, round, key };
+    if (!gateway || !key || !accountId || !roomId || round === null) throw new Error("Etüt bilgisi bulunamadı.");
+    return { gateway, accountId, roomId, round, key };
   }
 
   async function complete() {
-    const activeConnection = connection();
-    const progress = await activeConnection.gateway.completeRound(activeConnection.roomId, activeConnection.round);
+    const { gateway, accountId, roomId, round, key } = connection();
+    const progress = await gateway.completeRound(accountId, roomId, round);
     invalidate();
-    setSnapshot({ key: activeConnection.key, progress, error: null });
+    setSnapshot({ key, progress, error: null });
   }
 
   async function review(userId: string, tag: PeerTag) {
-    const activeConnection = connection();
-    await activeConnection.gateway.reviewPeer(activeConnection.roomId, activeConnection.round, userId, tag);
+    const { gateway, accountId, roomId, round, key } = connection();
+    await gateway.reviewPeer(accountId, roomId, round, userId, tag);
     invalidate();
     setSnapshot((previous) => {
-      if (previous?.key !== activeConnection.key || !previous.progress) return previous;
+      if (previous?.key !== key || !previous.progress) return previous;
       return {
         ...previous,
         progress: {

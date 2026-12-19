@@ -24,19 +24,19 @@ const selected: RoomPlaylist = {
 const empty: RoomPlaylist = { tracks: [], selectedId: null, startedAt: null, serverNow: 10_000 };
 
 function renderPlaylist(roomId: string | null = 'room-1') {
-  let currentScope: RoomSessionScope | null = roomId ? { roomId, revoked: false } : null;
+  let currentScope: RoomSessionScope | null = roomId ? { accountId: 'account-1', roomId, revoked: false } : null;
   const getSessionScope = () => currentScope?.revoked ? null : currentScope;
   const onAccessLost = vi.fn((scope: RoomSessionScope) => { scope.revoked = true; });
-  const hook = renderHook(({ id }) => useRoomPlaylist(id, getSessionScope, onAccessLost), {
-    initialProps: { id: roomId },
+  const hook = renderHook(({ id, accountId }) => useRoomPlaylist(id, accountId, getSessionScope, onAccessLost), {
+    initialProps: { id: roomId, accountId: currentScope?.accountId ?? null },
   });
 
   return {
     ...hook,
     onAccessLost,
-    switchRoom(id: string) {
-      currentScope = { roomId: id, revoked: false };
-      hook.rerender({ id });
+    switchSession(id: string, accountId: string) {
+      currentScope = { accountId, roomId: id, revoked: false };
+      hook.rerender({ id, accountId });
     },
   };
 }
@@ -80,7 +80,7 @@ it('refreshes the shared selection after a mutation even if an older refresh is 
     await first;
   });
 
-  expect(gateway.selectTrack).toHaveBeenCalledExactlyOnceWith('room-1', null);
+  expect(gateway.selectTrack).toHaveBeenCalledExactlyOnceWith('account-1', 'room-1', null);
   expect(result.current.playlist).toBe(empty);
   expect(result.current.pending).toBe(false);
   expect(result.current.getStartSeconds()).toBe(0);
@@ -128,6 +128,31 @@ it('keeps the current queue through a temporary failure and clears the notice on
   expect(result.current.error).toBe('');
 });
 
+it('hides the previous account’s playlist, error, and pending change in the same room', async () => {
+  const { result, switchSession } = renderPlaylist();
+  const previousWrite = Promise.withResolvers<void>();
+  gateway.getPlaylist
+    .mockResolvedValueOnce(selected)
+    .mockRejectedValueOnce(new Error('Bağlantı kesildi.'))
+    .mockResolvedValueOnce(empty);
+  gateway.selectTrack.mockReturnValueOnce(previousWrite.promise);
+
+  await act(async () => { await result.current.refresh(); });
+  await act(async () => { await result.current.refresh(); });
+  let write!: Promise<void>;
+  act(() => { write = result.current.selectTrack(null); });
+  expect(result.current).toMatchObject({ playlist: selected, error: 'Bağlantı kesildi.', pending: true });
+
+  switchSession('room-1', 'account-2');
+  expect(result.current).toMatchObject({ playlist: null, error: '', pending: false });
+
+  await act(async () => { await result.current.refresh(); });
+  await act(async () => { previousWrite.resolve(); await write; });
+  expect(result.current.playlist).toBe(empty);
+  expect(gateway.getPlaylist).toHaveBeenLastCalledWith('account-2', 'room-1');
+  expect(gateway.getPlaylist).toHaveBeenCalledTimes(3);
+});
+
 it.each(['read', 'write'])('closes the queue when a current playlist %s is denied', async operation => {
   const stale = Promise.withResolvers<RoomPlaylist>();
   const denial = new RoomAccessDeniedError('etut_room_not_found', 'Oda bulunamadı.');
@@ -147,7 +172,7 @@ it.each(['read', 'write'])('closes the queue when a current playlist %s is denie
   expect(result.current.playlist).toBeNull();
   expect(result.current.getStartSeconds()).toBe(0);
   expect(result.current.error).toBe(denial.message);
-  expect(onAccessLost).toHaveBeenCalledExactlyOnceWith({ roomId: 'room-1', revoked: true }, denial);
+  expect(onAccessLost).toHaveBeenCalledExactlyOnceWith({ accountId: 'account-1', roomId: 'room-1', revoked: true }, denial);
 
   await act(async () => {
     stale.resolve(selected);
@@ -161,7 +186,7 @@ it.each(['success', 'denial'])('ignores a previous room’s %s while a new room 
   const previousWrite = Promise.withResolvers<void>();
   const currentWrite = Promise.withResolvers<void>();
   const denial = new RoomAccessDeniedError('etut_member_banned', 'Oda erişimi kaldırıldı.');
-  const { result, onAccessLost, switchRoom } = renderPlaylist();
+  const { result, onAccessLost, switchSession } = renderPlaylist();
   gateway.getPlaylist.mockReturnValueOnce(previousRead.promise).mockResolvedValueOnce(empty);
   gateway.selectTrack.mockReturnValueOnce(previousWrite.promise).mockReturnValueOnce(currentWrite.promise);
 
@@ -169,7 +194,7 @@ it.each(['success', 'denial'])('ignores a previous room’s %s while a new room 
   let olderWrite!: Promise<void>;
   act(() => { olderWrite = result.current.selectTrack('track-1'); });
   const olderResult = outcome === 'success' ? expect(olderWrite).resolves.toBeUndefined() : expect(olderWrite).rejects.toBe(denial);
-  switchRoom('room-2');
+  switchSession('room-2', 'account-2');
   expect(result.current.pending).toBe(false);
   await act(async () => { await result.current.refresh(); });
   let write!: Promise<void>;
@@ -185,7 +210,8 @@ it.each(['success', 'denial'])('ignores a previous room’s %s while a new room 
   });
   expect(result.current.playlist).toBe(empty);
   expect(result.current.pending).toBe(true);
-  expect(gateway.getPlaylist.mock.calls).toEqual([['room-1'], ['room-2']]);
+  expect(gateway.getPlaylist.mock.calls).toEqual([['account-1', 'room-1'], ['account-2', 'room-2']]);
+  expect(gateway.selectTrack.mock.calls).toEqual([['account-1', 'room-1', 'track-1'], ['account-2', 'room-2', null]]);
   expect(onAccessLost).not.toHaveBeenCalled();
 
   gateway.getPlaylist.mockResolvedValueOnce(empty);

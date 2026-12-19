@@ -11,38 +11,37 @@ import { useRoomPlaylist } from "./use-room-playlist";
 import { useRoundProgress } from "./use-round-progress";
 
 type OnAccessLost = (roomId: string, error: RoomAccessDeniedError) => void;
+type SessionIdentity = Pick<RoomSessionScope, "roomId" | "accountId">;
 
-type RoundClock = {
-  roomId: string;
+type RoundClock = SessionIdentity & {
   round: SharedRound;
   receivedAt: number;
   serverAtReceipt: number;
 };
 
-type ChatSnapshot = {
-  roomId: string;
+type ChatSnapshot = SessionIdentity & {
   round: number;
   feed: ChatFeed | null;
   error: string | null;
 };
 
-type ScopedError = { roomId: string; message: string };
+type ScopedError = SessionIdentity & { message: string };
 type StartError = ScopedError & { previousRound: number };
 
 const focusPollMs = 20_000;
 const breakPollMs = 5_000;
 
-function synchronizeClock(roomId: string, round: SharedRound, sentAt: number): RoundClock {
+function synchronizeClock({ roomId, accountId }: SessionIdentity, round: SharedRound, sentAt: number): RoundClock {
   const receivedAt = performance.now();
-  return { roomId, round, receivedAt, serverAtReceipt: round.serverNow + (receivedAt - sentAt) / 2 };
+  return { roomId, accountId, round, receivedAt, serverAtReceipt: round.serverNow + (receivedAt - sentAt) / 2 };
 }
 
-export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessLost) {
+export function useSharedSession(roomId: string | null, accountId: string | null, onAccessLost?: OnAccessLost) {
   const [clock, setClock] = useState<RoundClock>();
   const [tick, setTick] = useState(0);
   const [clockError, setClockError] = useState<ScopedError>();
   const [startError, setStartError] = useState<StartError>();
-  const [startingRoom, setStartingRoom] = useState<string>();
+  const [startingScope, setStartingScope] = useState<RoomSessionScope>();
   const [chat, setChat] = useState<ChatSnapshot>();
   const clockVersion = useRef(0);
   const chatVersion = useRef(0);
@@ -50,23 +49,23 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
   const startRequest = useRef<RoomSessionScope | null>(null);
   const accessLostListener = useRef(onAccessLost);
 
-  const source = clock?.roomId === roomId ? clock : undefined;
+  const source = clock?.roomId === roomId && clock.accountId === accountId ? clock : undefined;
   const round = source?.round;
   const roundNumber = round?.round ?? 0;
-  const currentStartError = startError?.roomId === roomId && roundNumber <= startError.previousRound
+  const currentStartError = startError?.roomId === roomId && startError.accountId === accountId && roundNumber <= startError.previousRound
     ? startError.message : null;
   const now = source ? source.serverAtReceipt + Math.max(0, tick - source.receivedAt) : 0;
   const timer = round ? getRoundState(round.startedAt, now, round.workMinutes, round.breakMinutes) : null;
   const breakRound = round && timer?.phase === "break" ? round.round : null;
   const reviewRound = round && (timer?.phase === "break" || timer?.phase === "finished") ? round.round : null;
-  const progress = useRoundProgress(roomId, reviewRound);
+  const progress = useRoundProgress(roomId, reviewRound, accountId);
   const { refresh: refreshProgress, invalidate: invalidateProgress } = progress;
-  const currentChat = chat?.roomId === roomId && chat.round === breakRound ? chat : undefined;
+  const currentChat = chat?.roomId === roomId && chat.accountId === accountId && chat.round === breakRound ? chat : undefined;
 
   useLayoutEffect(() => {
-    scopeRef.current = roomId ? { roomId, revoked: false } : null;
+    scopeRef.current = roomId && accountId ? { roomId, accountId, revoked: false } : null;
     return () => { scopeRef.current = null; };
-  }, [roomId]);
+  }, [roomId, accountId]);
 
   useLayoutEffect(() => {
     accessLostListener.current = onAccessLost;
@@ -74,9 +73,9 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
 
   const getSessionScope = useCallback(() => {
     const scope = scopeRef.current;
-    if (!scope || scope.roomId !== roomId || scope.revoked) return null;
+    if (!scope || scope.roomId !== roomId || scope.accountId !== accountId || scope.revoked) return null;
     return scope;
-  }, [roomId]);
+  }, [roomId, accountId]);
 
   const invalidateReads = useCallback(() => {
     clockVersion.current++;
@@ -94,7 +93,7 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     return true;
   }, [invalidateReads, invalidateProgress]);
 
-  const music = useRoomPlaylist(roomId, getSessionScope, notifyAccessLost);
+  const music = useRoomPlaylist(roomId, accountId, getSessionScope, notifyAccessLost);
   const { refresh: refreshPlaylist, invalidate: invalidatePlaylist } = music;
 
   const refreshRound = useCallback(async () => {
@@ -105,14 +104,14 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     const sentAt = performance.now();
 
     try {
-      const next = await gateway.getRound(scope.roomId);
+      const next = await gateway.getRound(scope.accountId, scope.roomId);
       if (version !== clockVersion.current || getSessionScope() !== scope) return;
-      setClock(synchronizeClock(scope.roomId, next, sentAt));
+      setClock(synchronizeClock(scope, next, sentAt));
       setClockError(undefined);
     } catch (error) {
       if (version !== clockVersion.current || getSessionScope() !== scope) return;
       if (notifyAccessLost(scope, error)) return;
-      setClockError({ roomId: scope.roomId, message: errorMessage(error, "Ortak sayaç yüklenemedi.") });
+      setClockError({ roomId: scope.roomId, accountId: scope.accountId, message: errorMessage(error, "Ortak sayaç yüklenemedi.") });
     }
   }, [getSessionScope, notifyAccessLost]);
 
@@ -123,17 +122,19 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     const version = ++chatVersion.current;
 
     try {
-      const feed = await gateway.getChat(scope.roomId);
+      const feed = await gateway.getChat(scope.accountId, scope.roomId);
       if (version === chatVersion.current && getSessionScope() === scope) {
-        setChat({ roomId: scope.roomId, round: breakRound, feed, error: null });
+        setChat({ roomId: scope.roomId, accountId: scope.accountId, round: breakRound, feed, error: null });
       }
     } catch (error) {
       if (version !== chatVersion.current || getSessionScope() !== scope) return;
       if (notifyAccessLost(scope, error)) return;
       setChat((previous) => ({
         roomId: scope.roomId,
+        accountId: scope.accountId,
         round: breakRound,
-        feed: previous?.roomId === scope.roomId && previous.round === breakRound ? previous.feed : null,
+        feed: previous?.roomId === scope.roomId && previous.accountId === scope.accountId && previous.round === breakRound
+          ? previous.feed : null,
         error: errorMessage(error, "Sohbet yüklenemedi."),
       }));
     }
@@ -141,7 +142,7 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
 
   useEffect(() => {
     const gateway = getRoomsGateway();
-    if (!roomId || !gateway) return;
+    if (!roomId || !accountId || !gateway) return;
 
     function synchronize() {
       if (!getSessionScope()) return;
@@ -176,7 +177,7 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
       window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [roomId, breakRound, getSessionScope, invalidateReads, invalidateProgress, invalidatePlaylist, refreshRound, refreshChat, refreshProgress, refreshPlaylist]);
+  }, [roomId, accountId, breakRound, getSessionScope, invalidateReads, invalidateProgress, invalidatePlaylist, refreshRound, refreshChat, refreshProgress, refreshPlaylist]);
 
   const running = timer?.phase === "focus" || timer?.phase === "break";
   useEffect(() => {
@@ -195,20 +196,21 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     const scope = getSessionScope();
     if (!scope || !gateway || startRequest.current === scope) return;
     startRequest.current = scope;
-    setStartingRoom(scope.roomId);
+    setStartingScope(scope);
     setStartError(undefined);
     const sentAt = performance.now();
     try {
-      const next = await gateway.startRound(scope.roomId);
+      const next = await gateway.startRound(scope.accountId, scope.roomId);
       if (getSessionScope() !== scope) return;
       invalidateReads();
-      setClock(synchronizeClock(scope.roomId, next, sentAt));
+      setClock(synchronizeClock(scope, next, sentAt));
       setClockError(undefined);
     } catch (error) {
       if (getSessionScope() !== scope) return;
       if (notifyAccessLost(scope, error)) return;
       setStartError({
         roomId: scope.roomId,
+        accountId: scope.accountId,
         previousRound: roundNumber,
         message: errorMessage(error, "Tur başlatılamadı."),
       });
@@ -216,7 +218,7 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     } finally {
       if (startRequest.current === scope) {
         startRequest.current = null;
-        if (scopeRef.current) setStartingRoom(current => current === scope.roomId ? undefined : current);
+        if (scopeRef.current) setStartingScope(current => current === scope ? undefined : current);
       }
     }
   }
@@ -225,31 +227,31 @@ export function useSharedSession(roomId: string | null, onAccessLost?: OnAccessL
     const gateway = getRoomsGateway();
     const scope = getSessionScope();
     if (!scope || !gateway) throw new Error("Oda bağlantısı bulunamadı.");
-    return { roomId: scope.roomId, gateway };
+    return { scope, gateway };
   }
 
   async function sendMessage(body: string, messageId: string) {
-    const connection = requireConnection();
-    await connection.gateway.sendMessage(connection.roomId, body, messageId);
-    void refreshChat();
+    const { scope, gateway } = requireConnection();
+    await gateway.sendMessage(scope.accountId, scope.roomId, body, messageId);
+    if (getSessionScope() === scope) void refreshChat();
   }
 
   async function reportMessage(messageId: string) {
-    const connection = requireConnection();
-    await connection.gateway.reportMessage(connection.roomId, messageId);
+    const { scope, gateway } = requireConnection();
+    await gateway.reportMessage(scope.accountId, scope.roomId, messageId);
   }
 
   async function setChatBlock(userId: string, blocked: boolean) {
-    const connection = requireConnection();
-    await connection.gateway.setChatBlock(connection.roomId, userId, blocked);
-    void refreshChat();
+    const { scope, gateway } = requireConnection();
+    await gateway.setChatBlock(scope.accountId, scope.roomId, userId, blocked);
+    if (getSessionScope() === scope) void refreshChat();
   }
 
   return {
     round,
     timer,
-    error: currentStartError ?? (clockError?.roomId === roomId ? clockError.message : null),
-    starting: startingRoom === roomId,
+    error: currentStartError ?? (clockError?.roomId === roomId && clockError.accountId === accountId ? clockError.message : null),
+    starting: startingScope?.roomId === roomId && startingScope.accountId === accountId,
     startRound,
     refreshRound,
     chat: currentChat?.feed ?? null,

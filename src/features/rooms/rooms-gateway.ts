@@ -61,22 +61,22 @@ export type RoomsGateway = {
   getInvite(expectedAccountId: string, token: string): Promise<RoomInvite | null>;
   rotateRoomInvite(expectedAccountId: string, roomId: string, expectedToken: string): Promise<string>;
   subscribeRooms(listener: () => void): () => void;
-  getRound(roomId: string): Promise<SharedRound>;
-  startRound(roomId: string): Promise<SharedRound>;
-  getChat(roomId: string): Promise<ChatFeed>;
-  sendMessage(roomId: string, body: string, messageId: string): Promise<void>;
-  reportMessage(roomId: string, messageId: string): Promise<void>;
-  setChatBlock(roomId: string, userId: string, blocked: boolean): Promise<void>;
-  getPlaylist(roomId: string): Promise<RoomPlaylist>;
-  addTrack(roomId: string, input: TrackInput): Promise<void>;
-  selectTrack(roomId: string, trackId: string | null): Promise<void>;
-  removeTrack(roomId: string, trackId: string): Promise<void>;
+  getRound(expectedAccountId: string, roomId: string): Promise<SharedRound>;
+  startRound(expectedAccountId: string, roomId: string): Promise<SharedRound>;
+  getChat(expectedAccountId: string, roomId: string): Promise<ChatFeed>;
+  sendMessage(expectedAccountId: string, roomId: string, body: string, messageId: string): Promise<void>;
+  reportMessage(expectedAccountId: string, roomId: string, messageId: string): Promise<void>;
+  setChatBlock(expectedAccountId: string, roomId: string, userId: string, blocked: boolean): Promise<void>;
+  getPlaylist(expectedAccountId: string, roomId: string): Promise<RoomPlaylist>;
+  addTrack(expectedAccountId: string, roomId: string, input: TrackInput): Promise<void>;
+  selectTrack(expectedAccountId: string, roomId: string, trackId: string | null): Promise<void>;
+  removeTrack(expectedAccountId: string, roomId: string, trackId: string): Promise<void>;
   subscribeSession(roomId: string, listener: () => void): () => void;
   getProgress(expectedAccountId: string, signal?: AbortSignal): Promise<ProgressSummary>;
   setGoal(expectedAccountId: string, targetMinutes: number, signal?: AbortSignal): Promise<ProgressSummary>;
-  getRoundProgress(roomId: string, round: number): Promise<RoundProgress>;
-  completeRound(roomId: string, round: number): Promise<RoundProgress>;
-  reviewPeer(roomId: string, round: number, userId: string, tag: PeerTag): Promise<void>;
+  getRoundProgress(expectedAccountId: string, roomId: string, round: number): Promise<RoundProgress>;
+  completeRound(expectedAccountId: string, roomId: string, round: number): Promise<RoundProgress>;
+  reviewPeer(expectedAccountId: string, roomId: string, round: number, userId: string, tag: PeerTag): Promise<void>;
 };
 
 const roomErrors: Readonly<Record<string, string>> = {
@@ -485,69 +485,69 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return subscribeRoomChanges(listener);
     },
 
-    async getRound(roomId) {
-      const { data, error } = await rpc('etut_get_round', { p_room_id: roomId });
+    async getRound(expectedAccountId, roomId) {
+      const { data, error } = await scopedRpc('etut_get_round', expectedAccountId, [{ p_room_id: roomId }]);
       return requireResult(data, error, 'Çalışma turu yüklenemedi. Tekrar dene.');
     },
 
-    async startRound(roomId) {
-      const { data, error } = await rpc('etut_start_round', { p_room_id: roomId });
+    async startRound(expectedAccountId, roomId) {
+      const { data, error } = await scopedRpc('etut_start_round', expectedAccountId, [{ p_room_id: roomId }]);
       return requireResult(data, error, 'Çalışma turu başlatılamadı. Tekrar dene.');
     },
 
-    async getChat(roomId) {
-      const { data, error } = await rpc('etut_get_chat', { p_room_id: roomId });
+    async getChat(expectedAccountId, roomId) {
+      const { data, error } = await scopedRpc('etut_get_chat', expectedAccountId, [{ p_room_id: roomId }]);
       return requireResult(data, error, 'Sohbet yüklenemedi. Tekrar dene.');
     },
 
-    async sendMessage(roomId, body, messageId) {
-      const { error } = await rpc('etut_send_message', {
+    async sendMessage(expectedAccountId, roomId, body, messageId) {
+      const { error } = await scopedRpc('etut_send_message', expectedAccountId, [{
         p_room_id: roomId,
         p_body: body,
         p_message_id: messageId,
-      });
+      }]);
       checkRoomError(error, 'Mesaj gönderilemedi. Tekrar dene.');
     },
 
-    async reportMessage(roomId, messageId) {
-      const { error } = await rpc('etut_report_message', {
+    async reportMessage(expectedAccountId, roomId, messageId) {
+      const { error } = await scopedRpc('etut_report_message', expectedAccountId, [{
         p_room_id: roomId,
         p_message_id: messageId,
-      });
+      }]);
       checkRoomError(error, 'Mesaj bildirilemedi. Tekrar dene.');
     },
 
-    async setChatBlock(roomId, userId, blocked) {
-      const { error } = await rpc('etut_set_chat_block', {
+    async setChatBlock(expectedAccountId, roomId, userId, blocked) {
+      const { error } = await scopedRpc('etut_set_chat_block', expectedAccountId, [{
         p_room_id: roomId,
         p_user_id: userId,
         p_blocked: blocked,
-      });
+      }]);
       checkRoomError(error, 'Engelleme ayarı değiştirilemedi. Tekrar dene.');
     },
 
-    async getPlaylist(roomId) {
-      const { data, error } = await rpc('etut_get_playlist', { p_room_id: roomId });
+    async getPlaylist(expectedAccountId, roomId) {
+      const { data, error } = await scopedRpc('etut_get_playlist', expectedAccountId, [{ p_room_id: roomId }]);
       return requireResult(data, error, 'Müzik kuyruğu yüklenemedi. Tekrar dene.');
     },
 
-    async addTrack(roomId, input) {
-      const { error } = await rpc('etut_add_track', {
+    async addTrack(expectedAccountId, roomId, input) {
+      const { error } = await scopedRpc('etut_add_track', expectedAccountId, [{
         p_room_id: roomId,
         p_provider: input.provider,
         p_media_id: input.mediaId,
         p_title: input.title.trim(),
-      });
+      }]);
       checkRoomError(error, 'Parça eklenemedi. Tekrar dene.');
     },
 
-    async selectTrack(roomId, trackId) {
-      const { error } = await rpc('etut_select_track', { p_room_id: roomId, p_track_id: trackId });
+    async selectTrack(expectedAccountId, roomId, trackId) {
+      const { error } = await scopedRpc('etut_select_track', expectedAccountId, [{ p_room_id: roomId, p_track_id: trackId }]);
       checkRoomError(error, 'Oda parçası değiştirilemedi. Tekrar dene.');
     },
 
-    async removeTrack(roomId, trackId) {
-      const { error } = await rpc('etut_remove_track', { p_room_id: roomId, p_track_id: trackId });
+    async removeTrack(expectedAccountId, roomId, trackId) {
+      const { error } = await scopedRpc('etut_remove_track', expectedAccountId, [{ p_room_id: roomId, p_track_id: trackId }]);
       checkRoomError(error, 'Parça kaldırılamadı. Tekrar dene.');
     },
 
@@ -565,29 +565,29 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return requireResult(data, error, 'Çalışma hedefi kaydedilemedi. Tekrar dene.');
     },
 
-    async getRoundProgress(roomId, round) {
-      const { data, error } = await rpc('etut_get_round_progress', {
+    async getRoundProgress(expectedAccountId, roomId, round) {
+      const { data, error } = await scopedRpc('etut_get_round_progress', expectedAccountId, [{
         p_room_id: roomId,
         p_round: round,
-      });
+      }]);
       return requireResult(data, error, 'Tur özeti yüklenemedi. Tekrar dene.');
     },
 
-    async completeRound(roomId, round) {
-      const { data, error } = await rpc('etut_complete_round', {
+    async completeRound(expectedAccountId, roomId, round) {
+      const { data, error } = await scopedRpc('etut_complete_round', expectedAccountId, [{
         p_room_id: roomId,
         p_round: round,
-      });
+      }]);
       return requireResult(data, error, 'Çalışma turu kaydedilemedi. Tekrar dene.');
     },
 
-    async reviewPeer(roomId, round, userId, tag) {
-      const { error } = await rpc('etut_review_peer', {
+    async reviewPeer(expectedAccountId, roomId, round, userId, tag) {
+      const { error } = await scopedRpc('etut_review_peer', expectedAccountId, [{
         p_room_id: roomId,
         p_round: round,
         p_user_id: userId,
         p_tag: tag,
-      });
+      }]);
       checkRoomError(error, 'Geri bildirim gönderilemedi. Tekrar dene.');
     },
   };

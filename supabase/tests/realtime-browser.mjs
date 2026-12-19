@@ -234,8 +234,12 @@ async function verifyRealtime() {
 
     const ownerBeforeRound = owner.watch.updates.length;
     const guestBeforeRound = guest.watch.updates.length;
-    const round = await action(owner.token, 'start-round', { p_room_id: roomId });
-    assert.equal(round.round, 1);
+    const [started] = await Promise.all([
+      owner.page.waitForResponse(response => response.url() === `${appOrigin}/api/etut/start-round`),
+      owner.page.getByRole('button', { name: 'Odaklanmayı başlat', exact: true }).click(),
+    ]);
+    assert.ok(started.ok(), 'The owner starts the shared round from the room controls');
+    assert.equal((await started.json()).data?.round, 1);
     const roundUpdate = await owner.watch.nextUpdate(roomId, ownerBeforeRound, 'The owner did not receive the round update');
     await guest.watch.nextUpdate(roomId, guestBeforeRound, 'The current guest did not receive the round update', roundUpdate.updatedAt);
     await guest.page.getByText('Odaklanma', { exact: true }).waitFor({ timeout: realtimeTimeout });
@@ -244,10 +248,11 @@ async function verifyRealtime() {
     const beforeLeave = owner.watch.updates.length;
     await action(guest.token, 'leave-room', { p_room_id: roomId });
     const leaveUpdate = await owner.watch.nextUpdate(roomId, beforeLeave, 'The owner did not receive the membership update');
+    const music = owner.page.getByRole('region', { name: 'Oda müziği' });
+    await music.getByLabel('YouTube video veya Spotify parça bağlantısı').fill('https://www.youtube.com/watch?v=M7lc1UVf-VE');
+    await music.getByLabel('Başlık', { exact: false }).fill(trackName);
     const beforeTrack = owner.watch.updates.length;
-    await action(owner.token, 'add-track', {
-      p_room_id: roomId, p_provider: 'youtube', p_media_id: 'M7lc1UVf-VE', p_title: trackName,
-    });
+    await music.getByRole('button', { name: 'Öner', exact: true }).click();
     const trackUpdate = await owner.watch.nextUpdate(roomId, beforeTrack, 'The owner did not receive the playlist update');
     assert.notEqual(trackUpdate.updatedAt, leaveUpdate.updatedAt);
     await owner.page.getByRole('link', { name: trackName, exact: true }).waitFor({ timeout: realtimeTimeout });
