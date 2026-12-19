@@ -33,6 +33,7 @@ type RpcResult<Action extends EtutAction> = {
 };
 type AccountAction = 'etut_get_account_data' | 'etut_get_profile' | 'etut_complete_profile' |
   'etut_is_admin' | 'etut_get_progress' | 'etut_set_goal';
+type AdminAction = Extract<EtutAction, `etut_admin_${string}`>;
 const accountDenials = new Set(['etut_auth_required', 'etut_member_banned', 'etut_email_unverified', 'etut_profile_required']);
 
 export type RoomsGateway = {
@@ -43,12 +44,12 @@ export type RoomsGateway = {
   getProfile(expectedAccountId: string): Promise<AccountProfile | null>;
   completeProfile(expectedAccountId: string, profile: ProfileInput): Promise<AccountProfile>;
   isAdmin(expectedAccountId: string): Promise<boolean>;
-  getAdminSummary(): Promise<AdminSummary>;
-  getAdminMembers(search: string, offset: number): Promise<AdminMembers>;
-  setMemberBan(userId: string, banned: boolean): Promise<void>;
-  getModerationLog(): Promise<ModerationEvent[]>;
-  listAdminChatReports(status: ChatReportStatus, cursor?: ChatReportCursor | null): Promise<ChatReports>;
-  reviewAdminChatReport(messageId: string, decision: ChatReportDecision): Promise<ChatReportReview>;
+  getAdminSummary(expectedAccountId: string): Promise<AdminSummary>;
+  getAdminMembers(expectedAccountId: string, search: string, offset: number): Promise<AdminMembers>;
+  setMemberBan(expectedAccountId: string, userId: string, banned: boolean): Promise<void>;
+  getModerationLog(expectedAccountId: string): Promise<ModerationEvent[]>;
+  listAdminChatReports(expectedAccountId: string, status: ChatReportStatus, cursor?: ChatReportCursor | null): Promise<ChatReports>;
+  reviewAdminChatReport(expectedAccountId: string, messageId: string, decision: ChatReportDecision): Promise<ChatReportReview>;
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
   subscribeRecovery(listener: () => void): () => void;
   updatePassword(password: string): Promise<void>;
@@ -181,12 +182,6 @@ function toRoomError(code: string, fallback: string): Error {
   return isRoomAccessDeniedCode(code) ? new RoomAccessDeniedError(code, message) : new Error(message);
 }
 
-function checkAdminAccess(action: EtutAction, code: string) {
-  if (action.startsWith('etut_admin_') && isAdminAccessDeniedCode(code)) {
-    throw new AdminAccessDeniedError(code, roomErrors[code]);
-  }
-}
-
 function requireResult<T>(data: T | null, error: { message: string } | null, fallback: string): T {
   checkRoomError(error, fallback);
   if (data === null) throw new Error(fallback);
@@ -230,17 +225,12 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     if (!result.headers.get('content-type')?.startsWith('application/json')) {
       return { data: null, error: { message: 'etut_api_unavailable' } };
     }
-    const payload = await result.json() as RpcResult<Action>;
-    if (payload.error) checkAdminAccess(action, payload.error.message);
-    return payload;
+    return await result.json() as RpcResult<Action>;
   }
 
   async function rpc<Action extends EtutAction>(action: Action, ...args: RpcArguments<Action>): Promise<RpcResult<Action>> {
     const session = await currentSession();
-    if (!session) {
-      checkAdminAccess(action, 'etut_auth_required');
-      return { data: null, error: { message: 'etut_auth_required' } };
-    }
+    if (!session) return { data: null, error: { message: 'etut_auth_required' } };
     return requestRpc(action, session.access_token, args);
   }
 
@@ -264,6 +254,20 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     const result = await scopedRpc(action, accountId, args, signal);
     const { error } = result;
     if (error && accountDenials.has(error.message)) throw new AccountAccessDeniedError(roomErrors[error.message]);
+    return result;
+  }
+
+  async function adminRpc<Action extends AdminAction>(action: Action, accountId: string, args: RpcArguments<Action>) {
+    const result = await scopedRpc(action, accountId, args).catch((error: unknown) => {
+      if (error instanceof AccountAccessDeniedError) {
+        throw new AdminAccessDeniedError('etut_auth_required', error.message);
+      }
+      throw error;
+    });
+    if (result.error && isAdminAccessDeniedCode(result.error.message)) {
+      const code = result.error.message;
+      throw new AdminAccessDeniedError(code, roomErrors[code]);
+    }
     return result;
   }
 
@@ -350,40 +354,40 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return requireResult(data, error, 'Yönetici yetkisi kontrol edilemedi.');
     },
 
-    async getAdminSummary() {
-      const { data, error } = await rpc('etut_admin_summary');
+    async getAdminSummary(expectedAccountId) {
+      const { data, error } = await adminRpc('etut_admin_summary', expectedAccountId, []);
       return requireResult(data, error, 'Site istatistikleri yüklenemedi.');
     },
 
-    async getAdminMembers(search, offset) {
-      const { data, error } = await rpc('etut_admin_members', { p_search: search, p_offset: offset });
+    async getAdminMembers(expectedAccountId, search, offset) {
+      const { data, error } = await adminRpc('etut_admin_members', expectedAccountId, [{ p_search: search, p_offset: offset }]);
       return requireResult(data, error, 'Üyeler yüklenemedi.');
     },
 
-    async setMemberBan(userId, banned) {
-      const { error } = await rpc('etut_admin_set_ban', { p_user_id: userId, p_banned: banned });
+    async setMemberBan(expectedAccountId, userId, banned) {
+      const { error } = await adminRpc('etut_admin_set_ban', expectedAccountId, [{ p_user_id: userId, p_banned: banned }]);
       checkRoomError(error, 'Üyenin erişimi güncellenemedi.');
     },
 
-    async getModerationLog() {
-      const { data, error } = await rpc('etut_admin_log');
+    async getModerationLog(expectedAccountId) {
+      const { data, error } = await adminRpc('etut_admin_log', expectedAccountId, []);
       return requireResult(data, error, 'İşlem geçmişi yüklenemedi.');
     },
 
-    async listAdminChatReports(status, cursor = null) {
-      const { data, error } = await rpc('etut_admin_list_chat_reports', {
+    async listAdminChatReports(expectedAccountId, status, cursor = null) {
+      const { data, error } = await adminRpc('etut_admin_list_chat_reports', expectedAccountId, [{
         p_status: status,
         p_before_created_at: cursor?.createdAt ?? null,
         p_before_id: cursor?.id ?? null,
-      });
+      }]);
       return requireResult(data, error, 'Sohbet bildirimleri yüklenemedi. Tekrar dene.');
     },
 
-    async reviewAdminChatReport(messageId, decision) {
-      const { data, error } = await rpc('etut_admin_review_chat_report', {
+    async reviewAdminChatReport(expectedAccountId, messageId, decision) {
+      const { data, error } = await adminRpc('etut_admin_review_chat_report', expectedAccountId, [{
         p_message_id: messageId,
         p_decision: decision,
-      });
+      }]);
       return requireResult(data, error, 'Bildirim kararı kaydedilemedi. Tekrar dene.');
     },
 

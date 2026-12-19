@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AdminAccessDeniedError } from '../rooms/access-error';
 import { AdminPage } from './admin-page';
-import type { AdminMember, ChatReport, ChatReportStatus, ModerationEvent } from './admin-model';
+import type { AdminMember, ChatReport, ChatReports, ChatReportStatus, ModerationEvent } from './admin-model';
 
 const gateway = vi.hoisted(() => ({
   getAccount: vi.fn(),
@@ -61,6 +61,9 @@ it('rechecks the privileged session after a code is verified before loading dash
   await screen.findByText('Toplam üye');
   expect(mfa.verifyAdminTotp).toHaveBeenCalledExactlyOnceWith('verified-factor', '012345');
   expect(mfa.getAdminMfaState).toHaveBeenCalledTimes(2);
+  expect(gateway.getAdminSummary).toHaveBeenCalledExactlyOnceWith('admin');
+  expect(gateway.getAdminMembers).toHaveBeenCalledExactlyOnceWith('admin', '', 0);
+  expect(gateway.getModerationLog).toHaveBeenCalledExactlyOnceWith('admin');
 });
 
 it('keeps pending enrollment open when the same session is announced after returning to the tab', async () => {
@@ -108,7 +111,7 @@ it('shows an authorized dashboard and refreshes moderation state after a ban and
   });
   gateway.getAdminMembers.mockImplementation(async () => ({ total: 1, members: [member] }));
   gateway.getModerationLog.mockResolvedValue([]);
-  gateway.setMemberBan.mockImplementation(async (_id, banned: boolean) => {
+  gateway.setMemberBan.mockImplementation(async (_accountId, _id, banned: boolean) => {
     member = { ...member, bannedAt: banned ? '2026-12-03T16:00:00Z' : null };
   });
 
@@ -118,7 +121,7 @@ it('shows an authorized dashboard and refreshes moderation state after a ban and
   fireEvent.click(screen.getByRole('button', { name: /member@example.test için erişimi engelle/ }));
   fireEvent.click(await screen.findByRole('button', { name: /member@example.test için engeli kaldır/ }));
   await screen.findByRole('button', { name: /member@example.test için erişimi engelle/ });
-  expect(gateway.setMemberBan.mock.calls).toEqual([['member', true], ['member', false]]);
+  expect(gateway.setMemberBan.mock.calls).toEqual([['admin', 'member', true], ['admin', 'member', false]]);
 });
 
 it.each([
@@ -150,7 +153,7 @@ it.each([
   });
   gateway.getAdminMembers.mockResolvedValue({ total: 0, members: [] });
   gateway.getModerationLog.mockResolvedValue([]);
-  gateway.listAdminChatReports.mockImplementation(async (status: ChatReportStatus) => ({
+  gateway.listAdminChatReports.mockImplementation(async (_accountId, status: ChatReportStatus) => ({
     reports: status === 'pending' ? (reviewed ? [] : [pending]) : [{ ...pending, review }], nextCursor: null,
   }));
   gateway.reviewAdminChatReport.mockImplementation(async () => {
@@ -164,10 +167,11 @@ it.each([
   fireEvent.click(open);
   const message = await screen.findByText(pending.message);
   expect(message.querySelector('b')).toBeNull();
+  expect(gateway.listAdminChatReports).toHaveBeenCalledExactlyOnceWith('admin', 'pending', null);
 
   fireEvent.click(screen.getByRole('button', { name: action }));
   await screen.findByText(notice);
-  expect(gateway.reviewAdminChatReport).toHaveBeenCalledExactlyOnceWith(pending.messageId, decision);
+  expect(gateway.reviewAdminChatReport).toHaveBeenCalledExactlyOnceWith('admin', pending.messageId, decision);
   fireEvent.click(screen.getByRole('button', { name: 'İncelenen' }));
   expect((await screen.findByText(pending.message)).querySelector('b')).toBeNull();
   expect(screen.getByText(reviewedLabel)).toBeTruthy();
@@ -177,6 +181,43 @@ it.each([
   await act(() => notifyAccount({ id: 'admin', email: 'admin@example.test' }));
   await screen.findByLabelText('Altı haneli doğrulama kodu');
   expect(screen.queryByText(pending.message)).toBeNull();
+});
+
+it('clears the previous account’s report queue and ignores its delayed read after an account switch', async () => {
+  const firstReport: ChatReport = {
+    messageId: '00000000-0000-4000-8000-000000000001', message: 'İlk oturumun bildirimi',
+    sentAt: '2026-12-08T10:30:00Z', roomName: 'Etüt', senderLabel: 'Öğrenci', reporterCount: 1, review: null,
+  };
+  const nextReport: ChatReport = { ...firstReport, message: 'Yeni oturumun bildirimi' };
+  const lateRead = Promise.withResolvers<ChatReports>();
+  gateway.isAdmin.mockResolvedValue(true);
+  gateway.getAdminSummary.mockResolvedValue({
+    members: 2, verifiedMembers: 2, bannedMembers: 0, rooms: 1, occupiedSeats: 0, reports: 1,
+  });
+  gateway.getAdminMembers.mockResolvedValue({ total: 0, members: [] });
+  gateway.getModerationLog.mockResolvedValue([]);
+  gateway.listAdminChatReports
+    .mockResolvedValueOnce({ reports: [firstReport], nextCursor: null })
+    .mockReturnValueOnce(lateRead.promise)
+    .mockResolvedValueOnce({ reports: [nextReport], nextCursor: null });
+
+  render(<AdminPage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Bildirimleri aç' }));
+  await screen.findByText(firstReport.message);
+  fireEvent.click(screen.getByRole('button', { name: 'Bildirimleri yenile' }));
+  expect(gateway.listAdminChatReports).toHaveBeenLastCalledWith('admin', 'pending', null);
+
+  const nextAccount = { id: 'other-admin', email: 'other-admin@example.test' };
+  const [notifyAccount] = gateway.subscribeAccount.mock.calls[0];
+  await act(() => notifyAccount(nextAccount));
+  expect(screen.queryByText(firstReport.message)).toBeNull();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Bildirimleri aç' }));
+  await screen.findByText(nextReport.message);
+  await act(() => lateRead.resolve({ reports: [firstReport], nextCursor: null }));
+  expect(screen.queryByText(firstReport.message)).toBeNull();
+  expect(screen.getByText(nextReport.message)).toBeTruthy();
+  expect(gateway.listAdminChatReports).toHaveBeenLastCalledWith(nextAccount.id, 'pending', null);
 });
 
 it.each([

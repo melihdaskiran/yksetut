@@ -163,6 +163,9 @@ async function verifyMfa() {
   const adminEmail = required('ETUT_MFA_ADMIN_EMAIL');
   const learnerEmail = required('ETUT_MFA_LEARNER_EMAIL');
   const password = required('ETUT_MFA_TEST_PASSWORD');
+  const moderationRoomId = required('ETUT_MFA_MODERATION_ROOM_ID');
+  const reviewedMessage = 'Yerel inceleme test mesajı';
+  const pendingMessage = 'Yerel moderasyon test mesajı';
   redactions.add(apiKey);
   redactions.add(password);
   redactions.add(adminEmail);
@@ -172,18 +175,58 @@ async function verifyMfa() {
     '--port', appOrigin.split(':').at(-1)], { stdio: ['ignore', 'inherit', 'inherit'] });
   let browser;
 
-  async function adminAction(action, body, token, status, error) {
-    const response = await fetch(`${appOrigin}/api/etut/admin-${action}`, {
+  async function appAction(action, body, token, status, error) {
+    const response = await fetch(`${appOrigin}/api/etut/${action}`, {
       method: 'POST', body: JSON.stringify(body),
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       signal: AbortSignal.timeout(5_000),
     });
-    assert.equal(response.status, status, `Management API response status for ${action}`);
+    assert.equal(response.status, status, `ETÜT API response status for ${action}`);
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     const payload = await response.json();
     assert.equal(payload.error?.message, error);
     if (error) assert.equal(payload.data, null);
     return payload.data;
+  }
+
+  function adminAction(action, body, token, status, error) {
+    return appAction(`admin-${action}`, body, token, status, error);
+  }
+
+  async function verifyChatReview(page, token) {
+    const room = { p_room_id: moderationRoomId };
+    const joined = await appAction('join-room', { ...room, p_seat: 1, p_invite_token: null, p_password: null }, token, 200);
+    assert.equal(joined?.id, moderationRoomId, 'The administrator joins the temporary room as its owner');
+
+    const before = await appAction('get-chat', room, token, 200);
+    assert.ok(before?.messages.some(message => message.body === reviewedMessage), 'The reported message is initially visible to room members');
+
+    await page.getByRole('button', { name: 'Bildirimleri aç' }).click();
+    const pending = page.getByRole('list', { name: 'Bekleyen bildirimler' });
+    const report = pending.getByRole('article').filter({ hasText: reviewedMessage });
+    const reviewResponse = page.waitForResponse(response => response.url() === `${appOrigin}/api/etut/admin-review-chat-report` &&
+      response.request().method() === 'POST');
+    await report.getByRole('button', { name: 'İhlal olarak işaretle ve gizle' }).click();
+    const response = await reviewResponse;
+    assert.ok(response.ok(), 'The administrator saves the moderation decision from the browser');
+    const { data: review } = await response.json();
+    assert.equal(review?.decision, 'violation');
+    assert.ok(Number.isFinite(Date.parse(review.reviewedAt)));
+    await pending.getByText(pendingMessage, { exact: true }).waitFor();
+    await report.waitFor({ state: 'detached' });
+
+    await page.getByRole('button', { name: 'İncelenen' }).click();
+    const reviewed = page.getByRole('list', { name: 'İncelenen bildirimler' })
+      .getByRole('article').filter({ hasText: reviewedMessage });
+    await reviewed.getByText('İhlal · Sohbetten gizlendi', { exact: true }).waitFor();
+    assert.equal(await reviewed.locator('time').last().getAttribute('datetime'), review.reviewedAt);
+    assert.equal(await reviewed.getByRole('button').count(), 0, 'The reviewed report no longer accepts decisions');
+
+    const after = await appAction('get-chat', room, token, 200);
+    assert.ok(after?.messages.some(message => message.body === pendingMessage), 'The unreviewed message remains visible');
+    assert.ok(!after.messages.some(message => message.body === reviewedMessage), 'Room readers no longer receive the hidden message');
+    await appAction('leave-room', room, token, 200);
+    console.log('Moderation browser verification passed: a saved decision appears in reviewed reports and hides only the reported message.');
   }
 
   async function signedIn(page, email) {
@@ -310,6 +353,7 @@ async function verifyMfa() {
       summary = await adminAction('summary', {}, elevatedToken, 200);
       assert.equal(summary.bannedMembers, Number(banned));
     }
+    await verifyChatReview(admin, elevatedToken);
 
     const freshContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const returningAdmin = await freshContext.newPage();
@@ -330,7 +374,7 @@ async function verifyMfa() {
     await returningAdmin.getByRole('region', { name: 'Site istatistikleri' }).waitFor();
     await adminAction('summary', {}, freshElevatedToken, 200);
     await returningAdmin.getByRole('button', { name: 'Bildirimleri aç' }).click();
-    const evidence = returningAdmin.getByText('Yerel moderasyon test mesajı', { exact: true });
+    const evidence = returningAdmin.getByText(pendingMessage, { exact: true });
     await evidence.waitFor();
 
     const headers = { apikey: apiKey, Authorization: `Bearer ${elevatedToken}` };

@@ -64,9 +64,9 @@ function ReportItem({ report, busy, saving, onReview }: {
   );
 }
 
-type AccessDeniedProps = { onAccessDenied: (error: AdminAccessDeniedError) => void };
+type AdminChatReportsProps = { accountId: string; onAccessDenied: (error: AdminAccessDeniedError) => void };
 
-function ReportQueue({ onClose, onAccessDenied }: AccessDeniedProps & { onClose: () => void }) {
+function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsProps & { onClose: () => void }) {
   const [query, setQuery] = useState(initialQuery);
   const [page, setPage] = useState<ChatReports | null>(null);
   const [loading, setLoading] = useState(true);
@@ -93,7 +93,7 @@ function ReportQueue({ onClose, onAccessDenied }: AccessDeniedProps & { onClose:
     try {
       const gateway = getRoomsGateway();
       if (!gateway) throw new Error('Yönetim bağlantısı bulunamadı.');
-      const result = await gateway.listAdminChatReports(target.status, target.cursors.at(-1) ?? null);
+      const result = await gateway.listAdminChatReports(accountId, target.status, target.cursors.at(-1) ?? null);
       if (revision === readVersion.current) setPage(result);
     } catch (reason) {
       if (!mounted.current) return;
@@ -108,7 +108,7 @@ function ReportQueue({ onClose, onAccessDenied }: AccessDeniedProps & { onClose:
     } finally {
       if (revision === readVersion.current) setLoading(false);
     }
-  }, [onAccessDenied]);
+  }, [accountId, onAccessDenied]);
 
   useEffect(() => {
     const scheduled = window.setTimeout(() => { void readPage(query); }, 0);
@@ -144,7 +144,7 @@ function ReportQueue({ onClose, onAccessDenied }: AccessDeniedProps & { onClose:
     try {
       const gateway = getRoomsGateway();
       if (!gateway) throw new Error('Yönetim bağlantısı bulunamadı.');
-      const saved = await gateway.reviewAdminChatReport(messageId, decision);
+      const saved = await gateway.reviewAdminChatReport(accountId, messageId, decision);
       if (mounted.current) {
         setNotice(saved.decision === decision
           ? reviewNotices[decision]
@@ -235,7 +235,7 @@ function ReportQueue({ onClose, onAccessDenied }: AccessDeniedProps & { onClose:
   );
 }
 
-export function AdminChatReports({ onAccessDenied }: AccessDeniedProps) {
+export function AdminChatReports({ accountId, onAccessDenied }: AdminChatReportsProps) {
   const headingId = useId();
   const [open, setOpen] = useState(false);
 
@@ -247,7 +247,7 @@ export function AdminChatReports({ onAccessDenied }: AccessDeniedProps) {
         </CardHeader>
         <CardContent className="admin-chat-reports-content">
           {open ? (
-            <ReportQueue onClose={() => setOpen(false)} onAccessDenied={onAccessDenied} />
+            <ReportQueue accountId={accountId} onClose={() => setOpen(false)} onAccessDenied={onAccessDenied} />
           ) : (
             <Button type="button" variant="outline" onClick={() => setOpen(true)}>Bildirimleri aç</Button>
           )}

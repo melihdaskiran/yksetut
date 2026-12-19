@@ -93,6 +93,6 @@ Yönetim paneli, iki adımlı doğrulamayı tamamlayan yöneticilere **Sohbet bi
 
 **İhlal olarak işaretle ve gizle** kararı, mesajı mola sohbetinden çıkarır ve metni **İncelenen** listesinde saklar. **İşlem gerekmez** kararı sohbet görünümünü korur. İlk karar ve onu veren yönetici kayda geçer.
 
-`npm run test:mfa`, son TOTP faktörü kaldırıldığında açık bir yönetim oturumunun sonraki kararda reddedildiğini ve yüklenmiş bildirim metniyle üye listesinin ekrandan kalktığını sınar. Yeniden deneme yönetici rolünü ve doğrulamayı tekrar kontrol eder.
+`npm run test:mfa`, yönetici kararının **İncelenen** listesine işlendiğini ve gizlenen mesajın oda sohbetinden çıkarıldığını sınar. Son TOTP faktörü kaldırıldığında başka bir bildirime ilişkin karar reddedilir. Yüklenmiş bildirim metni ve üye listesi ekrandan kalkar. Yeniden deneme yönetici rolünü ve doğrulamayı tekrar kontrol eder.
 
 Yayın için `20261207000100_etut_admin_mfa.sql`, `20261208000300_etut_chat_moderation.sql` ve `20261212000100_etut_hide_reviewed_chat.sql` göçlerini ad sırasıyla uygula. Test projesinde normal üyenin ve tek adımlı yönetici oturumunun bildirim listesini ve karar işlemini kullanamadığını doğrula. Tam doğrulamalı yöneticiyle bir mesajı gizle. Sonraki sohbet yenilemesinde mesajın hem gönderende hem diğer oda üyelerinde kalktığını ve yönetim panelinde inceleme kaydının açıldığını kontrol et.

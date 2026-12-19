@@ -35,7 +35,7 @@ type DashboardData = {
   audit: ModerationEvent[];
 };
 
-function AdminDashboard({ onAccessDenied }: { onAccessDenied: (error: AdminAccessDeniedError) => void }) {
+function AdminDashboard({ accountId, onAccessDenied }: { accountId: string; onAccessDenied: (error: AdminAccessDeniedError) => void }) {
   const [query, setQuery] = useState<Query>({ search: '', offset: 0 });
   const [data, setData] = useState<DashboardData>();
   const [error, setError] = useState('');
@@ -67,9 +67,9 @@ function AdminDashboard({ onAccessDenied }: { onAccessDenied: (error: AdminAcces
     const read = ++version.current;
     try {
       const [summary, members, audit] = await Promise.all([
-        checkAccess(gateway.getAdminSummary()),
-        checkAccess(gateway.getAdminMembers(query.search, query.offset)),
-        checkAccess(gateway.getModerationLog()),
+        checkAccess(gateway.getAdminSummary(accountId)),
+        checkAccess(gateway.getAdminMembers(accountId, query.search, query.offset)),
+        checkAccess(gateway.getModerationLog(accountId)),
       ]);
       if (read !== version.current) return;
       setData({ query, summary, members, audit });
@@ -80,7 +80,7 @@ function AdminDashboard({ onAccessDenied }: { onAccessDenied: (error: AdminAcces
         setError(accessError(reason, 'Yönetim bilgileri yüklenemedi.'));
       }
     }
-  }, [checkAccess, query]);
+  }, [accountId, checkAccess, query]);
 
   useEffect(() => {
     const scheduled = window.setTimeout(() => { void refresh(); }, 0);
@@ -104,7 +104,7 @@ function AdminDashboard({ onAccessDenied }: { onAccessDenied: (error: AdminAcces
     setNotice('');
     const banned = !member.bannedAt;
     try {
-      await checkAccess(gateway.setMemberBan(member.id, banned));
+      await checkAccess(gateway.setMemberBan(accountId, member.id, banned));
       if (!mounted.current) return;
       setNotice(banned ? 'Üyenin ETÜT erişimi engellendi.' : 'Üyenin erişim engeli kaldırıldı.');
       await refresh();
@@ -216,7 +216,7 @@ function AdminDashboard({ onAccessDenied }: { onAccessDenied: (error: AdminAcces
           </section>
         </>
       )}
-      <AdminChatReports onAccessDenied={onAccessDenied} />
+      <AdminChatReports accountId={accountId} onAccessDenied={onAccessDenied} />
     </>
   );
 }
@@ -311,8 +311,8 @@ export function AdminPage() {
               <Button type="button" variant="secondary" onClick={retryAccess}>Tekrar dene</Button>
             </CardContent>
           </Card>
-        ) : current?.status === 'verified' ? (
-          <AdminDashboard key={`${accountId}:${revision}`} onAccessDenied={onAccessDenied} />
+        ) : accountId && current?.status === 'verified' ? (
+          <AdminDashboard key={`${accountId}:${revision}`} accountId={accountId} onAccessDenied={onAccessDenied} />
         ) : current?.status === 'challenge' || current?.status === 'missing' ? (
           <AdminMfaPanel
             key={accountId}

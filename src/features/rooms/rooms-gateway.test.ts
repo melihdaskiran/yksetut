@@ -566,7 +566,9 @@ describe('Supabase room gateway', () => {
     });
   });
 
-  describe('administrator chat reports', () => {
+  describe('administrator actions and chat reports', () => {
+    const accountId = studentSession.user.id;
+    const otherSession = { access_token: 'other-access', user: { id: 'different-account' } };
     const messageId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
     const sentAt = '2026-12-08T12:00:00.123456+03:00';
     const reviewedAt = '2026-12-08T12:01:00.654321+03:00';
@@ -590,9 +592,9 @@ describe('Supabase room gateway', () => {
       supabase.client.rpc.mockResolvedValueOnce({ data: firstPage, error: null })
         .mockResolvedValueOnce({ data: lastPage, error: null });
 
-      const page = await gateway.listAdminChatReports('reviewed');
+      const page = await gateway.listAdminChatReports(accountId, 'reviewed');
       expect(page).toEqual(firstPage);
-      await expect(gateway.listAdminChatReports('reviewed', page.nextCursor)).resolves.toEqual(lastPage);
+      await expect(gateway.listAdminChatReports(accountId, 'reviewed', page.nextCursor)).resolves.toEqual(lastPage);
       expect(supabase.client.rpc.mock.calls).toEqual([
         ['etut_admin_list_chat_reports', {
           p_status: 'reviewed',
@@ -612,7 +614,7 @@ describe('Supabase room gateway', () => {
       const review = { decision, reviewedAt };
       supabase.client.rpc.mockResolvedValueOnce({ data: review, error: null });
 
-      await expect(gateway.reviewAdminChatReport(messageId, decision)).resolves.toEqual(review);
+      await expect(gateway.reviewAdminChatReport(accountId, messageId, decision)).resolves.toEqual(review);
       expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_admin_review_chat_report', {
         p_message_id: messageId,
         p_decision: decision,
@@ -624,9 +626,9 @@ describe('Supabase room gateway', () => {
       supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_report_cursor' } })
         .mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_report_review' } });
 
-      await expect(gateway.listAdminChatReports('pending', { createdAt: sentAt, id: messageId }))
+      await expect(gateway.listAdminChatReports(accountId, 'pending', { createdAt: sentAt, id: messageId }))
         .rejects.toThrow('Bildirim sayfası açılamadı. Listeyi yenile.');
-      await expect(gateway.reviewAdminChatReport(messageId, 'violation'))
+      await expect(gateway.reviewAdminChatReport(accountId, messageId, 'violation'))
         .rejects.toThrow('Bildirim kararını kontrol edip tekrar dene.');
     });
 
@@ -639,7 +641,7 @@ describe('Supabase room gateway', () => {
       const { AdminAccessDeniedError } = await import('./access-error');
       supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
 
-      const result = gateway.reviewAdminChatReport(messageId, 'violation');
+      const result = gateway.reviewAdminChatReport(accountId, messageId, 'violation');
       await expect(result).rejects.toBeInstanceOf(AdminAccessDeniedError);
       await expect(result).rejects.toMatchObject({ code, message });
     });
@@ -648,8 +650,58 @@ describe('Supabase room gateway', () => {
       const gateway = await browserGateway();
       supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: null });
 
-      await expect(gateway.getAdminSummary()).rejects.toMatchObject({ name: 'AdminAccessDeniedError', code: 'etut_auth_required' });
+      await expect(gateway.getAdminSummary(accountId)).rejects.toMatchObject({ name: 'AdminAccessDeniedError', code: 'etut_auth_required' });
       expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('does not send admin requests when a different account is active', async () => {
+      const gateway = await browserGateway();
+      const fetchAdmin = vi.fn();
+      vi.stubGlobal('fetch', fetchAdmin);
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+
+      const denied = { name: 'AdminAccessDeniedError', code: 'etut_auth_required' };
+      await expect(gateway.getAdminSummary(accountId)).rejects.toMatchObject(denied);
+      await expect(gateway.getAdminMembers(accountId, '', 0)).rejects.toMatchObject(denied);
+      await expect(gateway.setMemberBan(accountId, messageId, true)).rejects.toMatchObject(denied);
+      await expect(gateway.getModerationLog(accountId)).rejects.toMatchObject(denied);
+      await expect(gateway.listAdminChatReports(accountId, 'pending')).rejects.toMatchObject(denied);
+      await expect(gateway.reviewAdminChatReport(accountId, messageId, 'violation')).rejects.toMatchObject(denied);
+      expect(fetchAdmin).not.toHaveBeenCalled();
+    });
+
+    it('discards a pending report page after the active account changes', async () => {
+      const gateway = await browserGateway();
+      const requestStarted = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<{ data: ChatReports; error: null }>();
+      supabase.client.rpc.mockImplementationOnce(() => {
+        requestStarted.resolve();
+        return response.promise;
+      });
+
+      const result = gateway.listAdminChatReports(accountId, 'pending');
+      await requestStarted.promise;
+      supabase.client.auth.getSession.mockResolvedValue({ data: { session: otherSession }, error: null });
+      response.resolve({
+        data: {
+          reports: [{
+            messageId,
+            message: 'Bildirilen özel mesaj',
+            sentAt,
+            roomName: 'Özel etüt',
+            senderLabel: 'Öğrenci 1234ABCD',
+            reporterCount: 1,
+            review: null,
+          }],
+          nextCursor: null,
+        },
+        error: null,
+      });
+
+      await expect(result).rejects.toMatchObject({ name: 'AdminAccessDeniedError', code: 'etut_auth_required' });
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_admin_list_chat_reports', {
+        p_status: 'pending', p_before_created_at: null, p_before_id: null,
+      });
     });
 
     it('keeps protected member errors scoped to the attempted action', async () => {
@@ -657,7 +709,7 @@ describe('Supabase room gateway', () => {
       const { AdminAccessDeniedError } = await import('./access-error');
       supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_admin_protected' } });
 
-      const result = gateway.setMemberBan(messageId, true);
+      const result = gateway.setMemberBan(accountId, messageId, true);
       await expect(result).rejects.not.toBeInstanceOf(AdminAccessDeniedError);
       await expect(result).rejects.toThrow('Yönetici hesapları engellenemez.');
     });
