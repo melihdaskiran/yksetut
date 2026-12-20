@@ -307,6 +307,38 @@ SQL
 )
 export ETUT_MFA_MODERATION_ROOM_ID
 
+if [[ ${ETUT_TEST_PROGRESS:-0} == 1 ]]; then
+  ETUT_PROGRESS_ROOM_ID=$(pg_local -v admin_id="$admin_id" -v learner_email="$ETUT_MFA_LEARNER_EMAIL" <<'SQL'
+with room as (
+  insert into public.etut_rooms (owner_id, name, subject, capacity, visibility, work_minutes, break_minutes, created_at)
+  values (:'admin_id', 'Yerel ilerleme etüdü', 'Matematik', 4, 'private', 25, 5,
+    statement_timestamp() - interval '36 minutes')
+  returning id
+), completed_round as (
+  insert into public.etut_room_rounds (room_id, round_number, started_at, work_minutes, break_minutes)
+  select id, 1, statement_timestamp() - interval '35 minutes', 25, 5 from room
+  returning room_id, round_number, started_at, work_minutes
+), learner_seat as (
+  insert into public.etut_room_members (room_id, user_id, seat, joined_at)
+  select completed_round.room_id, learner.id, 2, completed_round.started_at - interval '1 minute'
+  from completed_round cross join auth.users as learner where learner.email = :'learner_email'
+  returning room_id
+), peer_completion as (
+  insert into public.etut_round_completions (room_id, round_number, user_id, credited_minutes, focus_end)
+  select room_id, round_number, :'admin_id', work_minutes, started_at + make_interval(mins => work_minutes)
+  from completed_round
+  returning room_id
+)
+select learner_seat.room_id from learner_seat join peer_completion using (room_id);
+SQL
+)
+  if [[ -z $ETUT_PROGRESS_ROOM_ID ]]; then
+    echo 'The local completed round fixture was not created.' >&2
+    exit 1
+  fi
+  export ETUT_PROGRESS_ROOM_ID
+fi
+
 if [[ ${ETUT_TEST_DIRECTORY:-0} == 1 ]]; then
   pg_local -v admin_id="$admin_id" -v learner_email="$ETUT_MFA_LEARNER_EMAIL" <<'SQL'
 with fixture_groups(owner_id, visibility, name_prefix) as (

@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import { verifyRoundProgress } from './round-progress-browser.mjs';
 
 const resolve = createRequire(import.meta.url).resolve;
 const redactions = new Set();
@@ -222,6 +223,7 @@ async function main() {
   try {
     await waitForApp(app, appOrigin);
     browser = await chromium.launch({ executablePath: process.env.ETUT_CHROMIUM_PATH });
+    if (process.env.ETUT_TEST_PROGRESS === '1') await verifyRoundProgress(browser, appOrigin);
     await checkSignup(browser, appOrigin, gateway, mailbox, provider);
     console.log('Signup email verified with local GoTrue and SMTP under enforced CSP.');
     await checkRecovery(browser, appOrigin, mailbox, provider);

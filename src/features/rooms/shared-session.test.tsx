@@ -380,16 +380,154 @@ it('records the completed round and routes a positive review for an eligible pee
 });
 
 it('retries a failed round progress load without stopping the timer or chat', async () => {
+  const accessLost = vi.fn();
   gateway.getRound.mockResolvedValue({ ...waiting, round: 2, startedAt: epoch - 310_000 });
   gateway.getRoundProgress.mockRejectedValueOnce(new Error('İlerleme yüklenemedi.'));
-  const { result } = renderHook(() => useSharedSession(roomId, accountId));
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
   await flushRequests();
   expect(result.current.progress.error).toBe('İlerleme yüklenemedi.');
+  expect(accessLost).not.toHaveBeenCalled();
   expect(result.current.timer?.phase).toBe('break');
   expect(result.current.chat?.messages).toEqual([]);
   await act(async () => { realtime(); });
   expect(result.current.progress.error).toBeNull();
   expect(result.current.progress.progress).toEqual(eligible);
+});
+
+it('stops fetching room data after an authoritative round progress read denial', async () => {
+  const accessLost = vi.fn();
+  const pending = Promise.withResolvers<RoundProgress>();
+  const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
+  const staleProgress = { ...eligible, completed: true };
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 2, startedAt: epoch - 310_000 });
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
+  await flushRequests();
+
+  gateway.getRoundProgress.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(denial);
+  act(() => realtime());
+  await act(async () => { realtime(); });
+  expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
+
+  const scans = gateway.getRound.mock.calls.length;
+  const reads = gateway.getRoundProgress.mock.calls.length;
+  await act(async () => { pending.resolve(staleProgress); });
+  expect(result.current.progress.progress).not.toEqual(staleProgress);
+  await act(async () => { realtime(); });
+  expect(gateway.getRound).toHaveBeenCalledTimes(scans);
+  expect(gateway.getRoundProgress).toHaveBeenCalledTimes(reads);
+});
+
+it.each([
+  ['completeRound', (session: ReturnType<typeof useSharedSession>) => session.progress.complete()],
+  ['reviewPeer', (session: ReturnType<typeof useSharedSession>) => session.progress.review('other-member', 'helpful')],
+] as const)('revokes the current room when %s reports lost access', async (method, write) => {
+  const accessLost = vi.fn();
+  const denial = new RoomAccessDeniedError('etut_member_banned', 'Hesabın oda erişimi engellendi.');
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 2, startedAt: epoch - 310_000 });
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
+  await flushRequests();
+  const reads = gateway.getRoundProgress.mock.calls.length;
+  gateway[method].mockRejectedValueOnce(denial);
+
+  await act(async () => { await expect(write(result.current)).rejects.toBe(denial); });
+  expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
+  await act(async () => { realtime(); });
+  expect(gateway.getRoundProgress).toHaveBeenCalledTimes(reads);
+});
+
+it('keeps the room active after an ordinary progress write refusal', async () => {
+  const accessLost = vi.fn();
+  const refusal = new Error('Bu çalışma turu hesabına eklenemiyor.');
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 2, startedAt: epoch - 310_000 });
+  gateway.completeRound.mockRejectedValueOnce(refusal);
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
+  await flushRequests();
+  const reads = gateway.getRoundProgress.mock.calls.length;
+
+  await act(async () => { await expect(result.current.progress.complete()).rejects.toBe(refusal); });
+  expect(accessLost).not.toHaveBeenCalled();
+  expect(result.current.progress.progress).toEqual(eligible);
+  await act(async () => { realtime(); });
+  expect(gateway.getRoundProgress).toHaveBeenCalledTimes(reads + 1);
+});
+
+it('discards a late completion after re-entering the same room and round under a new scope', async () => {
+  const pending = Promise.withResolvers<RoundProgress>();
+  const activeRound = { ...waiting, round: 2, startedAt: epoch - 310_000 };
+  const currentProgress = { ...eligible, minutes: 4 };
+  gateway.getRound.mockResolvedValue(activeRound);
+  gateway.completeRound.mockReturnValueOnce(pending.promise);
+  const { result, rerender } = renderHook(({ viewer }) => useSharedSession(roomId, viewer), {
+    initialProps: { viewer: accountId },
+  });
+  await flushRequests();
+  const oldCompletion = result.current.progress.complete();
+
+  rerender({ viewer: 'another-account' });
+  await flushRequests();
+  gateway.getRoundProgress.mockResolvedValue(currentProgress);
+  rerender({ viewer: accountId });
+  await flushRequests();
+  expect(result.current.progress.progress).toEqual(currentProgress);
+
+  await act(async () => {
+    pending.resolve({ ...eligible, completed: true });
+    await oldCompletion;
+  });
+  expect(result.current.progress.progress).toEqual(currentProgress);
+});
+
+it('keeps the next round progress and skips refreshing the old round after a late peer review', async () => {
+  const pending = Promise.withResolvers<void>();
+  const peer = { id: 'other-member', label: 'Öğrenci AA', reviewed: false };
+  const completed = { ...eligible, completed: true, peers: [peer] };
+  const nextProgress = { ...completed, minutes: 4 };
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 2, startedAt: epoch - 310_000 });
+  gateway.getRoundProgress.mockResolvedValue(completed);
+  gateway.reviewPeer.mockReturnValueOnce(pending.promise);
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
+  await flushRequests();
+  const oldReview = result.current.progress.review(peer.id, 'helpful');
+
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 3, startedAt: epoch + 50_000, serverNow: epoch + 360_000 });
+  gateway.getRoundProgress.mockResolvedValue(nextProgress);
+  await act(async () => { realtime(); });
+  await flushRequests();
+  expect(result.current.round?.round).toBe(3);
+  expect(result.current.progress.progress).toEqual(nextProgress);
+  const reads = gateway.getRoundProgress.mock.calls.length;
+
+  await act(async () => {
+    pending.resolve();
+    await oldReview;
+  });
+  expect(result.current.progress.progress).toEqual(nextProgress);
+  expect(gateway.getRoundProgress).toHaveBeenCalledTimes(reads);
+});
+
+it('ignores an old room progress write denial after entering a different room', async () => {
+  const accessLost = vi.fn();
+  const pending = Promise.withResolvers<RoundProgress>();
+  const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 2, startedAt: epoch - 310_000 });
+  gateway.completeRound.mockReturnValueOnce(pending.promise);
+  const { result, rerender } = renderHook(({ room }) => useSharedSession(room, accountId, accessLost), {
+    initialProps: { room: roomId },
+  });
+  await flushRequests();
+  const oldCompletion = result.current.progress.complete().catch((error: unknown) => error);
+
+  rerender({ room: 'another-room' });
+  await flushRequests();
+  const reads = gateway.getRoundProgress.mock.calls.length;
+  await act(async () => {
+    pending.reject(denial);
+    expect(await oldCompletion).toBe(denial);
+  });
+  expect(accessLost).not.toHaveBeenCalled();
+  await act(async () => { realtime(); });
+  expect(gateway.getRoundProgress).toHaveBeenCalledTimes(reads + 1);
+  expect(gateway.getRoundProgress).toHaveBeenLastCalledWith(accountId, 'another-room', 2);
 });
 
 it('reports a fresh room denial once and discards an older in-flight clock', async () => {

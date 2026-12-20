@@ -58,8 +58,6 @@ export function useSharedSession(roomId: string | null, accountId: string | null
   const timer = round ? getRoundState(round.startedAt, now, round.workMinutes, round.breakMinutes) : null;
   const breakRound = round && timer?.phase === "break" ? round.round : null;
   const reviewRound = round && (timer?.phase === "break" || timer?.phase === "finished") ? round.round : null;
-  const progress = useRoundProgress(roomId, reviewRound, accountId);
-  const { refresh: refreshProgress, invalidate: invalidateProgress } = progress;
   const currentChat = chat?.roomId === roomId && chat.accountId === accountId && chat.round === breakRound ? chat : undefined;
 
   useLayoutEffect(() => {
@@ -84,15 +82,16 @@ export function useSharedSession(roomId: string | null, accountId: string | null
 
   const notifyAccessLost = useCallback((scope: RoomSessionScope, error: unknown) => {
     const listener = accessLostListener.current;
-    if (!listener || !isRoomAccessDenied(error)) return false;
+    if (!listener || scopeRef.current !== scope || scope.revoked || !isRoomAccessDenied(error)) return false;
 
     scope.revoked = true;
     invalidateReads();
-    invalidateProgress();
     listener(scope.roomId, error);
     return true;
-  }, [invalidateReads, invalidateProgress]);
+  }, [invalidateReads]);
 
+  const progress = useRoundProgress(roomId, reviewRound, accountId, getSessionScope, notifyAccessLost);
+  const { refresh: refreshProgress, invalidate: invalidateProgress } = progress;
   const music = useRoomPlaylist(roomId, accountId, getSessionScope, notifyAccessLost);
   const { refresh: refreshPlaylist, invalidate: invalidatePlaylist } = music;
 
