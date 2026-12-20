@@ -170,6 +170,35 @@ describe('AccountDataDownload', () => {
     expect(screen.queryByText(/indirilmesi başlatıldı/)).toBeNull();
   });
 
+  it('cancels a cached page export and verifies the account before allowing another download', async () => {
+    const pendingDownload = Promise.withResolvers<AccountData>();
+    const restoredSession = Promise.withResolvers<Account | null>();
+    const gateway = mockGateway();
+    gateway.getAccountData.mockReturnValueOnce(pendingDownload.promise);
+    render(<AccountDataDownload />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Verilerimi indir' }));
+    const signal = gateway.getAccountData.mock.calls[0][1] as AbortSignal;
+
+    act(() => window.dispatchEvent(new PageTransitionEvent('pageshow')));
+    expect(gateway.getAccount).toHaveBeenCalledOnce();
+    expect(signal.aborted).toBe(false);
+
+    act(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    expect(signal.aborted).toBe(true);
+    act(() => gateway.emit(account));
+    expect(screen.queryByRole('button', { name: 'Verilerimi indir' })).toBeNull();
+
+    gateway.getAccount.mockReturnValueOnce(restoredSession.promise);
+    act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    expect(gateway.getAccount).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('status').textContent).toBe('Oturum kontrol ediliyor…');
+    await act(async () => { pendingDownload.resolve(summary); });
+    expect(createUrl).not.toHaveBeenCalled();
+    await act(async () => { restoredSession.resolve(null); });
+    expect(screen.getByRole('link', { name: 'Giriş yap' })).toBeTruthy();
+    expect(gateway.getAccountData).toHaveBeenCalledOnce();
+  });
+
   it('aborts and discards late data after switching accounts or leaving the privacy page', async () => {
     const first = Promise.withResolvers<AccountData>();
     const second = Promise.withResolvers<AccountData>();

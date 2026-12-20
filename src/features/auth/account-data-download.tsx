@@ -50,29 +50,54 @@ export function AccountDataDownload() {
 
     const connection: Connection = { gateway, revision: 0 };
     activeConnection.current = connection;
-    let accountChanged = false;
+    let suspended = false;
 
-    function updateAccount(accountId: string | null) {
-      if (activeConnection.current !== connection || connection.accountId === accountId) return;
+    function updateAccount(accountId: string | null | undefined) {
+      if (activeConnection.current !== connection) return;
       connection.accountId = accountId;
       connection.revision++;
       connection.request?.abort();
       connection.request = undefined;
       setDownload('idle');
-      setSession(accountId ? 'signed-in' : 'signed-out');
+      if (accountId === undefined) setSession('checking');
+      else setSession(accountId ? 'signed-in' : 'signed-out');
+    }
+
+    function verifyAccount() {
+      const revision = connection.revision;
+      const stillCurrent = () => !suspended && activeConnection.current === connection && connection.revision === revision;
+      void connection.gateway.getAccount().then((account) => {
+        if (stillCurrent()) updateAccount(account?.id ?? null);
+      }).catch(() => {
+        if (stillCurrent()) setSession('failed');
+      });
     }
 
     const unsubscribe = gateway.subscribeAccount((account) => {
-      accountChanged = true;
-      updateAccount(account?.id ?? null);
-    });
-    void gateway.getAccount().then((account) => {
-      if (!accountChanged) updateAccount(account?.id ?? null);
-    }).catch(() => {
-      if (!accountChanged && activeConnection.current === connection) setSession('failed');
+      const accountId = account?.id ?? null;
+      if (!suspended && connection.accountId !== accountId) updateAccount(accountId);
     });
 
+    function suspend(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      suspended = true;
+      updateAccount(undefined);
+    }
+
+    function restore(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      suspended = false;
+      updateAccount(undefined);
+      verifyAccount();
+    }
+
+    verifyAccount();
+    window.addEventListener('pagehide', suspend);
+    window.addEventListener('pageshow', restore);
+
     return () => {
+      window.removeEventListener('pagehide', suspend);
+      window.removeEventListener('pageshow', restore);
       activeConnection.current = null;
       connection.request?.abort();
       unsubscribe();

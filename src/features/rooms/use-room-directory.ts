@@ -25,6 +25,7 @@ const emptyDirectory: RoomDirectory = { publicPage: emptyPage, privatePage: empt
 export function useRoomDirectory(inviteToken: string | null) {
   const configured = isRoomsGatewayConfigured();
   const [account, setAccount] = useState<Account | null>();
+  const [accountRevision, setAccountRevision] = useState(0);
   const [authError, setAuthError] = useState("");
   const [snapshot, setSnapshot] = useState<RoomSnapshot>();
   const [pageRequest, setPageRequest] = useState<RoomRequest>();
@@ -70,6 +71,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     function showAccount(next: Account | null) {
       if (currentScope.current?.accountId !== next?.id) {
         currentScope.current = next ? { accountId: next.id, denied: false } : null;
+        setAccountRevision(revision => revision + 1);
         clearDirectory();
         setDirectoryError(undefined);
       }
@@ -358,6 +360,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   return {
     configured,
     account,
+    accountRevision,
     accountProfile,
     authError,
     accessDenied,

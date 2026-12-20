@@ -156,6 +156,55 @@ async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEm
   }
 }
 
+async function verifyCrossTabProgress(browser, appOrigin, signedIn, adminEmail, learnerEmail) {
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10_000);
+  try {
+    const sessionPage = await context.newPage();
+    const progressPage = await context.newPage();
+    const openProgress = progressPage.getByRole('button', { name: 'İlerleme', exact: true });
+    const progress = progressPage.getByRole('main', { name: 'İlerleme', exact: true });
+    const goal = progress.getByRole('spinbutton', { name: 'Günlük hedef (dk)', exact: true });
+
+    async function signIn(email) {
+      await signedIn(sessionPage, email);
+      await sessionPage.goto(`${appOrigin}/salon`);
+    }
+
+    async function signOut() {
+      await sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).click();
+      await progressPage.getByRole('link', { name: 'Giriş yap', exact: true }).waitFor();
+      assert.equal(await progress.count(), 0, 'Cross-tab sign-out removes the progress view and its goal form');
+    }
+
+    await signIn(adminEmail);
+    checkEnforcedCsp(await progressPage.goto(`${appOrigin}/salon`), '/salon');
+    await openProgress.click();
+    await goal.fill('83');
+    await progress.getByRole('button', { name: 'Hedefi kaydet', exact: true }).click();
+    await progress.getByText('Hedef güncellendi.', { exact: true }).waitFor();
+    assert.equal(await goal.inputValue(), '83');
+    await goal.fill('97');
+
+    await signOut();
+    await signIn(adminEmail);
+    await openProgress.waitFor();
+    assert.equal(await progress.count(), 0, 'Signing back into the same account leaves the previous progress view closed');
+    await openProgress.click();
+    await goal.waitFor();
+    assert.equal(await goal.inputValue(), '83', 'Explicitly reopening progress shows the saved goal without the old draft');
+
+    await signOut();
+    await signIn(learnerEmail);
+    await openProgress.click();
+    await goal.waitFor();
+    assert.equal(await goal.inputValue(), '60', 'The second account sees its own default goal');
+    console.log('Personal progress browser verification passed: cross-tab sign-out closes the view and each account opens its own goal.');
+  } finally {
+    await context.close();
+  }
+}
+
 async function verifyMfa() {
   const appOrigin = localOrigin(process.env.ETUT_MFA_APP_URL ?? 'http://127.0.0.1:3195', 'ETUT_MFA_APP_URL');
   const authOrigin = localOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL, 'NEXT_PUBLIC_SUPABASE_URL');
@@ -401,6 +450,7 @@ async function verifyMfa() {
     await freshContext.close();
     console.log('MFA browser verification passed: role checks, setup recovery, existing factor challenge and removal of revoked admin data.');
     await verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEmail, learnerEmail);
+    await verifyCrossTabProgress(browser, appOrigin, signedIn, adminEmail, learnerEmail);
   } finally {
     try {
       await browser?.close();

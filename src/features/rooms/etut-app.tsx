@@ -165,7 +165,7 @@ export default function EtutApp() {
   });
   const [session, setSession] = useState<SeatSelection | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [progressAccount, setProgressAccount] = useState<string | null>(null);
+  const [progressAccountRevision, setProgressAccountRevision] = useState<number | null>(null);
   const [actionError, setActionError] = useState("");
   const [pending, setPending] = useState(false);
   const operation = useRef(false);
@@ -209,7 +209,8 @@ export default function EtutApp() {
   const publicEmptyMessage = publicPages
     ? "Bu sayfada açık oda yok."
     : emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready);
-  const visibleProgressAccount = salonAvailable && progressAccount === directory.account?.id && !joinedRoom ? progressAccount : null;
+  const visibleProgressAccount = salonAvailable && progressAccountRevision === directory.accountRevision && !joinedRoom
+    ? directory.account?.id : undefined;
   const canCreate = salonAvailable && !joinedRoom && !visibleProgressAccount && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
     "--et-tone": theme.background,
@@ -300,7 +301,7 @@ export default function EtutApp() {
         }
       }
       await directory.signOut();
-      setProgressAccount(null);
+      setProgressAccountRevision(null);
       clearInvite();
     });
   }
@@ -355,7 +356,7 @@ export default function EtutApp() {
               </Button>
             )}
             {directory.account && salonAvailable && !joinedRoom && !visibleProgressAccount && (
-              <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccount(directory.account?.id ?? null)}>
+              <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccountRevision(directory.accountRevision)}>
                 <Trophy size={16} aria-hidden="true" /> İlerleme
               </Button>
             )}
@@ -441,7 +442,7 @@ export default function EtutApp() {
           />
         </>
       ) : visibleProgressAccount ? (
-        <ProgressView key={visibleProgressAccount} accountId={visibleProgressAccount} onClose={() => setProgressAccount(null)} />
+        <ProgressView key={visibleProgressAccount} accountId={visibleProgressAccount} onClose={() => setProgressAccountRevision(null)} />
       ) : (
         <main className="etut-main">
           <header className="etut-heading">

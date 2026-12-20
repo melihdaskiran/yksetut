@@ -829,6 +829,88 @@ it('cancels the old progress requests when another account signs in', async () =
   expect(screen.queryByText('Hedef güncellendi.')).toBeNull();
 });
 
+it.each([false, true])('leaves progress closed after same-account reauthentication (batched auth events: %s)', async (batched) => {
+  gateway.getProgress.mockResolvedValue(progressSummary);
+  render(<EtutApp />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
+  const goal = await screen.findByRole('spinbutton', { name: 'Günlük hedef (dk)' });
+  fireEvent.change(goal, { target: { value: '99' } });
+  act(() => authUpdate({ ...account }));
+  expect((goal as HTMLInputElement).value).toBe('99');
+
+  if (batched) {
+    act(() => {
+      authUpdate(null);
+      authUpdate(account);
+    });
+  } else {
+    act(() => authUpdate(null));
+    await screen.findByRole('link', { name: 'Giriş yap' });
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    act(() => authUpdate(account));
+  }
+
+  expect(await screen.findByRole('heading', { name: 'Etüt salonu' })).toBeTruthy();
+  expect(gateway.getProgress).toHaveBeenCalledOnce();
+  fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
+  expect((await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Günlük hedef (dk)' })).value).toBe('60');
+});
+
+it('clears cached progress and disregards older goal and summary requests during history restoration', async () => {
+  const pendingRead = Promise.withResolvers<ProgressSummary>();
+  const pendingWrite = Promise.withResolvers<ProgressSummary>();
+  const restoredRead = Promise.withResolvers<ProgressSummary>();
+  gateway.getProgress.mockResolvedValueOnce(progressSummary)
+    .mockReturnValueOnce(pendingRead.promise).mockReturnValueOnce(restoredRead.promise);
+  gateway.setGoal.mockReturnValueOnce(pendingWrite.promise);
+  render(<EtutApp />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
+  const goal = await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Günlük hedef (dk)' });
+  act(() => { window.dispatchEvent(new PageTransitionEvent('pageshow')); });
+  expect(gateway.getProgress).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
+  fireEvent.change(goal, { target: { value: '99' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Hedefi kaydet' }));
+  const readSignal = gateway.getProgress.mock.lastCall?.[1] as AbortSignal;
+  const writeSignal = gateway.setGoal.mock.lastCall?.[2] as AbortSignal;
+
+  act(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+  expect(readSignal.aborted).toBe(true);
+  expect(writeSignal.aborted).toBe(true);
+  expect(screen.queryByRole('heading', { name: 'Haftalık sıralama' })).toBeNull();
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(gateway.getProgress).toHaveBeenCalledTimes(2);
+
+  act(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  expect(gateway.getProgress).toHaveBeenCalledTimes(3);
+  expect(gateway.getProgress).toHaveBeenLastCalledWith(account.id, expect.any(AbortSignal));
+  await act(async () => {
+    pendingRead.resolve(progressSummary);
+    pendingWrite.resolve({ ...progressSummary, targetMinutes: 99 });
+  });
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+
+  await act(async () => restoredRead.resolve({ ...progressSummary, targetMinutes: 95 }));
+  expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Günlük hedef (dk)' }).value).toBe('95');
+  expect(screen.queryByText('Hedef güncellendi.')).toBeNull();
+});
+
+it('keeps progress hidden when access is denied after a cached page restores', async () => {
+  gateway.getProgress.mockResolvedValueOnce(progressSummary)
+    .mockRejectedValueOnce(new AccountAccessDeniedError('İlerleme erişimin sona erdi.'));
+  render(<EtutApp />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
+  await screen.findByRole('spinbutton');
+  act(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect((await screen.findByRole('alert')).textContent).toBe('İlerleme erişimin sona erdi.');
+  expect(screen.queryByRole('heading', { name: 'Haftalık sıralama' })).toBeNull();
+});
+
 it('removes the summary and goal draft after confirmed access denial without an account event', async () => {
   const pendingRead = Promise.withResolvers<ProgressSummary>();
   gateway.getProgress.mockResolvedValueOnce(progressSummary).mockReturnValueOnce(pendingRead.promise);
