@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import { verifyRoomDirectory } from './room-directory-browser.mjs';
 
 const redactions = new Set();
 const roomName = 'Yerel Realtime etüdü';
@@ -273,6 +274,10 @@ async function verifyRealtime() {
     await guest.page.getByRole('heading', { name: 'Etüt salonu', exact: true }).waitFor();
     assert.equal(await guestRoom.count(), 0, 'Refreshing clears the former guest’s active private room');
     console.log('Verified private room Realtime, synchronized clock, and membership removal under enforced CSP.');
+
+    if (process.env.ETUT_TEST_DIRECTORY === '1') {
+      await verifyRoomDirectory(guest.page, (name, body) => action(guest.token, name, body));
+    }
   } finally {
     try {
       await browser?.close();

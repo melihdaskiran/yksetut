@@ -307,5 +307,26 @@ SQL
 )
 export ETUT_MFA_MODERATION_ROOM_ID
 
+if [[ ${ETUT_TEST_DIRECTORY:-0} == 1 ]]; then
+  pg_local -v admin_id="$admin_id" -v learner_email="$ETUT_MFA_LEARNER_EMAIL" <<'SQL'
+with fixture_groups(owner_id, visibility, name_prefix) as (
+  select :'admin_id'::uuid, 'public', 'Yerel açık etüt'
+  union all
+  select id, 'private', 'Yerel özel etüt' from auth.users where email = :'learner_email'
+), fixture_rooms as (
+  select owner_id, visibility, name_prefix || ' ' || lpad(number::text, 2, '0') as name,
+    statement_timestamp() - interval '2 hours' + number * interval '1 minute' as created_at
+  from fixture_groups cross join generate_series(1, 26) as room_number(number)
+), inserted as (
+  insert into public.etut_rooms (owner_id, name, subject, capacity, visibility, work_minutes, break_minutes, created_at, updated_at)
+  select owner_id, name, 'Matematik', 4, visibility, 25, 5, created_at, created_at
+  from fixture_rooms
+  returning id, visibility
+)
+insert into public.etut_room_invites (room_id)
+select id from inserted where visibility = 'private';
+SQL
+fi
+
 echo 'Local Auth and PostgREST are ready with two synthetic accounts.'
 "$@"
