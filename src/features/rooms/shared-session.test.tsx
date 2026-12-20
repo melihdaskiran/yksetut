@@ -231,6 +231,72 @@ it('sends, reports and blocks with account and room scope and refreshes the feed
   expect(gateway.getChat).toHaveBeenCalledTimes(3);
 });
 
+it.each([
+  ['sendMessage', (session: ReturnType<typeof useSharedSession>) => session.sendMessage('Kolay gelsin', 'message-id')],
+  ['reportMessage', (session: ReturnType<typeof useSharedSession>) => session.reportMessage('other-message')],
+  ['setChatBlock', (session: ReturnType<typeof useSharedSession>) => session.setChatBlock('other-student', true)],
+] as const)('revokes the current room immediately when %s reports lost access', async (method, write) => {
+  const accessLost = vi.fn();
+  const denial = new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.');
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
+  await flushRequests();
+  const readsBeforeDenial = gateway.getChat.mock.calls.length;
+  gateway[method].mockRejectedValueOnce(denial);
+
+  await act(async () => { await expect(write(result.current)).rejects.toBe(denial); });
+  expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
+
+  await act(async () => { realtime(); });
+  expect(gateway.getChat).toHaveBeenCalledTimes(readsBeforeDenial);
+});
+
+it('keeps the room active after an ordinary chat refusal', async () => {
+  const accessLost = vi.fn();
+  const refusal = new Error('Bu mesaj artık bulunamıyor.');
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
+  const { result } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
+  await flushRequests();
+  const feed = result.current.chat;
+  const readsBeforeRefusal = gateway.getChat.mock.calls.length;
+  gateway.reportMessage.mockRejectedValueOnce(refusal);
+
+  await act(async () => { await expect(result.current.reportMessage('other-message')).rejects.toBe(refusal); });
+  expect(accessLost).not.toHaveBeenCalled();
+  expect(result.current.chat).toBe(feed);
+
+  await act(async () => { realtime(); });
+  expect(gateway.getChat).toHaveBeenCalledTimes(readsBeforeRefusal + 1);
+});
+
+it('keeps a re-entered room active after a chat denial from an earlier account scope', async () => {
+  const accessLost = vi.fn();
+  const pending = Promise.withResolvers<void>();
+  const denial = new RoomAccessDeniedError('etut_member_banned', 'Hesabın oda erişimi engellendi.');
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
+  gateway.reportMessage.mockReturnValueOnce(pending.promise);
+  const { result, rerender } = renderHook(({ viewer }) => useSharedSession(roomId, viewer, accessLost), {
+    initialProps: { viewer: accountId },
+  });
+  await flushRequests();
+  const oldWrite = result.current.reportMessage('other-message').catch((error: unknown) => error);
+
+  rerender({ viewer: 'another-account' });
+  await flushRequests();
+  rerender({ viewer: accountId });
+  await flushRequests();
+  const readsBeforeDenial = gateway.getChat.mock.calls.length;
+
+  await act(async () => {
+    pending.reject(denial);
+    expect(await oldWrite).toBe(denial);
+  });
+  expect(accessLost).not.toHaveBeenCalled();
+
+  await act(async () => { realtime(); });
+  expect(gateway.getChat).toHaveBeenCalledTimes(readsBeforeDenial + 1);
+});
+
 it('keeps a moderated message out of the feed when an earlier read finishes later', async () => {
   const pending = Promise.withResolvers<ChatFeed>();
   const previousFeed: ChatFeed = {

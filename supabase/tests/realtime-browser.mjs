@@ -10,6 +10,7 @@ import { verifyRoomDirectory } from './room-directory-browser.mjs';
 const redactions = new Set();
 const roomName = 'Yerel Realtime etüdü';
 const roomPassword = 'Local-Room-Realtime-8';
+const activeTrackName = 'Yerel özel oynatıcı parçası';
 const trackName = 'Yerel Realtime parçası';
 const realtimeTimeout = 8_000;
 
@@ -186,6 +187,13 @@ async function verifyRealtime() {
     assert.match(roomId, /^[0-9a-f-]{36}$/);
     assert.ok(/^[0-9a-f]{48}$/.test(inviteToken), 'The owner receives a private room invitation');
     redactions.add(inviteToken);
+    await action(owner.token, 'add-track', {
+      p_room_id: roomId, p_provider: 'youtube', p_media_id: 'LocalVideo1', p_title: activeTrackName,
+    });
+    const playlist = await action(owner.token, 'get-playlist', { p_room_id: roomId });
+    const selectedTrack = playlist.tracks.find(track => track.title === activeTrackName);
+    assert.ok(selectedTrack?.id, 'The private room has a local player fixture');
+    await action(owner.token, 'select-track', { p_room_id: roomId, p_track_id: selectedTrack.id });
     await owner.page.reload();
     const ownerRoom = owner.page.getByRole('heading', { name: roomName, level: 1, exact: true });
     await ownerRoom.waitFor();
@@ -246,6 +254,17 @@ async function verifyRealtime() {
     await guest.page.getByText('Odaklanma', { exact: true }).waitFor({ timeout: realtimeTimeout });
     assert.ok(performance.now() - joinedAt < 20_000, 'The guest clock changed before its first periodic sync');
 
+    await guest.page.route('https://www.youtube-nocookie.com/embed/**', route => route.fulfill({
+      contentType: 'text/html; charset=utf-8', body: '<title>Yerel oda oynatıcısı</title>',
+    }));
+    await guest.page.getByRole('button', { name: 'YouTube oynatıcısını aç', exact: true }).click();
+    const playerTitle = `YouTube oynatıcı · ${activeTrackName}`;
+    const player = guest.page.getByTitle(playerTitle, { exact: true });
+    const playerDocument = guest.page.frameLocator(`iframe[title="${playerTitle}"]`).locator('title');
+    await playerDocument.waitFor({ state: 'attached' });
+    assert.equal(await playerDocument.textContent(), 'Yerel oda oynatıcısı');
+    const guestDocument = await guest.page.evaluate(() => performance.timeOrigin);
+
     const beforeLeave = owner.watch.updates.length;
     await action(guest.token, 'leave-room', { p_room_id: roomId });
     const leaveUpdate = await owner.watch.nextUpdate(roomId, beforeLeave, 'The owner did not receive the membership update');
@@ -266,14 +285,20 @@ async function verifyRealtime() {
     'Private room updates must not reach the former guest on any topic');
     assert.ok(guest.watch.watching(roomId), 'The guest remained subscribed through the delivery check');
     assert.equal(await guest.page.getByRole('link', { name: trackName, exact: true }).count(), 0);
-    const directory = guest.page.waitForResponse(response =>
-      response.url() === `${appOrigin}/api/etut/list-room-directory` && response.ok());
-    await guest.page.reload();
-    const refreshedDirectory = await (await directory).json();
-    assert.equal(refreshedDirectory.data?.activeRoom, null, 'The refreshed directory has no active private room');
+
+    await guestContext.setOffline(true);
+    assert.equal(await guest.page.evaluate(() => navigator.onLine), false);
+    const [directory] = await Promise.all([
+      guest.page.waitForResponse(response => response.url() === `${appOrigin}/api/etut/list-room-directory` && response.ok()),
+      guestContext.setOffline(false),
+    ]);
+    assert.equal((await directory.json()).data?.activeRoom, null, 'The revalidated directory has no active private room');
     await guest.page.getByRole('heading', { name: 'Etüt salonu', exact: true }).waitFor();
-    assert.equal(await guestRoom.count(), 0, 'Refreshing clears the former guest’s active private room');
-    console.log('Verified private room Realtime, synchronized clock, and membership removal under enforced CSP.');
+    await player.waitFor({ state: 'detached' });
+    assert.equal(await guest.page.evaluate(() => performance.timeOrigin), guestDocument, 'Reconnecting preserves the document');
+    assert.equal(await guestRoom.count(), 0, 'Reconnecting closes the former guest’s private room');
+    assert.equal(await guest.page.getByText(activeTrackName, { exact: true }).count(), 0, 'The private track is removed with the player');
+    console.log('Verified private room Realtime and live player teardown after reconnect under enforced CSP.');
 
     if (process.env.ETUT_TEST_DIRECTORY === '1') {
       await verifyRoomDirectory(guest.page, (name, body) => action(guest.token, name, body));

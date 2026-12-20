@@ -5,7 +5,7 @@ import { isRoomAccessDenied } from "./access-error";
 import type { RoomAccessDeniedError, RoomSessionScope } from "./access-error";
 import { getRoundState } from "./model";
 import { getRoomsGateway } from "./rooms-gateway";
-import type { ChatFeed, SharedRound } from "./rooms-gateway";
+import type { ChatFeed, RoomsGateway, SharedRound } from "./rooms-gateway";
 import { errorMessage } from "./use-room-directory";
 import { useRoomPlaylist } from "./use-room-playlist";
 import { useRoundProgress } from "./use-round-progress";
@@ -223,27 +223,30 @@ export function useSharedSession(roomId: string | null, accountId: string | null
     }
   }
 
-  function requireConnection() {
+  async function writeChat(write: (gateway: RoomsGateway, scope: RoomSessionScope) => Promise<void>) {
     const gateway = getRoomsGateway();
     const scope = getSessionScope();
     if (!scope || !gateway) throw new Error("Oda bağlantısı bulunamadı.");
-    return { scope, gateway };
+    try {
+      await write(gateway, scope);
+      return scope;
+    } catch (error) {
+      if (getSessionScope() === scope) notifyAccessLost(scope, error);
+      throw error;
+    }
   }
 
   async function sendMessage(body: string, messageId: string) {
-    const { scope, gateway } = requireConnection();
-    await gateway.sendMessage(scope.accountId, scope.roomId, body, messageId);
+    const scope = await writeChat((gateway, active) => gateway.sendMessage(active.accountId, active.roomId, body, messageId));
     if (getSessionScope() === scope) void refreshChat();
   }
 
   async function reportMessage(messageId: string) {
-    const { scope, gateway } = requireConnection();
-    await gateway.reportMessage(scope.accountId, scope.roomId, messageId);
+    await writeChat((gateway, active) => gateway.reportMessage(active.accountId, active.roomId, messageId));
   }
 
   async function setChatBlock(userId: string, blocked: boolean) {
-    const { scope, gateway } = requireConnection();
-    await gateway.setChatBlock(scope.accountId, scope.roomId, userId, blocked);
+    const scope = await writeChat((gateway, active) => gateway.setChatBlock(active.accountId, active.roomId, userId, blocked));
     if (getSessionScope() === scope) void refreshChat();
   }
 
