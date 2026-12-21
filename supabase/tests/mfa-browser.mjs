@@ -117,6 +117,23 @@ async function verifyRestoredAdminDashboard(page, appOrigin, learnerEmail) {
   console.log('Verified administrator dashboard cleanup and fresh authorization on cached page events in Chromium.');
 }
 
+async function verifyAdminOutageRetry(page, appOrigin, learnerEmail) {
+  const member = page.getByRole('region', { name: 'Üye tablosu' }).getByText(learnerEmail, { exact: true });
+  const refresh = page.getByRole('button', { name: 'Yenile', exact: true });
+  await member.waitFor();
+  await page.route(`${appOrigin}/api/etut/admin-summary`, route => route.fulfill({
+    status: 503,
+    json: { data: null, error: { message: 'etut_api_unavailable' } },
+  }), { times: 1 });
+
+  await refresh.click();
+  await page.getByRole('alert').filter({ hasText: 'Site istatistikleri yüklenemedi.' }).waitFor();
+  await member.waitFor({ state: 'detached' });
+  await refresh.click();
+  await member.waitFor();
+  console.log('Verified that a temporary admin request outage hides members and allows a successful authorized retry.');
+}
+
 async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEmail, learnerEmail) {
   const context = await browser.newContext({ acceptDownloads: true });
   try {
@@ -427,6 +444,7 @@ async function verifyMfa() {
     assert.equal(assurance(elevatedToken), 'aal2');
     await admin.getByRole('region', { name: 'Site istatistikleri' }).waitFor();
     await verifyRestoredAdminDashboard(admin, appOrigin, learnerEmail);
+    await verifyAdminOutageRetry(admin, appOrigin, learnerEmail);
     let summary = await adminAction('summary', {}, elevatedToken, 200);
     assert.ok(summary?.members >= 2 && summary.bannedMembers === 0);
     for (const banned of [true, false]) {

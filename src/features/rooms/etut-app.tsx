@@ -397,10 +397,16 @@ export default function EtutApp() {
         <main className="etut-main" aria-label="Salon erişimi">
           <div className="etut-notice" role="alert">
             {directory.error}
-            <button type="button" onClick={() => {
-              void accountProfile.refresh();
-              void directory.refresh();
-            }}>Tekrar dene</button>
+            {directory.signInRequired ? (
+              <Button asChild variant="outline">
+                <Link href={accountPath("/giris", inviteToken)}>Giriş yap</Link>
+              </Button>
+            ) : (
+              <button type="button" onClick={() => {
+                void accountProfile.refresh();
+                void directory.refresh();
+              }}>Tekrar dene</button>
+            )}
           </div>
         </main>
       ) : profileBlocked ? (

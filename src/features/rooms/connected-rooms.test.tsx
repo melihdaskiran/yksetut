@@ -704,6 +704,29 @@ it('refreshes a seated member’s music queue from room updates and clears it on
   expect(screen.queryByText('Odadaki yeni parça')).toBeNull();
 });
 
+it('keeps the current room during a verification outage and closes it on confirmed session loss', async () => {
+  database = [publicRoom, ownedPrivateRoom];
+  render(<EtutApp />);
+  const room = await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByText('Davet bağlantısı'));
+
+  const unavailable = new Error('Oturum doğrulanamadı. Tekrar dene.');
+  gateway.listRoomDirectory.mockRejectedValueOnce(unavailable);
+  act(() => roomUpdate());
+  await screen.findByText(unavailable.message);
+  expect(screen.getByRole('heading', { name: invitation.name, level: 1 })).toBe(room);
+
+  const ended = new AccountAccessDeniedError('Devam etmek için giriş yap.');
+  gateway.getRound.mockRejectedValueOnce(ended);
+  act(() => sessionUpdate());
+  const blocked = await screen.findByRole('main', { name: 'Salon erişimi' });
+  expect(within(blocked).getByRole('alert').textContent).toContain(ended.message);
+  expect(within(blocked).getByRole('link', { name: 'Giriş yap' }).getAttribute('href')).toBe('/giris');
+  expect(screen.queryByRole('heading', { name: invitation.name, level: 1 })).toBeNull();
+  expect(screen.queryByLabelText('Özel oda davet bağlantısı')).toBeNull();
+  expect(gateway.leaveRoom).not.toHaveBeenCalled();
+});
+
 it.each(['directory', 'timer'] as const)('blocks the salon on account denial from the %s and ignores a late directory response', async (source) => {
   database = [publicRoom, ownedPrivateRoom];
   gateway.getPlaylist.mockResolvedValue({

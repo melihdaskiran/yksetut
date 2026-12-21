@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthApiError, AuthRetryableFetchError, AuthSessionMissingError } from '@supabase/supabase-js';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import type { ChatReport, ChatReports } from '../admin/admin-model';
 import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoundProgress, SharedRound } from './rooms-gateway';
@@ -32,7 +33,11 @@ const supabase = vi.hoisted(() => {
   return { client, channel, unsubscribe, detachedAuth, createAuthClient, createClient: vi.fn(() => client) };
 });
 
-vi.mock('@supabase/supabase-js', () => ({ AuthClient: supabase.createAuthClient, createClient: supabase.createClient }));
+vi.mock('@supabase/supabase-js', async importOriginal => ({
+  ...await importOriginal<typeof import('@supabase/supabase-js')>(),
+  AuthClient: supabase.createAuthClient,
+  createClient: supabase.createClient,
+}));
 
 const localSite = new URL('https://etut.test/odalar?davet=abc123#access_token=ignore');
 const projectUrl = 'https://etut-test.supabase.co';
@@ -111,7 +116,71 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  describe('session verification', () => {
+    const valid = { data: { session: studentSession }, error: null };
+    const unavailable = 'Oturum kontrol edilemedi. Tekrar dene.';
+
+    it('blocks a room action before fetch when Auth fails transiently', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession.mockResolvedValueOnce({
+        data: { session: null }, error: new AuthApiError('Provider rate limit details', 429, 'over_request_rate_limit'),
+      });
+
+      await expect(gateway.joinRoom(studentSession.user.id, { inviteToken })).rejects.toMatchObject({
+        name: 'Error', message: 'Kısa bir süre bekleyip tekrar dene.',
+      });
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('discards an admin response if the follow-up session check is unavailable', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession.mockResolvedValueOnce(valid).mockResolvedValueOnce({
+        data: { session: null }, error: new AuthRetryableFetchError('Provider outage details', 503),
+      });
+      supabase.client.rpc.mockResolvedValueOnce({ data: { members: [] }, error: null });
+
+      await expect(gateway.getAdminMembers(studentSession.user.id, '', 0)).rejects.toMatchObject({
+        name: 'Error', message: unavailable,
+      });
+      expect(supabase.client.rpc).toHaveBeenCalledOnce();
+    });
+
+    it('keeps a rejected session check retryable without surfacing provider details', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession.mockRejectedValueOnce(new Error('Private provider detail'));
+
+      await expect(gateway.getAdminSummary(studentSession.user.id)).rejects.toMatchObject({
+        name: 'Error', message: unavailable,
+      });
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it.each([new AuthSessionMissingError(), new AuthApiError('Expired session', 400, 'session_expired')])(
+      'uses an authoritative admin refusal when Auth reports a missing session (%s)',
+      async (error) => {
+        const gateway = await browserGateway();
+        supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session: null }, error });
+
+        await expect(gateway.getAdminSummary(studentSession.user.id)).rejects.toMatchObject({
+          name: 'AdminAccessDeniedError', code: 'etut_auth_required', message: 'Devam etmek için giriş yap.',
+        });
+        expect(supabase.client.rpc).not.toHaveBeenCalled();
+      },
+    );
+
+    it('keeps an account lookup outage retryable and reports an expired session as empty', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getUser
+        .mockResolvedValueOnce({ data: { user: null }, error: new AuthApiError('Expired session', 401, 'session_expired') })
+        .mockResolvedValueOnce({ data: { user: null }, error: new AuthRetryableFetchError('Provider outage details', 503) });
+
+      await expect(gateway.getAccount()).resolves.toBeNull();
+      await expect(gateway.getAccount()).rejects.toMatchObject({ name: 'Error', message: unavailable });
+    });
+  });
+
   it.each([
+    { code: 'etut_auth_required', account: true, message: 'Devam etmek için giriş yap.' },
     {
       code: 'etut_member_banned', account: true, message: 'Yönetici bu hesabın ETÜT erişimini engelledi.',
     },
@@ -136,17 +205,14 @@ describe('Supabase room gateway', () => {
     expect(isRoomAccessDenied(error)).toBe(true);
   });
 
-  it.each([
-    { code: 'etut_auth_required', message: 'Devam etmek için giriş yap.' },
-    { code: 'etut_api_unavailable', message: 'Çalışma turu yüklenemedi. Tekrar dene.' },
-  ])('does not classify $code as loss of access', async ({ code, message }) => {
+  it('does not classify API unavailability as loss of access', async () => {
     const gateway = await browserGateway();
     const { isRoomAccessDenied } = await import('./access-error');
-    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_api_unavailable' } });
 
     const error = await gateway.getRound(studentSession.user.id, 'room-1').catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(Error);
-    expect(error).toMatchObject({ message });
+    expect(error).toMatchObject({ message: 'Çalışma turu yüklenemedi. Tekrar dene.' });
     expect(isRoomAccessDenied(error)).toBe(false);
   });
 
@@ -821,7 +887,7 @@ describe('Supabase room gateway', () => {
     auth.signInWithPassword.mockResolvedValueOnce({ error: { code: 'invalid_credentials' } });
     await expect(gateway.authenticate('sign-in', 'okul@example.test', 'yanlis')).rejects.toThrow('E-posta adresi veya şifre yanlış.');
 
-    auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: { name: 'AuthSessionMissingError' } });
+    auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: new AuthSessionMissingError() });
     await expect(gateway.getAccount()).resolves.toBeNull();
     const stop = gateway.subscribeAccount(vi.fn());
     stop();

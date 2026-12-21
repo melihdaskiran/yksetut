@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AuthApiError, AuthInvalidJwtError, AuthRetryableFetchError, AuthSessionMissingError, AuthUnknownError } from '@supabase/supabase-js';
 import type { AccountData } from '@/features/rooms/rooms-contract';
 import { runAction } from './action';
 
@@ -7,7 +8,10 @@ const db = vi.hoisted(() => ({
   rpc: vi.fn(),
 }));
 vi.mock('server-only', () => ({}));
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => db }));
+vi.mock('@supabase/supabase-js', async importOriginal => ({
+  ...await importOriginal<typeof import('@supabase/supabase-js')>(),
+  createClient: () => db,
+}));
 
 const route = 'https://etut.example.test/api/etut';
 const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer header.payload.signature' };
@@ -66,8 +70,43 @@ it('requires JSON, a bounded body and the exact argument shape', async () => {
 });
 
 it('does not accept an unverified session even when it supplies a bearer token', async () => {
-  db.auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: {} });
+  db.auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: null });
   expect((await runAction(request(), 'list-rooms')).status).toBe(401);
+  expect(db.rpc).not.toHaveBeenCalled();
+});
+
+const authFailureCases = [
+  { reason: 'missing session', error: new AuthSessionMissingError(), status: 401 },
+  { reason: 'invalid JWT', error: new AuthInvalidJwtError('Invalid token details'), status: 401 },
+  { reason: 'expired session', error: new AuthApiError('Token expired', 400, 'session_expired'), status: 401 },
+  { reason: 'legacy unauthorized session', error: new AuthApiError('Unauthorized', 401, undefined), status: 401 },
+  { reason: 'unreachable Auth', error: new AuthRetryableFetchError('Internal network details', 0), status: 503 },
+  { reason: 'unavailable Auth', error: new AuthRetryableFetchError('Internal infrastructure details', 503), status: 503 },
+  { reason: 'rate-limited Auth', error: new AuthApiError('Internal rate limit details', 429, 'over_request_rate_limit'), status: 503 },
+  { reason: 'timed-out Auth', error: new AuthApiError('Internal timeout details', 408, 'request_timeout'), status: 503 },
+  { reason: 'malformed Auth response', error: new AuthUnknownError('Internal parse details', null), status: 503 },
+];
+
+it.each(authFailureCases)('fails closed for $reason on room and administrator requests', async ({ error, status }) => {
+  db.auth.getUser.mockResolvedValueOnce({ data: { user: null }, error });
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: null, error });
+  const message = status === 401 ? 'etut_auth_required' : 'etut_api_unavailable';
+
+  for (const action of ['list-rooms', 'admin-summary']) {
+    const response = await runAction(request('{}', undefined, action), action);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('vary')).toBe('Authorization');
+    expect(await response.json()).toEqual({ data: null, error: { message } });
+  }
+  expect(db.rpc).not.toHaveBeenCalled();
+});
+
+it('fails closed when Auth rejects the request rather than returning a result', async () => {
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockRejectedValueOnce(new Error('Internal SDK failure'));
+  const response = await runAction(request('{}', undefined, 'admin-summary'), 'admin-summary');
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
   expect(db.rpc).not.toHaveBeenCalled();
 });
 

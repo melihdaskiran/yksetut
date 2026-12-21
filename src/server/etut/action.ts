@@ -1,7 +1,8 @@
 import 'server-only';
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient, isAuthApiError } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { isMissingAuthSession } from '@/features/auth/auth-session-error';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
 import type { AccountData, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
 import { RequestBodyError, readJson } from './body';
@@ -32,6 +33,12 @@ const accountDataResponse = z.object({
 
 function reply(data: unknown, message: string | null = null, status = 200) {
   return Response.json({ data, error: message ? { message } : null }, { status, headers: securityHeaders });
+}
+
+function authFailure(error: unknown) {
+  const legacyDenial = isAuthApiError(error) && error.code === undefined && (error.status === 401 || error.status === 403);
+  if (legacyDenial || isMissingAuthSession(error)) return reply(null, 'etut_auth_required', 401);
+  return reply(null, 'etut_api_unavailable', 503);
 }
 
 function matchesRequestOrigin(request: Request, origin: string) {
@@ -78,7 +85,8 @@ export async function runAction(request: Request, segment: string): Promise<Resp
     const auth = adminAction
       ? await db.auth.mfa.getAuthenticatorAssuranceLevel(token)
       : await db.auth.getUser(token);
-    if (auth.error || !auth.data || ('user' in auth.data && !auth.data.user)) {
+    if (auth.error) return authFailure(auth.error);
+    if (!auth.data || ('user' in auth.data && !auth.data.user)) {
       return reply(null, 'etut_auth_required', 401);
     }
 
@@ -100,7 +108,7 @@ export async function runAction(request: Request, segment: string): Promise<Resp
     const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
     if (code === 'etut_room_creation_rate_limited') return reply(null, code, 429);
     return reply(null, code, forbidden.has(code) ? 403 : 400);
-  } catch {
-    return reply(null, 'etut_api_unavailable', 503);
+  } catch (error) {
+    return authFailure(error);
   }
 }

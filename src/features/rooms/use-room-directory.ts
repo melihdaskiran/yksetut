@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useAccountProfile } from "../auth/use-account-profile";
 import { isAccountAccessDenied, isRoomAccessDenied } from "./access-error";
-import type { RoomAccessDeniedError } from "./access-error";
+import type { AccountAccessDeniedCode, RoomAccessDeniedError } from "./access-error";
 import type { RoomInput } from "./model";
 import { getRoomsGateway, isRoomsGatewayConfigured } from "./rooms-gateway";
 import type { Account, ConnectedRoom, RoomCursor, RoomDirectory, RoomInvite, RoomPage, RoomsGateway } from "./rooms-gateway";
@@ -14,7 +14,7 @@ type PageHistory = Record<RoomScope, readonly (RoomCursor | null)[]>;
 type RoomRequest = { accountId: string; history: PageHistory };
 type RoomSnapshot = RoomRequest & { directory: RoomDirectory };
 type ScopedMessage = { accountId: string; message: string };
-type DirectoryError = ScopedMessage & ({ denied: true } | { denied: false; history: PageHistory });
+type DirectoryError = ScopedMessage & ({ denied: true; code: AccountAccessDeniedCode } | { denied: false; history: PageHistory });
 type InviteSnapshot = { accountId: string; token: string; invite: RoomInvite | null; error?: string };
 type InviteSync = { refresh: () => void; expire: (token: string) => void; invalidate: () => void };
 type AccessScope = { accountId: string; denied: boolean };
@@ -55,13 +55,13 @@ export function useRoomDirectory(inviteToken: string | null) {
     setInviteSnapshot(undefined);
     setRoomAccessNotice(undefined);
   }, [invalidateReads]);
-  const denyAccess = useCallback((scope: AccessScope, error: RoomAccessDeniedError) => {
+  const denyAccess = useCallback((scope: AccessScope, error: RoomAccessDeniedError & { code: AccountAccessDeniedCode }) => {
     if (currentScope.current !== scope) return;
     if (!scope.denied) {
       currentScope.current = { ...scope, denied: true };
       clearDirectory();
     }
-    setDirectoryError({ accountId: scope.accountId, message: error.message, denied: true });
+    setDirectoryError({ accountId: scope.accountId, message: error.message, denied: true, code: error.code });
   }, [clearDirectory]);
 
   useEffect(() => {
@@ -404,6 +404,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     accountProfile,
     authError,
     accessDenied,
+    signInRequired: currentError?.denied === true && currentError.code === "etut_auth_required",
     roomAccessNotice: roomAccessNotice?.accountId === roomAccountId ? roomAccessNotice?.message : undefined,
     rooms: [...displayedDirectory.publicPage.rooms, ...displayedDirectory.privatePage.rooms],
     activeRoom: displayedDirectory.activeRoom,

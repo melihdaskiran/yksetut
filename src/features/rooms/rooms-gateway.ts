@@ -1,7 +1,8 @@
-import { createClient } from '@supabase/supabase-js';
-import type { AuthError, SupabaseClient, User } from '@supabase/supabase-js';
+import { createClient, isAuthError } from '@supabase/supabase-js';
+import type { AuthError, Session, SupabaseClient, User } from '@supabase/supabase-js';
 
 import { accountPath, salonPath } from '../auth/auth-navigation';
+import { isMissingAuthSession } from '../auth/auth-session-error';
 import { createIsolatedSupabaseAuth } from '../auth/isolated-supabase-auth';
 import type {
   AdminMembers, AdminSummary, ChatReportCursor, ChatReportDecision, ChatReportReview, ChatReports, ChatReportStatus,
@@ -9,7 +10,7 @@ import type {
 } from '../admin/admin-model';
 import type { AccountProfile, ProfileInput } from '../auth/profile-model';
 import { getSupabaseConfig } from '../auth/supabase-config';
-import { AccountAccessDeniedError, AdminAccessDeniedError, isAdminAccessDeniedCode, isRoomAccessDeniedCode, RoomAccessDeniedError } from './access-error';
+import { AccountAccessDeniedError, AdminAccessDeniedError, isAccountAccessDeniedCode, isAdminAccessDeniedCode, isRoomAccessDeniedCode, RoomAccessDeniedError } from './access-error';
 import type { RoomInput } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
 import { actionPath } from './rooms-contract';
@@ -35,7 +36,6 @@ type RpcResult<Action extends EtutAction> = {
 type AccountAction = 'etut_get_account_data' | 'etut_get_profile' | 'etut_complete_profile' |
   'etut_is_admin' | 'etut_get_progress' | 'etut_set_goal';
 type AdminAction = Extract<EtutAction, `etut_admin_${string}`>;
-const accountDenials = new Set(['etut_auth_required', 'etut_member_banned', 'etut_email_unverified', 'etut_profile_required']);
 
 export type RoomsGateway = {
   getAccount(): Promise<Account | null>;
@@ -191,6 +191,19 @@ function requireResult<T>(data: T | null, error: { message: string } | null, fal
 
 const roomIdPattern = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const recoveryExpired = 'Şifre yenileme oturumu sona erdi. Yeni bir bağlantı iste.';
+const sessionUnavailable = 'Oturum kontrol edilemedi. Tekrar dene.';
+
+async function readAuthSession<Data>(request: Promise<{ data: Data; error: AuthError | null }>) {
+  try {
+    const { data, error } = await request;
+    if (error) throw error;
+    return data;
+  } catch (error) {
+    if (isMissingAuthSession(error)) return null;
+    if (isAuthError(error)) throw toAuthError(error, sessionUnavailable);
+    throw new Error(sessionUnavailable);
+  }
+}
 
 function checkRecoveryError(error: AuthError | null) {
   if (error?.name === 'AuthSessionMissingError') throw new Error(recoveryExpired);
@@ -205,8 +218,8 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
   let subscriptionId = 0;
 
   async function currentSession() {
-    const { data, error } = await client.auth.getSession();
-    return error ? null : data.session;
+    const data = await readAuthSession<{ session: Session | null }>(client.auth.getSession());
+    return data?.session ?? null;
   }
 
   async function requireAccountSession(expectedAccountId: string) {
@@ -260,7 +273,9 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
   ) {
     const result = await scopedRpc(action, accountId, args, signal);
     const { error } = result;
-    if (error && accountDenials.has(error.message)) throw new AccountAccessDeniedError(roomErrors[error.message]);
+    if (error && isAccountAccessDeniedCode(error.message)) {
+      throw new AccountAccessDeniedError(roomErrors[error.message], error.message);
+    }
     return result;
   }
 
@@ -299,10 +314,8 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
 
   return {
     async getAccount() {
-      const { data, error } = await client.auth.getUser();
-      if (error?.name === 'AuthSessionMissingError') return null;
-      if (error) throw toAuthError(error, 'Oturum kontrol edilemedi. Tekrar dene.');
-      return toAccount(data.user);
+      const data = await readAuthSession<{ user: User | null }>(client.auth.getUser());
+      return toAccount(data?.user);
     },
 
     async getAccountData(expectedAccountId, signal) {
