@@ -4,6 +4,7 @@ import { Activity, Armchair, ArrowLeft, ChevronLeft, ChevronRight, DoorOpen, Mes
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -237,7 +238,9 @@ export function AdminPage() {
   useEffect(() => {
     const gateway = getRoomsGateway();
     let active = true;
-    let authChanged = false;
+    let suspended = false;
+    let readVersion = 0;
+
     function showAccount(next: Account | null) {
       if (accountScope.current?.accountId !== next?.id) {
         accountScope.current = next ? { accountId: next.id } : null;
@@ -246,26 +249,64 @@ export function AdminPage() {
       }
       setAccount(next);
     }
-    const scheduled = window.setTimeout(() => {
-      if (!active) return;
+
+    function readAccount() {
+      if (!active || suspended) return;
       if (!gateway) {
         showAccount(null);
         return;
       }
+      const read = ++readVersion;
+      const isCurrent = () => active && !suspended && read === readVersion;
       void gateway.getAccount().then(next => {
-        if (active && !authChanged) showAccount(next);
+        if (isCurrent()) showAccount(next);
       }).catch(reason => {
-        if (active && !authChanged) setError(accessError(reason, 'Oturum açılamadı.'));
+        if (isCurrent()) setError(accessError(reason, 'Oturum açılamadı.'));
       });
+    }
+
+    const scheduled = window.setTimeout(() => {
+      if (readVersion === 0) readAccount();
     }, 0);
     const unsubscribe = gateway?.subscribeAccount(next => {
-      authChanged = true;
-      if (active) {
-        showAccount(next);
-        setRevision(value => value + 1);
-      }
+      if (!active || suspended) return;
+      readVersion++;
+      showAccount(next);
+      setRevision(value => value + 1);
     });
-    return () => { active = false; window.clearTimeout(scheduled); unsubscribe?.(); };
+
+    function clearAccount() {
+      readVersion++;
+      accountScope.current = null;
+      setAccount(undefined);
+      setAccess(undefined);
+      setError('');
+      setRevision(value => value + 1);
+    }
+
+    function onPageHide(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      suspended = true;
+      // Remove member details and MFA setup material before the history entry freezes.
+      flushSync(clearAccount);
+    }
+
+    function onPageShow(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      suspended = false;
+      clearAccount();
+      readAccount();
+    }
+
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      active = false;
+      window.clearTimeout(scheduled);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      unsubscribe?.();
+    };
   }, [attempt]);
 
   useEffect(() => {

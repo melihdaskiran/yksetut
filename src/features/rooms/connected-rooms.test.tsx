@@ -378,6 +378,26 @@ it.each(['focus', 'online', 'pageshow'] as const)('closes a revoked invite after
   expect(gateway.joinRoom).not.toHaveBeenCalled();
 });
 
+it('clears the cached invite form and password before checking the link again', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  const restoredInvite = Promise.withResolvers<RoomInvite>();
+  gateway.getInvite.mockResolvedValueOnce(invitation).mockReturnValueOnce(restoredInvite.promise);
+  render(<EtutApp />);
+  const dialog = await screen.findByRole('dialog', { name: 'Özel oda daveti' });
+  fireEvent.change(within(dialog).getByLabelText('Oda parolası'), { target: { value: 'önceki parola' } });
+
+  act(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+  expect(screen.queryByRole('dialog', { name: 'Özel oda daveti' })).toBeNull();
+  act(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  expect(gateway.getInvite).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(invitation.name)).toBeNull();
+
+  await act(async () => { restoredInvite.resolve(invitation); });
+  const form = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
+  expect((form.getByLabelText('Oda parolası') as HTMLInputElement).value).toBe('');
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+});
+
 it('keeps the form for a wrong password and closes it when joining a revoked invite', async () => {
   window.history.replaceState({}, '', `/salon?davet=${token}`);
   gateway.getInvite.mockResolvedValue(invitation);
@@ -418,6 +438,40 @@ it('makes an owner invitation available without showing credentials in its URL',
   expect([...url.searchParams.entries()]).toEqual([['davet', token]]);
   fireEvent.click(screen.getByRole('button', { name: 'Kopyala' }));
   await screen.findByText(/Bağlantıyı alandan seçerek/);
+});
+
+it('waits for a fresh directory before restoring an owner’s private room and invite', async () => {
+  database = [publicRoom, ownedPrivateRoom];
+  const beforeCache = Promise.withResolvers<RoomDirectory>();
+  const afterCache = Promise.withResolvers<RoomDirectory>();
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByText('Davet bağlantısı'));
+  expect(screen.getByLabelText('Özel oda davet bağlantısı')).toBeTruthy();
+
+  gateway.listRoomDirectory.mockReturnValueOnce(beforeCache.promise).mockReturnValueOnce(afterCache.promise);
+  act(() => roomUpdate());
+  act(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+  expect(screen.queryByRole('heading', { name: invitation.name, level: 1 })).toBeNull();
+  expect(screen.queryByLabelText('Özel oda davet bağlantısı')).toBeNull();
+  act(() => roomUpdate());
+  expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(2);
+
+  act(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(3);
+  await act(async () => { beforeCache.resolve(directoryFor(database)); });
+  expect(screen.queryByText(invitation.name)).toBeNull();
+  await act(async () => { afterCache.reject(new Error('Odalar geçici olarak yüklenemedi.')); });
+  expect(screen.queryByText(invitation.name)).toBeNull();
+
+  const replacement = 'b'.repeat(48);
+  database = [publicRoom, { ...ownedPrivateRoom, inviteToken: replacement }];
+  fireEvent.click(await screen.findByRole('button', { name: 'Tekrar dene' }));
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByText('Davet bağlantısı'));
+  const input = screen.getByLabelText<HTMLInputElement>('Özel oda davet bağlantısı');
+  expect(new URL(input.value).searchParams.get('davet')).toBe(replacement);
+  expect(gateway.leaveRoom).not.toHaveBeenCalled();
 });
 
 it('updates the off-page owner link only after confirmation and keeps the current study session', async () => {

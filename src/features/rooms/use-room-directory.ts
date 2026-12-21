@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useAccountProfile } from "../auth/use-account-profile";
 import { isAccountAccessDenied, isRoomAccessDenied } from "./access-error";
 import type { RoomAccessDeniedError } from "./access-error";
@@ -15,7 +16,7 @@ type RoomSnapshot = RoomRequest & { directory: RoomDirectory };
 type ScopedMessage = { accountId: string; message: string };
 type DirectoryError = ScopedMessage & ({ denied: true } | { denied: false; history: PageHistory });
 type InviteSnapshot = { accountId: string; token: string; invite: RoomInvite | null; error?: string };
-type InviteSync = { refresh: () => void; expire: (token: string) => void };
+type InviteSync = { refresh: () => void; expire: (token: string) => void; invalidate: () => void };
 type AccessScope = { accountId: string; denied: boolean };
 
 const firstPage: PageHistory = { public: [null], private: [null] };
@@ -35,6 +36,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   const inviteSync = useRef<InviteSync | null>(null);
   const readVersion = useRef(0);
   const mutationVersion = useRef(0);
+  const historySuspended = useRef(false);
   const currentScope = useRef<AccessScope | null>(null);
   // Realtime refreshes use the latest cursors without replacing the subscription.
   const requestedPage = useRef<RoomRequest | undefined>(undefined);
@@ -103,7 +105,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   const refresh = useCallback(async () => {
     const gateway = getRoomsGateway();
     const scope = currentScope.current;
-    if (!scope || scope.accountId !== roomAccountId || !gateway) return;
+    if (historySuspended.current || !scope || scope.accountId !== roomAccountId || !gateway) return;
 
     const request = requestedPage.current;
     const history = request?.accountId === roomAccountId ? request.history : firstPage;
@@ -128,33 +130,63 @@ export function useRoomDirectory(inviteToken: string | null) {
     }
   }, [denyAccess, roomAccountId]);
 
+  const revalidate = useCallback(() => {
+    void refresh();
+    inviteSync.current?.refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!configured) return;
+
+    function discardCachedDirectory() {
+      invalidateReads();
+      mutationVersion.current++;
+      inviteSync.current?.invalidate();
+      setSnapshot(undefined);
+      setInviteSnapshot(undefined);
+      setRoomAccessNotice(undefined);
+    }
+
+    function suspend(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      historySuspended.current = true;
+      // Unmount private room content and its player before the document is cached.
+      flushSync(discardCachedDirectory);
+    }
+
+    function restore(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      if (!historySuspended.current) flushSync(discardCachedDirectory);
+      historySuspended.current = false;
+      revalidate();
+    }
+
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [configured, invalidateReads, revalidate]);
+
   useEffect(() => {
     const gateway = getRoomsGateway();
     if (!roomAccountId || !gateway) return;
 
     const invalidate = () => { void refresh(); };
-    const revalidate = () => {
-      invalidate();
-      inviteSync.current?.refresh();
-    };
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) revalidate();
-    };
     invalidate();
     const unsubscribe = gateway.subscribeRooms(invalidate);
     const poll = window.setInterval(revalidate, 30_000);
     window.addEventListener("focus", revalidate);
     window.addEventListener("online", revalidate);
-    window.addEventListener("pageshow", restore);
     return () => {
       invalidateReads();
       unsubscribe();
       window.clearInterval(poll);
       window.removeEventListener("focus", revalidate);
       window.removeEventListener("online", revalidate);
-      window.removeEventListener("pageshow", restore);
     };
-  }, [roomAccountId, invalidateReads, refresh]);
+  }, [roomAccountId, invalidateReads, refresh, revalidate]);
 
   useEffect(() => {
     const gateway = getRoomsGateway();
@@ -166,7 +198,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     let active = true;
     let expired = false;
     let inviteReadVersion = 0;
-    const isCurrent = () => active && currentScope.current === scope;
+    const isCurrent = () => active && !historySuspended.current && currentScope.current === scope;
     const expire: InviteSync["expire"] = (requestedToken) => {
       if (requestedToken !== token || !isCurrent() || expired) return;
       expired = true;
@@ -190,7 +222,14 @@ export function useRoomDirectory(inviteToken: string | null) {
         });
       });
     };
-    inviteSync.current = { refresh: refreshInvite, expire };
+    inviteSync.current = {
+      refresh: refreshInvite,
+      expire,
+      invalidate: () => {
+        expired = false;
+        inviteReadVersion++;
+      },
+    };
     refreshInvite();
     return () => {
       active = false;
@@ -233,7 +272,7 @@ export function useRoomDirectory(inviteToken: string | null) {
 
   const navigate = useCallback((scope: RoomScope, direction: "next" | "previous") => {
     const access = currentScope.current;
-    if (!access || access.accountId !== roomAccountId || access.denied || pagePending) return;
+    if (historySuspended.current || !access || access.accountId !== roomAccountId || access.denied || pagePending) return;
     const previous = displayedHistory[scope];
     const page = scope === "public" ? displayedDirectory.publicPage : displayedDirectory.privatePage;
     if (direction === "next" && !page.nextCursor) return;
@@ -284,7 +323,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   ) {
     const scope = currentScope.current;
     const version = mutationVersion.current;
-    if (!scope || scope.denied || scope.accountId !== roomAccountId) return;
+    if (historySuspended.current || !scope || scope.denied || scope.accountId !== roomAccountId) return;
     const isCurrent = () => currentScope.current === scope && version === mutationVersion.current;
     try {
       const result = await mutate(requireGateway(), scope.accountId);
@@ -303,12 +342,13 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[1]) {
+    const version = mutationVersion.current;
     return runMutation(async (gateway, accountId) => {
       const invite = inviteSync.current;
       try {
         return await gateway.joinRoom(accountId, join);
       } catch (error) {
-        if (join.inviteToken && isRoomAccessDenied(error) && error.code === "etut_room_not_found") {
+        if (mutationVersion.current === version && join.inviteToken && isRoomAccessDenied(error) && error.code === "etut_room_not_found") {
           invite?.expire(join.inviteToken);
         }
         throw error;

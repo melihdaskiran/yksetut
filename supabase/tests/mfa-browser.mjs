@@ -85,6 +85,38 @@ async function stopApp(app) {
   if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL');
 }
 
+async function verifyRestoredAdminDashboard(page, appOrigin, learnerEmail) {
+  const member = page.getByRole('region', { name: 'Üye tablosu' }).getByText(learnerEmail, { exact: true });
+  await member.waitFor();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  await member.waitFor({ state: 'detached' });
+
+  const roleUrl = `${appOrigin}/api/etut/is-admin`;
+  const resumeRole = Promise.withResolvers();
+  const holdRole = async route => {
+    await resumeRole.promise;
+    await route.continue();
+  };
+  await page.route(roleUrl, holdRole);
+  try {
+    await Promise.all([
+      page.waitForRequest(roleUrl),
+      page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))),
+    ]);
+    assert.equal(await member.count(), 0, 'A restored administrator page hides prior member data until its new role check completes');
+    assert.equal(await page.getByRole('button', { name: 'Bildirimleri aç' }).count(), 0);
+    const authorized = page.waitForResponse(response => response.url() === roleUrl && response.ok());
+    resumeRole.resolve();
+    const response = await authorized;
+    assert.equal((await response.json()).data, true, 'The restored session still has the administrator role');
+    await member.waitFor();
+  } finally {
+    resumeRole.resolve();
+    await page.unroute(roleUrl, holdRole);
+  }
+  console.log('Verified administrator dashboard cleanup and fresh authorization on cached page events in Chromium.');
+}
+
 async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEmail, learnerEmail) {
   const context = await browser.newContext({ acceptDownloads: true });
   try {
@@ -394,7 +426,7 @@ async function verifyMfa() {
     const { access_token: elevatedToken } = await correct.json();
     assert.equal(assurance(elevatedToken), 'aal2');
     await admin.getByRole('region', { name: 'Site istatistikleri' }).waitFor();
-    await admin.getByRole('region', { name: 'Üye tablosu' }).getByText(learnerEmail, { exact: true }).waitFor();
+    await verifyRestoredAdminDashboard(admin, appOrigin, learnerEmail);
     let summary = await adminAction('summary', {}, elevatedToken, 200);
     assert.ok(summary?.members >= 2 && summary.bannedMembers === 0);
     for (const banned of [true, false]) {

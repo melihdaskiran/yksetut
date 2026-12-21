@@ -81,6 +81,111 @@ it('keeps pending enrollment open when the same session is announced after retur
   expect(gateway.getAdminMembers).not.toHaveBeenCalled();
 });
 
+it('rechecks a restored dashboard before showing any current member data', async () => {
+  const account = { id: 'admin', email: 'admin@example.test' };
+  const email = 'member@example.test';
+  const member: AdminMember = {
+    id: 'member', email, username: 'ogrenci_17', createdAt: '2026-12-03T15:00:00Z',
+    verified: true, bannedAt: null, isAdmin: false,
+  };
+  const report: ChatReport = {
+    messageId: '00000000-0000-4000-8000-000000000001', message: 'Özel sohbet bildirimi',
+    sentAt: '2026-12-08T10:30:00Z', roomName: 'Etüt', senderLabel: 'Öğrenci', reporterCount: 1, review: null,
+  };
+  const restoredAccount = Promise.withResolvers<typeof account>();
+  const restoredRole = Promise.withResolvers<boolean>();
+  const restoredMfa = Promise.withResolvers<{ status: 'challenge'; factorId: string }>();
+  const previousAudit = Promise.withResolvers<ModerationEvent[]>();
+  gateway.isAdmin.mockResolvedValue(true);
+  gateway.getAdminSummary.mockResolvedValue({
+    members: 1, verifiedMembers: 1, bannedMembers: 0, rooms: 0, occupiedSeats: 0, reports: 1,
+  });
+  gateway.getAdminMembers.mockResolvedValue({ total: 1, members: [member] });
+  gateway.getModerationLog.mockResolvedValue([]);
+  gateway.listAdminChatReports.mockResolvedValue({ reports: [report], nextCursor: null });
+
+  render(<AdminPage />);
+  await screen.findByText(email);
+  fireEvent.click(screen.getByRole('button', { name: 'Bildirimleri aç' }));
+  await screen.findByText(report.message);
+  await act(() => window.dispatchEvent(new PageTransitionEvent('pageshow')));
+  expect(gateway.getAccount).toHaveBeenCalledOnce();
+  expect(screen.getByText(email)).toBeTruthy();
+
+  gateway.getModerationLog.mockReturnValueOnce(previousAudit.promise);
+  fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
+  act(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  expect(screen.queryByText(email)).toBeNull();
+  expect(screen.queryByText(report.message)).toBeNull();
+  const [notifyAccount] = gateway.subscribeAccount.mock.calls[0];
+  await act(() => notifyAccount(account));
+  expect(gateway.isAdmin).toHaveBeenCalledOnce();
+
+  gateway.getAccount.mockReturnValueOnce(restoredAccount.promise);
+  gateway.isAdmin.mockReturnValueOnce(restoredRole.promise);
+  mfa.getAdminMfaState.mockReturnValueOnce(restoredMfa.promise);
+  await act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  expect(gateway.getAccount).toHaveBeenCalledTimes(2);
+  expect(gateway.isAdmin).toHaveBeenCalledOnce();
+
+  await act(() => restoredAccount.resolve(account));
+  expect(gateway.isAdmin).toHaveBeenCalledTimes(2);
+  expect(mfa.getAdminMfaState).toHaveBeenCalledOnce();
+  await act(() => restoredRole.resolve(true));
+  expect(mfa.getAdminMfaState).toHaveBeenCalledTimes(2);
+  await act(() => previousAudit.resolve([]));
+  expect(screen.queryByText(email)).toBeNull();
+  expect(screen.queryByText(report.message)).toBeNull();
+
+  await act(() => restoredMfa.resolve({ status: 'challenge', factorId: 'saved-factor' }));
+  expect(screen.getByLabelText('Altı haneli doğrulama kodu')).toBeTruthy();
+  expect(screen.queryByRole('region', { name: 'Site istatistikleri' })).toBeNull();
+  expect(gateway.getAdminMembers).toHaveBeenCalledTimes(2);
+});
+
+it('clears the MFA setup key and code input when a page enters the history cache', async () => {
+  gateway.isAdmin.mockResolvedValue(true);
+  const enrollment = { factorId: 'pending', secret: 'TESTBASE32KEY', qrCode: '' };
+  mfa.getAdminMfaState.mockResolvedValue({ status: 'missing' });
+  mfa.enrollAdminTotp.mockResolvedValue(enrollment);
+
+  render(<AdminPage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Doğrulamayı kur' }));
+  await screen.findByText(enrollment.secret);
+  fireEvent.change(screen.getByLabelText('Altı haneli doğrulama kodu'), { target: { value: '012345' } });
+  act(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  expect(screen.queryByText(enrollment.secret)).toBeNull();
+  expect(screen.queryByLabelText('Altı haneli doğrulama kodu')).toBeNull();
+
+  mfa.getAdminMfaState.mockResolvedValueOnce({ status: 'missing', pendingFactorId: enrollment.factorId });
+  await act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  expect(await screen.findByRole('button', { name: 'Kurulumu yeniden başlat' })).toBeTruthy();
+  expect(screen.queryByText(enrollment.secret)).toBeNull();
+  expect(mfa.enrollAdminTotp).toHaveBeenCalledOnce();
+  expect(mfa.cancelAdminTotp).not.toHaveBeenCalled();
+});
+
+it('ignores a restored account lookup that finishes after sign-out', async () => {
+  const account = { id: 'admin', email: 'admin@example.test' };
+  const restoredAccount = Promise.withResolvers<typeof account>();
+  gateway.isAdmin.mockResolvedValue(true);
+  mfa.getAdminMfaState.mockResolvedValue({ status: 'challenge', factorId: 'saved-factor' });
+
+  render(<AdminPage />);
+  await screen.findByLabelText('Altı haneli doğrulama kodu');
+  act(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  gateway.getAccount.mockReturnValueOnce(restoredAccount.promise);
+  await act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  expect(gateway.getAccount).toHaveBeenCalledTimes(2);
+
+  const [notifyAccount] = gateway.subscribeAccount.mock.calls[0];
+  await act(() => notifyAccount(null));
+  await act(() => restoredAccount.resolve(account));
+  expect(screen.getByRole('link', { name: 'Giriş yap' })).toBeTruthy();
+  expect(screen.queryByLabelText('Altı haneli doğrulama kodu')).toBeNull();
+  expect(gateway.isAdmin).toHaveBeenCalledOnce();
+});
+
 it('offers an explicit restart for an abandoned setup and displays its replacement key', async () => {
   gateway.isAdmin.mockResolvedValue(true);
   mfa.getAdminMfaState.mockResolvedValue({ status: 'missing', pendingFactorId: 'abandoned' });

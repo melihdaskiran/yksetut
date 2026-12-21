@@ -265,6 +265,42 @@ async function verifyRealtime() {
     assert.equal(await playerDocument.textContent(), 'Yerel oda oynatıcısı');
     const guestDocument = await guest.page.evaluate(() => performance.timeOrigin);
 
+    await guest.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    await guestRoom.waitFor({ state: 'detached' });
+    await player.waitFor({ state: 'detached' });
+    assert.equal(await guest.page.getByText(activeTrackName, { exact: true }).count(), 0,
+      'The private playlist is discarded before the document is cached');
+
+    const directoryUrl = `${appOrigin}/api/etut/list-room-directory`;
+    const resumeDirectory = Promise.withResolvers();
+    const holdDirectory = async route => {
+      await resumeDirectory.promise;
+      await route.continue();
+    };
+    await guest.page.route(directoryUrl, holdDirectory);
+    try {
+      await Promise.all([
+        guest.page.waitForRequest(directoryUrl),
+        guest.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))),
+      ]);
+      assert.equal(await guestRoom.count(), 0, 'A restored document waits for current membership before showing the private room');
+      assert.equal(await player.count(), 0, 'The old player stays detached while membership is checked');
+      const restoredDirectory = guest.page.waitForResponse(response => response.url() === directoryUrl && response.ok());
+      resumeDirectory.resolve();
+      const directory = await restoredDirectory;
+      assert.equal((await directory.json()).data?.activeRoom?.id, roomId, 'The fresh directory confirms membership');
+      await guestRoom.waitFor();
+      await guest.page.getByText('Odaklanma', { exact: true }).waitFor();
+      assert.equal(await player.count(), 0, 'The player waits for another explicit click after restoration');
+    } finally {
+      resumeDirectory.resolve();
+      await guest.page.unroute(directoryUrl, holdDirectory);
+    }
+    await guest.watch.waitForSubscription(roomId, 'Restored guest');
+    await guest.page.getByRole('button', { name: 'YouTube oynatıcısını aç', exact: true }).click();
+    await playerDocument.waitFor({ state: 'attached' });
+    console.log('Verified private room and player cleanup on cached page events, followed by membership revalidation in Chromium.');
+
     const beforeLeave = owner.watch.updates.length;
     await action(guest.token, 'leave-room', { p_room_id: roomId });
     const leaveUpdate = await owner.watch.nextUpdate(roomId, beforeLeave, 'The owner did not receive the membership update');
@@ -289,7 +325,7 @@ async function verifyRealtime() {
     await guestContext.setOffline(true);
     assert.equal(await guest.page.evaluate(() => navigator.onLine), false);
     const [directory] = await Promise.all([
-      guest.page.waitForResponse(response => response.url() === `${appOrigin}/api/etut/list-room-directory` && response.ok()),
+      guest.page.waitForResponse(response => response.url() === directoryUrl && response.ok()),
       guestContext.setOffline(false),
     ]);
     assert.equal((await directory.json()).data?.activeRoom, null, 'The revalidated directory has no active private room');
