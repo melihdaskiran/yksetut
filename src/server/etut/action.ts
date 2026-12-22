@@ -101,6 +101,9 @@ export async function runAction(request: Request, segment: string): Promise<Resp
 
     const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
     if (!error) {
+      if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data && data.error === 'etut_password_rate_limited') {
+        return reply(null, data.error, 429);
+      }
       if (action !== 'etut_get_account_data') return reply(data);
       const accountData = accountDataResponse.safeParse(data);
       return accountData.success ? reply(accountData.data) : reply(null, 'etut_api_unavailable', 503);

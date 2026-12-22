@@ -398,6 +398,35 @@ it('clears the cached invite form and password before checking the link again', 
   expect(gateway.joinRoom).not.toHaveBeenCalled();
 });
 
+it('clears the submitted password, coalesces duplicate submits, and focuses the field after a limit response', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  const attempt = Promise.withResolvers<ConnectedRoom>();
+  gateway.getInvite.mockResolvedValue(invitation);
+  gateway.joinRoom.mockReturnValueOnce(attempt.promise);
+  render(<EtutApp />);
+  const dialog = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
+  const password = dialog.getByLabelText<HTMLInputElement>('Oda parolası');
+  const form = password.form!;
+  fireEvent.change(password, { target: { value: 'sınama parolası' } });
+
+  act(() => {
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+  });
+
+  expect(gateway.joinRoom).toHaveBeenCalledExactlyOnceWith(account.id, { inviteToken: token, password: 'sınama parolası' });
+  expect(password.value).toBe('');
+  expect(password.disabled).toBe(true);
+
+  const message = 'Çok fazla yanlış şifre denedin. Birkaç dakika bekleyip tekrar dene.';
+  await act(async () => { attempt.reject(new Error(message)); });
+  const alert = dialog.getByRole('alert');
+  expect(alert.textContent).toBe(message);
+  expect(password.getAttribute('aria-describedby')).toBe(alert.id);
+  expect(document.activeElement).toBe(password);
+  expect(window.location.search).toBe(`?davet=${token}`);
+});
+
 it('keeps the form for a wrong password and closes it when joining a revoked invite', async () => {
   window.history.replaceState({}, '', `/salon?davet=${token}`);
   gateway.getInvite.mockResolvedValue(invitation);

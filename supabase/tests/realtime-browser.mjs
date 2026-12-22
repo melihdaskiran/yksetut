@@ -230,15 +230,36 @@ async function verifyRealtime() {
 
     await guest.page.goto(renewedInvite.href);
     await dialog.getByRole('heading', { name: roomName, exact: true }).waitFor();
-    await dialog.getByLabel('Oda parolası').fill(roomPassword);
+    const passwordField = dialog.getByLabel('Oda parolası', { exact: true });
+    const joinButton = dialog.getByRole('button', { name: 'Odaya katıl', exact: true });
+    const joinUrl = `${appOrigin}/api/etut/join-room`;
+    await guest.page.route(joinUrl, route => route.fulfill({
+      status: 429,
+      headers: { 'cache-control': 'private, no-store', vary: 'Authorization' },
+      json: { data: null, error: { message: 'etut_password_rate_limited' } },
+    }), { times: 1 });
+    await passwordField.fill(roomPassword);
+    const [limited] = await Promise.all([
+      guest.page.waitForResponse(response => response.url() === joinUrl),
+      joinButton.click(),
+    ]);
+    assert.equal(limited.status(), 429, 'The fixture simulates a password attempt limit');
+    await dialog.getByRole('alert').filter({ hasText: 'Çok fazla yanlış şifre denedin.' }).waitFor();
+    assert.ok(guest.page.url() === renewedInvite.href, 'The rate limit leaves the renewed invitation open');
+    assert.ok(await passwordField.inputValue() === '', 'The form clears the submitted password after a rate limit');
+    await eventually(() => passwordField.evaluate(input => input === document.activeElement),
+      'The password field regains focus after the rate limit');
+
+    await passwordField.fill(roomPassword);
     const beforeJoin = owner.watch.updates.length;
     const joinedAt = performance.now();
-    await dialog.getByRole('button', { name: 'Odaya katıl', exact: true }).click();
+    await joinButton.click();
     const guestRoom = guest.page.getByRole('heading', { name: roomName, level: 1, exact: true });
     await guestRoom.waitFor();
     await guest.page.getByText('Başlamaya hazır', { exact: true }).waitFor();
     await guest.watch.waitForSubscription(roomId, 'Guest');
     await owner.watch.nextUpdate(roomId, beforeJoin, 'The owner did not receive the room join update');
+    console.log('Verified that a simulated invite rate limit keeps the dialog open, clears the password and allows a fresh authorized join.');
     console.log('Verified private invite rotation, stale form closure on reconnect, and joining with the same room password.');
 
     const ownerBeforeRound = owner.watch.updates.length;

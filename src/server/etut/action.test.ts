@@ -288,3 +288,32 @@ it('returns 429 when the room creation quota is exhausted', async () => {
   expect(response.headers.get('cache-control')).toBe('private, no-store');
   expect(await response.json()).toEqual({ data: null, error: { message: 'etut_room_creation_rate_limited' } });
 });
+
+it.each([
+  {
+    database: { data: { error: 'etut_password_rate_limited' }, error: null },
+    status: 429,
+    response: { data: null, error: { message: 'etut_password_rate_limited' } },
+  },
+  {
+    database: { data: { error: 'etut_bad_password' }, error: null },
+    status: 200,
+    response: { data: { error: 'etut_bad_password' }, error: null },
+  },
+  {
+    database: { data: null, error: { message: 'etut_room_not_found' } },
+    status: 400,
+    response: { data: null, error: { message: 'etut_room_not_found' } },
+  },
+])('maps an invite join result to HTTP $status after the database call completes', async ({ database, status, response }) => {
+  const input = { p_room_id: null, p_seat: null, p_invite_token: 'a'.repeat(48), p_password: 'sample password' };
+  const action = 'join-room';
+  db.rpc.mockResolvedValueOnce(database);
+
+  const result = await runAction(request(JSON.stringify(input), undefined, action), action);
+  expect(result.status).toBe(status);
+  expect(result.headers.get('cache-control')).toBe('private, no-store');
+  expect(result.headers.get('vary')).toBe('Authorization');
+  expect(await result.json()).toEqual(response);
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_join_room', input);
+});
