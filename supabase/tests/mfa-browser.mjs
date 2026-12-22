@@ -291,6 +291,50 @@ async function verifyMfa() {
     return appAction(`admin-${action}`, body, token, status, error);
   }
 
+  async function verifyChatRetry(page, room, token) {
+    const salon = await page.context().newPage();
+    salon.setDefaultTimeout(10_000);
+    const text = 'Yerel sohbet taslağı';
+    try {
+      checkEnforcedCsp(await salon.goto(`${appOrigin}/salon`), '/salon');
+      const chat = salon.getByRole('region', { name: 'Mola sohbeti', exact: true });
+      const draft = chat.getByRole('textbox', { name: 'Mesaj', exact: true });
+      const send = chat.getByRole('button', { name: 'Gönder', exact: true });
+      const sendUrl = `${appOrigin}/api/etut/send-message`;
+      await salon.route(sendUrl, route => route.fulfill({
+        status: 429,
+        headers: { 'cache-control': 'private, no-store', vary: 'Authorization' },
+        json: { data: null, error: { message: 'etut_chat_rate_limited' } },
+      }), { times: 1 });
+
+      async function submit() {
+        const [response] = await Promise.all([salon.waitForResponse(sendUrl), send.click()]);
+        return response;
+      }
+
+      await draft.fill(text);
+      const limited = await submit();
+      assert.equal(limited.status(), 429, 'The fixture simulates a chat sending limit');
+      const { p_message_id: messageId } = limited.request().postDataJSON();
+      assert.match(messageId, /^[0-9a-f-]{36}$/i);
+      await chat.getByRole('alert').filter({ hasText: 'Kısa bir süre bekleyip tekrar mesaj gönder.' }).waitFor();
+      assert.equal(await draft.inputValue(), text, 'A chat limit preserves the draft');
+      await draft.and(salon.locator(':focus')).waitFor();
+
+      const sent = await submit();
+      assert.ok(sent.ok(), 'The explicit retry submits the draft to temporary Supabase');
+      assert.equal(sent.request().postDataJSON().p_message_id, messageId, 'A retry reuses the original message identifier');
+      await chat.getByRole('log').getByText(text, { exact: true }).waitFor();
+      await send.waitFor();
+      assert.equal(await draft.inputValue(), '', 'A confirmed send clears the draft');
+      const feed = await appAction('get-chat', room, token, 200);
+      assert.deepEqual(feed.messages.filter(message => message.body === text).map(message => message.id), [messageId]);
+      console.log('Chat browser verification passed: a simulated limit preserves the draft and an explicit retry delivers it once.');
+    } finally {
+      await salon.close();
+    }
+  }
+
   async function verifyChatReview(page, token) {
     const room = { p_room_id: moderationRoomId };
     const joined = await appAction('join-room', { ...room, p_seat: 1, p_invite_token: null, p_password: null }, token, 200);
@@ -323,6 +367,7 @@ async function verifyMfa() {
     const after = await appAction('get-chat', room, token, 200);
     assert.ok(after?.messages.some(message => message.body === pendingMessage), 'The unreviewed message remains visible');
     assert.ok(!after.messages.some(message => message.body === reviewedMessage), 'Room readers no longer receive the hidden message');
+    await verifyChatRetry(page, room, token);
     await appAction('leave-room', room, token, 200);
     console.log('Moderation browser verification passed: a saved decision appears in reviewed reports and hides only the reported message.');
   }
@@ -385,7 +430,8 @@ async function verifyMfa() {
     await expectDenied(learnerToken, 'etut_admin_required');
     await learner.close();
 
-    const admin = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const adminContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const admin = await adminContext.newPage();
     admin.setDefaultTimeout(10_000);
     const { token: initialToken } = await signedIn(admin, adminEmail);
     await checkAccountSummary(adminEmail, initialToken);

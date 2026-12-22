@@ -290,6 +290,26 @@ it('returns 429 when the room creation quota is exhausted', async () => {
 });
 
 it.each([
+  { code: 'etut_chat_rate_limited', status: 429 },
+  { code: 'etut_chat_closed', status: 400 },
+])('returns an uncached $status for $code when sending a chat message', async ({ code, status }) => {
+  const action = 'send-message';
+  const input = {
+    p_room_id: '00000000-0000-4000-8000-000000000001',
+    p_body: 'Çalışma notu',
+    p_message_id: '00000000-0000-4000-8000-000000000002',
+  };
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+  const result = await runAction(request(JSON.stringify(input), undefined, action), action);
+  expect(result.status).toBe(status);
+  expect(result.headers.get('cache-control')).toBe('private, no-store');
+  expect(result.headers.get('vary')).toBe('Authorization');
+  expect(await result.json()).toEqual({ data: null, error: { message: code } });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_send_message', input);
+});
+
+it.each([
   {
     database: { data: { error: 'etut_password_rate_limited' }, error: null },
     status: 429,

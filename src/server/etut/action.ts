@@ -13,6 +13,7 @@ const forbidden = new Set([
   'etut_admin_required', 'etut_admin_protected', 'etut_admin_mfa_required',
   'etut_member_banned', 'etut_profile_required', 'etut_email_unverified',
 ]);
+const rateLimited = new Set(['etut_room_creation_rate_limited', 'etut_chat_rate_limited']);
 const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 
 const accountDataResponse = z.object({
@@ -109,7 +110,7 @@ export async function runAction(request: Request, segment: string): Promise<Resp
       return accountData.success ? reply(accountData.data) : reply(null, 'etut_api_unavailable', 503);
     }
     const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
-    if (code === 'etut_room_creation_rate_limited') return reply(null, code, 429);
+    if (rateLimited.has(code)) return reply(null, code, 429);
     return reply(null, code, forbidden.has(code) ? 403 : 400);
   } catch (error) {
     return authFailure(error);
