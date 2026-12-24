@@ -126,6 +126,35 @@ describe('RoomPlaylistPanel', () => {
     expect(screen.getByRole('link', { name: 'YouTube’da aç' })).toBeTruthy();
   });
 
+  it('resynchronizes the open player only on request and keeps focus on the control', () => {
+    const setup = props();
+    const title = 'YouTube oynatıcı · Gece müziği';
+    const { rerender } = render(<RoomPlaylistPanel {...setup} playlist={activePlaylist} />);
+    expect(screen.queryByRole('button', { name: 'Oda müziğine eşitle' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'YouTube oynatıcısını aç' }));
+    const initialFrame = screen.getByTitle(title);
+
+    setup.getStartSeconds.mockReturnValue(37);
+    rerender(<RoomPlaylistPanel {...setup} playlist={{ ...activePlaylist, serverNow: 37_500 }} />);
+    expect(screen.getByTitle(title)).toBe(initialFrame);
+    expect(setup.getStartSeconds).toHaveBeenCalledTimes(1);
+
+    const sync = screen.getByRole('button', { name: 'Oda müziğine eşitle' });
+    sync.focus();
+    fireEvent.click(sync);
+    const syncedFrame = screen.getByTitle(title);
+    expect(syncedFrame).not.toBe(initialFrame);
+    expect(syncedFrame.getAttribute('src')).toMatch(/&start=37$/);
+    expect(document.activeElement).toBe(sync);
+
+    fireEvent.click(sync);
+    const reloadedFrame = screen.getByTitle(title);
+    expect(reloadedFrame).not.toBe(syncedFrame);
+    expect(reloadedFrame.getAttribute('src')).toBe(syncedFrame.getAttribute('src'));
+    expect(setup.getStartSeconds).toHaveBeenCalledTimes(3);
+    expect(document.activeElement).toBe(sync);
+  });
+
   it('uses Spotify’s external player and gates queue management to the room owner', async () => {
     const setup = props();
     const playingSpotify = { ...activePlaylist, selectedId: spotify.id };
