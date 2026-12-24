@@ -6,7 +6,7 @@ export default defineConfig({
   test: {
     setupFiles: ['./vitest.setup.ts'],
     coverage: {
-      include: ['src/features/{admin,auth,rooms}/**/*.{ts,tsx}', 'src/server/etut/**/*.ts'],
+      include: ['src/features/{admin,auth,rooms}/**/*.{ts,tsx}', 'src/server/{etut,security}/**/*.ts', 'src/proxy.ts'],
       reporter: ['text', 'lcov'],
       thresholds: { lines: 80, statements: 80, branches: 80, functions: 80 },
     },

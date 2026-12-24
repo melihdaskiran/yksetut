@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BreakChat } from './break-chat';
 import type { ChatFeed } from './rooms-gateway';
@@ -121,6 +121,35 @@ describe('BreakChat', () => {
     fireEvent.click(send);
     expect(props.onSend).toHaveBeenCalledExactlyOnceWith(valid, expect.any(String));
     await waitFor(() => expect(screen.getByText('0 / 500 karakter')).toBeTruthy());
+  });
+
+  it('sends once for simultaneous submits and keeps the focused draft after a limit response', async () => {
+    const props = chatProps();
+    const pendingSend = Promise.withResolvers<void>();
+    props.onSend.mockReturnValueOnce(pendingSend.promise);
+    render(<BreakChat {...props} />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Mesaj' });
+    const form = input.form!;
+    fireEvent.change(input, { target: { value: 'Birlikte çalışalım.' } });
+
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(props.onSend).toHaveBeenCalledOnce();
+    expect(input.disabled).toBe(true);
+
+    const message = 'Kısa bir süre bekleyip tekrar mesaj gönder.';
+    await act(async () => { pendingSend.reject(new Error(message)); });
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe(message);
+    expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(alert.id);
+    expect(input.value).toBe('Birlikte çalışalım.');
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Gönder' }));
+    await waitFor(() => expect(input.value).toBe(''));
+    expect(props.onSend.mock.calls[1]).toEqual(props.onSend.mock.calls[0]);
   });
 
   it('renders plain message text and offers reporting only for other participants', async () => {

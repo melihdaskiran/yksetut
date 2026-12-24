@@ -1,12 +1,13 @@
 import { useCallback, useRef, useState } from 'react';
-import { accessError } from './access-error';
+import { accessError, isRoomAccessDenied } from './access-error';
+import type { RoomAccessDeniedError, RoomSessionScope } from './access-error';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
 import { playlistLimit } from './playlist-model';
 import { getRoomsGateway } from './rooms-gateway';
 import type { RoomsGateway } from './rooms-gateway';
 
 type PlaylistSnapshot = {
-  roomId: string;
+  scope: RoomSessionScope;
   playlist: RoomPlaylist;
   receivedAt: number;
   serverAtReceipt: number;
@@ -19,56 +20,81 @@ const emptyPlaylist: RoomPlaylist = {
   serverNow: 0,
 };
 
-export function useRoomPlaylist(roomId: string | null) {
+export function useRoomPlaylist(
+  roomId: string | null,
+  accountId: string | null,
+  getSessionScope: () => RoomSessionScope | null,
+  onAccessLost: (scope: RoomSessionScope, error: RoomAccessDeniedError) => void,
+) {
   const [local, setLocal] = useState(emptyPlaylist);
   const [snapshot, setSnapshot] = useState<PlaylistSnapshot>();
-  const [readError, setReadError] = useState<{ roomId: string; message: string }>();
-  const [pending, setPending] = useState(false);
-  const writeInProgress = useRef(false);
+  const [readError, setReadError] = useState<{ scope: RoomSessionScope; message: string }>();
+  const [pendingScope, setPendingScope] = useState<RoomSessionScope>();
+  const writeInProgress = useRef<RoomSessionScope | null>(null);
   const readVersion = useRef(0);
 
-  const source = snapshot?.roomId === roomId ? snapshot : undefined;
+  function belongsToCurrentAccount(scope?: RoomSessionScope) {
+    return scope?.roomId === roomId && scope.accountId === accountId;
+  }
+
+  const source = snapshot && belongsToCurrentAccount(snapshot.scope) ? snapshot : undefined;
   const playlist = roomId ? source?.playlist ?? null : local;
 
   const invalidate = useCallback(() => { readVersion.current++; }, []);
 
+  const closeOnDenial = useCallback((scope: RoomSessionScope, error: unknown) => {
+    if (!isRoomAccessDenied(error)) return false;
+    invalidate();
+    setSnapshot(undefined);
+    setReadError({ scope, message: error.message });
+    onAccessLost(scope, error);
+    return true;
+  }, [invalidate, onAccessLost]);
+
   const refresh = useCallback(async () => {
+    const scope = getSessionScope();
     const gateway = getRoomsGateway();
-    if (!roomId || !gateway) return;
+    if (!scope || !gateway) return;
     const version = ++readVersion.current;
     const sentAt = performance.now();
 
     try {
-      const next = await gateway.getPlaylist(roomId);
-      if (version !== readVersion.current) return;
+      const next = await gateway.getPlaylist(scope.accountId, scope.roomId);
+      if (version !== readVersion.current || getSessionScope() !== scope) return;
       const receivedAt = performance.now();
-      setSnapshot({ roomId, playlist: next, receivedAt, serverAtReceipt: next.serverNow + (receivedAt - sentAt) / 2 });
+      setSnapshot({ scope, playlist: next, receivedAt, serverAtReceipt: next.serverNow + (receivedAt - sentAt) / 2 });
       setReadError(undefined);
     } catch (error) {
-      if (version === readVersion.current) {
-        setReadError({ roomId, message: accessError(error, 'Müzik kuyruğu yüklenemedi.') });
-      }
+      if (version !== readVersion.current || getSessionScope() !== scope) return;
+      if (closeOnDenial(scope, error)) return;
+      setReadError({ scope, message: accessError(error, 'Müzik kuyruğu yüklenemedi.') });
     }
-  }, [roomId]);
+  }, [closeOnDenial, getSessionScope]);
 
-  async function write(change: (gateway: RoomsGateway, id: string) => Promise<void>) {
-    if (writeInProgress.current) throw new Error('Önceki müzik işlemi tamamlanıyor.');
+  async function write(change: (gateway: RoomsGateway, scope: RoomSessionScope) => Promise<void>) {
+    const scope = getSessionScope();
     const gateway = getRoomsGateway();
-    if (!roomId || !gateway) throw new Error('Oda bağlantısı bulunamadı.');
-    writeInProgress.current = true;
-    setPending(true);
+    if (!scope || !gateway) throw new Error('Oda bağlantısı bulunamadı.');
+    if (writeInProgress.current === scope) throw new Error('Önceki müzik işlemi tamamlanıyor.');
+    writeInProgress.current = scope;
+    setPendingScope(scope);
     try {
-      await change(gateway, roomId);
-      await refresh();
+      await change(gateway, scope);
+      if (getSessionScope() === scope) await refresh();
+    } catch (error) {
+      if (getSessionScope() === scope) closeOnDenial(scope, error);
+      throw error;
     } finally {
-      writeInProgress.current = false;
-      setPending(false);
+      if (writeInProgress.current === scope) {
+        writeInProgress.current = null;
+        setPendingScope(undefined);
+      }
     }
   }
 
   async function addTrack(input: TrackInput) {
     if (roomId) {
-      await write((gateway, id) => gateway.addTrack(id, input));
+      await write((gateway, scope) => gateway.addTrack(scope.accountId, scope.roomId, input));
       return;
     }
     const id = `${input.provider}:${input.mediaId}`;
@@ -79,7 +105,7 @@ export function useRoomPlaylist(roomId: string | null) {
 
   async function selectTrack(trackId: string | null) {
     if (roomId) {
-      await write((gateway, id) => gateway.selectTrack(id, trackId));
+      await write((gateway, scope) => gateway.selectTrack(scope.accountId, scope.roomId, trackId));
       return;
     }
     setLocal({ ...local, selectedId: trackId, startedAt: trackId ? Date.now() : null });
@@ -87,7 +113,7 @@ export function useRoomPlaylist(roomId: string | null) {
 
   async function removeTrack(trackId: string) {
     if (roomId) {
-      await write((gateway, id) => gateway.removeTrack(id, trackId));
+      await write((gateway, scope) => gateway.removeTrack(scope.accountId, scope.roomId, trackId));
       return;
     }
     const removingSelection = local.selectedId === trackId;
@@ -109,8 +135,8 @@ export function useRoomPlaylist(roomId: string | null) {
 
   return {
     playlist,
-    error: readError?.roomId === roomId ? readError.message : '',
-    pending,
+    error: readError && belongsToCurrentAccount(readError.scope) ? readError.message : '',
+    pending: belongsToCurrentAccount(pendingScope),
     invalidate,
     refresh,
     addTrack,

@@ -20,11 +20,13 @@ import './auth-page.css';
 
 type AuthMode = 'sign-in' | 'sign-up' | 'forgot' | 'reset';
 type AuthPageProps = { mode: AuthMode };
+type Recovery = { accountId: string };
 type Gate =
-  | { status: 'checking' | 'ready' | 'unconfigured' | 'redirecting' }
+  | { status: 'checking' | 'unconfigured' | 'redirecting' }
+  | { status: 'ready'; recovery?: Recovery }
   | { status: 'invalid-recovery'; fromLink: boolean }
   | { status: 'failed'; message: string };
-type Confirmation = { kind: 'sign-up'; email: string } | { kind: 'forgot' | 'reset' };
+type Confirmation = { kind: 'sign-up'; email: string } | { kind: 'forgot' } | { kind: 'reset'; accountId: string };
 
 const content: Record<AuthMode, { heading: string; description: string; action: string }> = {
   'sign-in': {
@@ -85,7 +87,8 @@ export function AuthPage({ mode }: AuthPageProps) {
   const passwordHintId = useId();
   const gatewayRef = useRef<RoomsGateway | null>(null);
   const recoveryCallback = useRef(false);
-  const recoveryAccount = useRef<string | boolean>(false);
+  const recoveryScope = useRef<Recovery | null>(null);
+  const recoverySubmission = useRef<Recovery | null>(null);
   const redirected = useRef(false);
   const [gate, setGate] = useState<Gate>({ status: 'checking' });
   const [checkAttempt, setCheckAttempt] = useState(0);
@@ -116,9 +119,19 @@ export function AuthPage({ mode }: AuthPageProps) {
     const gateway = getRoomsGateway();
     gatewayRef.current = gateway;
 
+    function resetRecoveryForm(recovery: Recovery | null) {
+      recoveryScope.current = recovery;
+      recoverySubmission.current = null;
+      setBusy(false);
+      setReveal(false);
+      setError(null);
+      setGate(recovery ? { status: 'checking' } : { status: 'invalid-recovery', fromLink: recoveryCallback.current });
+    }
+
     async function checkAccount() {
       if (!active) return;
       const version = ++requestVersion;
+      const recovery = recoveryScope.current;
       try {
         const account = await (gateway ? gateway.getAccount() : Promise.resolve(null));
         if (!active || version !== requestVersion) return;
@@ -126,12 +139,10 @@ export function AuthPage({ mode }: AuthPageProps) {
         if (!gateway) {
           setGate({ status: 'unconfigured' });
         } else if (resetting) {
-          if (account && (recoveryAccount.current === true || recoveryAccount.current === account.id)) {
-            recoveryAccount.current = account.id;
-            setGate({ status: 'ready' });
+          if (recovery && recovery === recoveryScope.current && recovery.accountId === account?.id) {
+            setGate({ status: 'ready', recovery });
           } else {
-            recoveryAccount.current = false;
-            setGate({ status: 'invalid-recovery', fromLink: recoveryCallback.current });
+            resetRecoveryForm(null);
           }
         } else if (account) {
           goToSalon();
@@ -155,12 +166,21 @@ export function AuthPage({ mode }: AuthPageProps) {
       }, 0);
     }
 
-    const unsubscribeRecovery = resetting ? gateway?.subscribeRecovery(() => {
+    const unsubscribeRecovery = resetting ? gateway?.subscribeRecovery(accountId => {
       if (!active) return;
-      recoveryAccount.current = true;
+      recoveryCallback.current = true;
+      setConfirmation(null);
+      resetRecoveryForm({ accountId });
       scheduleCheck();
     }) : undefined;
-    const unsubscribeAccount = gateway?.subscribeAccount(() => scheduleCheck());
+    const unsubscribeAccount = gateway?.subscribeAccount(account => {
+      if (!active) return;
+      if (resetting) {
+        if (recoveryScope.current && recoveryScope.current.accountId !== account?.id) resetRecoveryForm(null);
+        setConfirmation(previous => previous?.kind === 'reset' && previous.accountId !== account?.id ? null : previous);
+      }
+      scheduleCheck();
+    });
     void checkAccount();
 
     return () => {
@@ -176,6 +196,8 @@ export function AuthPage({ mode }: AuthPageProps) {
     event.preventDefault();
     const gateway = gatewayRef.current;
     if (gate.status !== 'ready' || !gateway || busy) return;
+    const recovery = gate.recovery;
+    if (resetting && (!recovery || recoveryScope.current !== recovery || recoverySubmission.current === recovery)) return;
     const data = new FormData(event.currentTarget);
     const email = String(data.get('email') ?? '').trim();
     const password = String(data.get('password') ?? '');
@@ -188,14 +210,17 @@ export function AuthPage({ mode }: AuthPageProps) {
 
     setBusy(true);
     setReveal(false);
+    if (recovery) recoverySubmission.current = recovery;
     try {
       if (mode === 'forgot') {
         await gateway.requestPasswordReset(email, inviteToken);
         setConfirmation({ kind: 'forgot' });
       } else if (mode === 'reset') {
-        await gateway.updatePassword(password);
-        recoveryAccount.current = false;
-        setConfirmation({ kind: 'reset' });
+        if (!recovery) return;
+        await gateway.updatePassword(recovery.accountId, password);
+        if (recoveryScope.current !== recovery) return;
+        recoveryScope.current = null;
+        setConfirmation({ kind: 'reset', accountId: recovery.accountId });
       } else {
         const result = mode === 'sign-up'
           ? await gateway.authenticate(mode, email, password, inviteToken, readProfileInput(data))
@@ -204,9 +229,14 @@ export function AuthPage({ mode }: AuthPageProps) {
         else setConfirmation({ kind: 'sign-up', email });
       }
     } catch (error) {
-      setError(accessError(error, 'İşlem tamamlanamadı. Tekrar dene.'));
+      if (!recovery || recoveryScope.current === recovery) {
+        setError(accessError(error, 'İşlem tamamlanamadı. Tekrar dene.'));
+      }
     } finally {
-      setBusy(false);
+      if (!recovery || recoverySubmission.current === recovery) {
+        recoverySubmission.current = null;
+        setBusy(false);
+      }
     }
   }
 

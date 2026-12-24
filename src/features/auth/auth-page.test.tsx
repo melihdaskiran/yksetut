@@ -29,8 +29,8 @@ const invite = 'b'.repeat(48);
 const account = { id: 'student-1', email: 'melih@example.com' };
 
 function makeGateway(initialAccount: Account | null = null) {
-  let accountChanged: (() => void) | undefined;
-  let recovery: (() => void) | undefined;
+  let accountChanged: ((account: Account | null) => void) | undefined;
+  let recovery: ((accountId: string) => void) | undefined;
   const unsubscribeAccount = vi.fn();
   const unsubscribeRecovery = vi.fn();
   const gateway = {
@@ -38,11 +38,11 @@ function makeGateway(initialAccount: Account | null = null) {
     authenticate: vi.fn().mockResolvedValue('signed-in'),
     requestPasswordReset: vi.fn().mockResolvedValue(undefined),
     updatePassword: vi.fn().mockResolvedValue(undefined),
-    subscribeAccount: vi.fn((listener: () => void) => {
+    subscribeAccount: vi.fn((listener: (account: Account | null) => void) => {
       accountChanged = listener;
       return unsubscribeAccount;
     }),
-    subscribeRecovery: vi.fn((listener: () => void) => {
+    subscribeRecovery: vi.fn((listener: (accountId: string) => void) => {
       recovery = listener;
       return unsubscribeRecovery;
     }),
@@ -51,8 +51,8 @@ function makeGateway(initialAccount: Account | null = null) {
   mocks.getGateway.mockReturnValue(gateway);
   return {
     gateway,
-    emitAccount: () => accountChanged?.(),
-    emitRecovery: () => recovery?.(),
+    emitAccount: (next: Account | null) => accountChanged?.(next),
+    emitRecovery: (accountId = account.id) => recovery?.(accountId),
     unsubscribeAccount,
     unsubscribeRecovery,
   };
@@ -217,7 +217,7 @@ describe('AuthPage', () => {
 
     fireEvent.change(repeated, { target: { value: '  gece-odasi  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Şifreyi güncelle' }));
-    expect(gateway.updatePassword).toHaveBeenCalledExactlyOnceWith('  gece-odasi  ');
+    expect(gateway.updatePassword).toHaveBeenCalledExactlyOnceWith(account.id, '  gece-odasi  ');
     expect((await screen.findByRole('status')).textContent).toContain('Şifren güncellendi');
     expect(screen.getByRole('link', { name: 'Salona geç' }).getAttribute('href')).toBe(`/salon?davet=${invite}`);
     unmount();
@@ -241,9 +241,56 @@ describe('AuthPage', () => {
     act(emitRecovery);
     await screen.findByLabelText('Yeni şifre');
 
-    gateway.getAccount.mockResolvedValue({ ...account, id: 'another-student' });
-    act(emitAccount);
-    await screen.findByRole('alert');
+    const next = { ...account, id: 'another-student' };
+    gateway.getAccount.mockResolvedValue(next);
+    act(() => emitAccount(next));
+    expect(screen.getByRole('alert').textContent).toContain('bağlantısı doğrulanamadı');
     expect(screen.queryByLabelText('Yeni şifre')).toBeNull();
+  });
+
+  it('keeps the reset form closed when a recovery event belongs to a different account', async () => {
+    const { gateway, emitRecovery } = makeGateway({ ...account, id: 'another-student' });
+    render(<AuthPage mode="reset" />);
+    await screen.findByText(/e-postandaki yenileme bağlantısını/);
+
+    act(emitRecovery);
+
+    await screen.findByText(/bağlantısı doğrulanamadı/);
+    expect(screen.queryByLabelText('Yeni şifre')).toBeNull();
+    expect(gateway.updatePassword).not.toHaveBeenCalled();
+  });
+
+  it.each(['success', 'failure'] as const)('ignores a previous recovery %s after signing out and reopening the same account', async (result) => {
+    const { gateway, emitRecovery, emitAccount } = makeGateway(account);
+    const pending = Promise.withResolvers<void>();
+    gateway.updatePassword.mockReturnValueOnce(pending.promise);
+    render(<AuthPage mode="reset" />);
+    await screen.findByRole('alert');
+    act(emitRecovery);
+    fireEvent.change(await screen.findByLabelText('Yeni şifre'), { target: { value: 'gece-odasi' } });
+    fireEvent.change(screen.getByLabelText('Yeni şifreyi doğrula'), { target: { value: 'gece-odasi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Şifreyi güncelle' }));
+    expect(gateway.updatePassword).toHaveBeenCalledExactlyOnceWith(account.id, 'gece-odasi');
+
+    gateway.getAccount.mockResolvedValue(null);
+    act(() => emitAccount(null));
+    expect(screen.queryByLabelText('Yeni şifre')).toBeNull();
+    gateway.getAccount.mockResolvedValue(account);
+    act(() => {
+      emitAccount(account);
+      emitRecovery();
+    });
+    const newPassword = await screen.findByLabelText('Yeni şifre') as HTMLInputElement;
+    expect(newPassword.value).toBe('');
+    expect(newPassword.disabled).toBe(false);
+
+    await act(() => {
+      if (result === 'success') pending.resolve();
+      else pending.reject(new Error('Önceki şifre işlemi başarısız oldu.'));
+    });
+
+    expect(screen.getByLabelText('Yeni şifre')).toBe(newPassword);
+    expect(screen.queryByText('Şifren güncellendi')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

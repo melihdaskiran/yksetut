@@ -1,0 +1,110 @@
+.admin-wrap .admin-chat-reports-content {
+  padding: 0 18px 16px;
+}
+
+.admin-chat-reports-toolbar,
+.admin-chat-report-heading,
+.admin-chat-report-actions,
+.admin-chat-report-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-chat-reports-toolbar,
+.admin-chat-report-heading {
+  justify-content: space-between;
+}
+
+.admin-chat-reports-toolbar {
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--border);
+}
+
+.admin-chat-report-page {
+  display: grid;
+  gap: 10px;
+  padding-block-start: 10px;
+  min-width: 0;
+}
+
+.admin-chat-report-page p {
+  margin: 0;
+}
+
+.admin-chat-report-status,
+.admin-chat-report-empty,
+.admin-chat-report-meta,
+.admin-chat-report-actions span:not([data-slot="badge"]) {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.admin-chat-report-status:empty {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.admin-chat-report-list {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.admin-chat-report {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: clamp(10px, 3vw, 16px);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--card), var(--background) 35%);
+}
+
+.admin-chat-report-heading h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+
+.admin-chat-report-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+}
+
+.admin-chat-report-meta div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-chat-report-meta dd {
+  margin: 0;
+  color: var(--foreground);
+}
+
+.admin-chat-report-message {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--background);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.admin-chat-report-pagination {
+  justify-content: flex-end;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--border);
+}

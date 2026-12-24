@@ -22,7 +22,9 @@ export function useAccountProfile(accountId?: string) {
     if (!accountId || !gateway) return;
     const version = ++readVersion.current;
     try {
-      const [profile, isAdmin] = await Promise.all([gateway.getProfile(), gateway.isAdmin().catch(() => false)]);
+      const [profile, isAdmin] = await Promise.all([
+        gateway.getProfile(accountId), gateway.isAdmin(accountId).catch(() => false),
+      ]);
       if (version !== readVersion.current) return;
       setSnapshot({
         accountId,
@@ -47,7 +49,7 @@ export function useAccountProfile(accountId?: string) {
     const gateway = getRoomsGateway();
     if (!accountId || !gateway) throw new Error('Hesabına tekrar giriş yap.');
     const version = ++readVersion.current;
-    const profile = await gateway.completeProfile(input);
+    const profile = await gateway.completeProfile(accountId, input);
     if (version !== readVersion.current) return;
     setSnapshot(previous => ({
       accountId,

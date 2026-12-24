@@ -30,14 +30,14 @@ function TrackPlayer({ track, getStartSeconds, allowYouTubeEmbed }: {
   getStartSeconds: () => number;
   allowYouTubeEmbed: boolean;
 }) {
-  const [source, setSource] = useState('');
+  const [source, setSource] = useState<{ url: string; revision: number }>();
   const [failed, setFailed] = useState(false);
   const externalUrl = trackLink(track);
   const provider = providerNames[track.provider];
 
   function openPlayer() {
     const url = youtubeEmbedLink(track.mediaId, getStartSeconds());
-    if (url) setSource(url);
+    if (url) setSource(previous => ({ url, revision: (previous?.revision ?? 0) + 1 }));
     setFailed(!url);
   }
 
@@ -49,8 +49,9 @@ function TrackPlayer({ track, getStartSeconds, allowYouTubeEmbed }: {
       </div>
       {allowYouTubeEmbed && source && (
         <iframe
+          key={source.revision}
           className="room-playlist-iframe"
-          src={source}
+          src={source.url}
           title={`YouTube oynatıcı · ${track.title}`}
           referrerPolicy="strict-origin"
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
@@ -64,7 +65,12 @@ function TrackPlayer({ track, getStartSeconds, allowYouTubeEmbed }: {
       <div className="room-playlist-controls">
         {track.provider === 'youtube' && allowYouTubeEmbed && externalUrl && (
           source ? (
-            <button type="button" className="room-playlist-button" onClick={() => setSource('')}>Oynatıcıyı kapat</button>
+            <>
+              <button type="button" className="room-playlist-button" onClick={openPlayer}>
+                <RefreshCw size={14} aria-hidden="true" /> Oda müziğine eşitle
+              </button>
+              <button type="button" className="room-playlist-button" onClick={() => setSource(undefined)}>Oynatıcıyı kapat</button>
+            </>
           ) : (
             <button type="button" className="room-playlist-button room-playlist-primary" onClick={openPlayer}>
               <Play size={15} aria-hidden="true" /> YouTube oynatıcısını aç

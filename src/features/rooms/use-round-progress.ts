@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { RoomSessionScope } from "./access-error";
 import { getRoomsGateway } from "./rooms-gateway";
-import type { PeerTag, RoundProgress, RoomsGateway } from "./rooms-gateway";
+import type { PeerTag, RoomsGateway, RoundProgress } from "./rooms-gateway";
 import { errorMessage } from "./use-room-directory";
 
 type RoundProgressState = {
@@ -11,50 +12,72 @@ type RoundProgressState = {
   error: string | null;
 };
 
-export function useRoundProgress(roomId: string | null, round: number | null) {
+export function useRoundProgress(
+  roomId: string | null, round: number | null, accountId: string | null,
+  getSessionScope: () => RoomSessionScope | null,
+  onAccessLost: (scope: RoomSessionScope, error: unknown) => boolean,
+) {
   const [snapshot, setSnapshot] = useState<RoundProgressState>();
   const version = useRef(0);
-  const key = roomId && round !== null ? `${roomId}:${round}` : null;
+  const key = accountId && roomId && round !== null ? `${accountId}:${roomId}:${round}` : null;
   const active = snapshot?.key === key ? snapshot : undefined;
+  const currentKey = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    currentKey.current = key;
+    return () => { currentKey.current = null; };
+  }, [key]);
+
+  const isCurrent = useCallback((scope: RoomSessionScope) =>
+    getSessionScope() === scope && currentKey.current === key, [getSessionScope, key]);
 
   const invalidate = useCallback(() => { version.current++; }, []);
 
   const refresh = useCallback(async () => {
     const gateway = getRoomsGateway();
-    if (!gateway || !key || !roomId || round === null) return;
+    const scope = getSessionScope();
+    if (!gateway || !scope || !key || round === null || !isCurrent(scope)) return;
     const request = ++version.current;
     try {
-      const progress = await gateway.getRoundProgress(roomId, round);
-      if (request === version.current) setSnapshot({ key, progress, error: null });
+      const progress = await gateway.getRoundProgress(scope.accountId, scope.roomId, round);
+      if (request === version.current && isCurrent(scope)) setSnapshot({ key, progress, error: null });
     } catch (error) {
-      if (request !== version.current) return;
+      if (request !== version.current || !isCurrent(scope) || onAccessLost(scope, error)) return;
       setSnapshot((previous) => ({
         key,
         progress: previous?.key === key ? previous.progress : null,
         error: errorMessage(error, "Etüt ilerlemesi yüklenemedi."),
       }));
     }
-  }, [key, roomId, round]);
+  }, [getSessionScope, isCurrent, key, onAccessLost, round]);
 
-  function connection(): { gateway: RoomsGateway; roomId: string; round: number; key: string } {
+  async function writeProgress<T>(operation: (gateway: RoomsGateway, scope: RoomSessionScope, round: number) => Promise<T>) {
     const gateway = getRoomsGateway();
-    if (!gateway || !key || !roomId || round === null) throw new Error("Etüt bilgisi bulunamadı.");
-    return { gateway, roomId, round, key };
+    const scope = getSessionScope();
+    if (!gateway || !scope || !key || round === null || !isCurrent(scope)) throw new Error("Etüt bilgisi bulunamadı.");
+    try {
+      return { scope, key, result: await operation(gateway, scope, round) };
+    } catch (error) {
+      if (isCurrent(scope)) onAccessLost(scope, error);
+      throw error;
+    }
   }
 
   async function complete() {
-    const activeConnection = connection();
-    const progress = await activeConnection.gateway.completeRound(activeConnection.roomId, activeConnection.round);
+    const { scope, key, result: progress } = await writeProgress((gateway, active, round) =>
+      gateway.completeRound(active.accountId, active.roomId, round));
+    if (!isCurrent(scope)) return;
     invalidate();
-    setSnapshot({ key: activeConnection.key, progress, error: null });
+    setSnapshot({ key, progress, error: null });
   }
 
   async function review(userId: string, tag: PeerTag) {
-    const activeConnection = connection();
-    await activeConnection.gateway.reviewPeer(activeConnection.roomId, activeConnection.round, userId, tag);
+    const { scope, key } = await writeProgress((gateway, active, round) =>
+      gateway.reviewPeer(active.accountId, active.roomId, round, userId, tag));
+    if (!isCurrent(scope)) return;
     invalidate();
     setSnapshot((previous) => {
-      if (previous?.key !== activeConnection.key || !previous.progress) return previous;
+      if (previous?.key !== key || !previous.progress) return previous;
       return {
         ...previous,
         progress: {

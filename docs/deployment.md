@@ -26,20 +26,81 @@
 
 - Kullanıcılara açmadan önce gizlilik sayfasına işletmecinin iletişim bilgilerini ve hesap silme başvurularının nasıl alınacağını ekle.
 - Dağıtımdaki `/`, `/salon`, `/giris`, `/uye-ol`, `/sifremi-unuttum`, `/sifre-yenile`, `/gizlilik` ve `/yonetim` yollarını aç. Oturumsuz `POST /api/etut/list-rooms` isteğinin `401` döndürdüğünü kontrol et.
-- İki ayrı tarayıcı oturumunda üyelik e-postasını onayla ve giriş yap. Bir hesapla parola kurtarmayı dene. E-postadaki bağlantı `/sifre-yenile` ekranını açmalı ve yeni parolayla giriş yapılabilmeli.
+- İki ayrı tarayıcı oturumunda üyelik e-postasını onayla ve giriş yap. Bir hesapla parola kurtarmayı dene. E-postadaki bağlantı `/sifre-yenile` ekranını açmalı ve yeni parolayla giriş yapılabilmeli. Yenileme formu açıkken aynı tarayıcının başka bir sekmesinden hesap değiştir. Önceki form kapanmalı ve yeni bağlantı isteme seçeneği görünmeli.
 - İlk hesapla özel bir oda aç ve daveti ikinci hesapta kullan. Geçerli eski `/?davet=…` bağlantısı aynı davetle `/salon` yoluna gitmeli. Katılan hesap sayfayı yenilediğinde koltuğunu ve ortak turu görmeli. Ayrıldığında diğer ekranda doluluk güncellenmeli.
-- Ortak tur başlat. Molada iki hesaptan da mesaj gönder, bir mesajı bildir ve iki hesabın karşılıklı mesaj görünürlüğünü engelleme ayarıyla kontrol et. Yeterli süre katılan hesapla etüdü kaydet ve ilerleme ekranını doğrula.
-- Müzik kuyruğuna iki hesaptan parça ekle. Oda sahibinin seçimi diğer ekranda da görünmeli. Gömülmesine izin verilen bir YouTube parçasını her hesapta oynatıcıyı açarak dene. Spotify bağlantısını, seçimi durdurmayı ve oda sahibinin silme işlemini kontrol et. Bu özellik için `20261203000100_etut_playlist.sql` göçü gereklidir.
+- Davet yenilemeyi yayımlamadan önce `20261208000200_etut_invite_rotation.sql` göçünü uygula. İlk özel oda sayfasının dışında kalan aktif bir odada sahip olarak bağlantıyı yenile. Eski bağlantıyla yeni katılımın reddedildiğini, yeni bağlantının aynı parolayla çalıştığını ve mevcut katılımcıların masada kaldığını doğrula.
+- Ortak tur başlat. Molada iki hesaptan da mesaj gönder, bir mesajı bildir ve iki hesabın karşılıklı mesaj görünürlüğünü engelleme ayarıyla kontrol et. Yeterli süre katılan hesapla etüdü kaydet ve ilerleme ekranını doğrula. Tur özeti, kayıt veya akran değerlendirmesi erişim reddi aldığında oda ekranı kapanmalı.
+- İkinci hesap odadayken bağlantısını kes ve oda sahibiyle yeni bir çalışma turu başlat. İkinci hesap yeniden bağlandığında sayfayı yenilemeden güncel turu ve kalan süreyi görmeli.
+- Müzik kuyruğuna iki hesaptan parça ekle. Oda sahibinin seçimi diğer ekranda da görünmeli. Gömülmesine izin verilen bir YouTube parçasını her hesapta oynatıcıyı açarak dene. Bir hesapta oynatmayı duraklat, birkaç saniye sonra **Oda müziğine eşitle** ile oynatıcıyı güncel oda süresinden aç. Spotify bağlantısını, seçimi durdurmayı ve oda sahibinin silme işlemini kontrol et. Bu özellik için `20261203000100_etut_playlist.sql` göçü gereklidir.
+- Özel oda oynatıcısı açıkken test üyesinin oda erişimini kaldır. Üye yeniden bağlandığında salon sayfayı yenilemeden açılmalı. Özel kuyruk ve oynatıcı ekrandan kalkmalı. Aynı erişim reddi, mola sohbetine mesaj gönderirken, bildirirken veya engelleme ayarını değiştirirken gelirse oda ekranı hemen kapanmalı.
 - Profil ve yönetim ekranlarını yayımlamadan önce `20261203000200_etut_profiles.sql` ve `20261203000300_etut_admin.sql` göçlerini sırayla uygula. Eski bir doğrulanmış hesapla giriş yapıp profil tamamlama ekranını, yeni bir hesapla kullanıcı adı, yaş ve aydınlatma kaydını doğrula.
+- `20261212000200_etut_signup_metadata_cleanup.sql` göçü, e-postası doğrulanmış ve profili kaydedilmiş hesaplardan geçici Supabase Auth kayıt kopyasını kaldırır. Test projesinde onay bekleyen hesabın geçici kayıt verisini koruduğunu, onay sonrası profilin görüntülenebildiğini ve yeni oturum açıldığında Auth yanıtında geçici kopyanın bulunmadığını doğrula. Kullanıcı adı, yaş ve aydınlatma kaydı ETÜT profilinde saklanır. Otomatik onay kullanılan testte ilk kayıt yanıtı ve oturum jetonu sağlayıcının kayıt anındaki kopyasını içerdi. Oturum yenileme, temizlenmiş Auth kaydını döndürdü.
 - Canlı bir sitede arayüz güncellemesi hazır olduğunda `20261203000400_etut_room_access.sql` göçünü uygula. Böylece odaya ilişkin API ve Realtime erişimi e-postası doğrulanmış, profili tamamlanmış hesaplarla sınırlanır. Hesap onayı ve profil tamamlama bu erişim öncesinde kullanılabilir.
-- Yönetici atamasını Supabase SQL Editor üzerinden, açıkça seçilen doğrulanmış hesabın kimliğini `public.etut_admins` tablosuna ekleyerek yap. Normal üyenin `/yonetim` ekranındaki bilgileri okuyamadığını doğrula. Ayrı bir test üyesini engelle, aktif sandalyenin serbest kaldığını ve engelin kaldırılabildiğini kontrol et.
+- Sayfalı salonu yayımlamadan önce `20261208000100_etut_room_directory.sql` göçünü uygula. Test projesinde açık ve özel listelerde 24 odayı geçen verilerle ileri ve geri geçişi kontrol et. Listelenen sayfanın dışında kalan aktif bir odaya yeniden girişte oturumun geri geldiğini doğrula.
+- Yönetici atamasını Supabase SQL Editor üzerinden, açıkça seçilen doğrulanmış hesabın kimliğini `public.etut_admins` tablosuna ekleyerek yap. Normal üyenin `/yonetim` ekranındaki bilgileri okuyamadığını doğrula. Özel odadaki test üyesini engelle ve odanın, sohbetin ve müziğin üyenin tarayıcısından kalktığını kontrol et. Engel kaldırıldığında üye salona dönebilmeli ve geçerli davetle özel odaya yeniden katılabilmeli.
+- Yönetim panelini kullanıma açmadan önce Supabase Authentication ayarlarında TOTP kaydı ve doğrulamasının etkin olduğunu doğrula. `20261207000100_etut_admin_mfa.sql` göçü yönetim işlemlerine `aal2` oturumu ve geçerli TOTP faktörü şartı ekler. Yönetici hesabıyla ilk kurulumu güvenilir bir oturumda tamamla. Test projesinde normal üye ve `aal1` yönetici için yönetim ve moderasyon isteklerinin reddedildiğini, TOTP ile doğrulanmış yönetici için çalıştığını ve son doğrulanmış TOTP kaldırıldıktan sonra erişimin kesildiğini kontrol et.
+- Hesap özeti indirmeyi kayıt verisi temizliğiyle birlikte yayımlarken `20261209000100_etut_account_data.sql` ve `20261212000200_etut_signup_metadata_cleanup.sql` göçlerini bu sırayla uygula. `/gizlilik#hesap-verileri` bölümünde, mevcut bir hesapla ve e-postasını yeni doğrulayan bir hesapla ayrı ayrı JSON dosyası indir. Her dosyada oturumdaki hesabın profili, kaydedilmiş günlük hedefi ve son 100’e kadar tamamlanmış turu yer almalı. Oturumsuz API isteği `401` döndürmeli.
+- Hesap özeti hazırlanırken aynı tarayıcının başka bir sekmesinde çıkış yap. İlk sekme bekleyen indirme isteğini iptal etmeli, giriş bağlantısını göstermeli ve dosya oluşturmamalı.
+- Bir hesapla **İlerleme** ekranını aç ve günlük hedefi kaydederken aynı tarayıcının başka sekmesinde farklı bir hesaba geç. Eski ekran kapanmalı. Yeni hesap, ilerleme ekranını açtığında kendi günlük hedefini ve güncel özetini görmeli.
 
 `npm run quality` içinde çalışan veritabanı senaryoları PGlite üzerindedir. Canlı Auth, e-posta teslimatı ve Realtime doğrulaması için yukarıdaki kontrolleri yayımlanan adreste tamamla. SonarQube taraması için GitHub Actions’ta erişilebilir `SONAR_HOST_URL` ve `SONAR_TOKEN` tanımlı olmalı.
+
+### E-posta, yönetici doğrulaması ve oda bildirimlerini sınama
+
+GitHub Actions, **Administrator MFA browser test** işinde yönetici doğrulamasını ve özel oda bildirimlerini sıkı CSP altında sınar. Yerel Supabase Auth, üyelik onayı ve parola yenileme e-postalarını geçici Mailpit kutusuna gönderir. Chromium e-postadaki bağlantıları açar, hesabı doğrular ve yeni parolayla giriş yapar. İş, tüm veritabanı göçlerini sırayla uygular ve Chromium’un yönetim sayfasındaki TOTP kurulum QR kodunu yüklediğini doğrular. İki test hesabı kendi hesap özetini alabilir. Başka bir sekmede çıkış yapıldığında bekleyen indirme iptal edilir. Yeni oturumla aynı sekmede yalnızca yeni hesabın özeti indirilir. PostgreSQL değişikliklerinin yetkili oda üyesine ulaştığını ve üyeliği biten hesaba sonraki güncellemenin gönderilmediğini kontrol eder. Barındırılan test projesinde özel SMTP teslimatını, TOTP ayarlarını, yönetici girişini ve Realtime bağlantısını ayrıca doğrula.
+
+Docker ve `curl` hazırken geliştirme bağımlılıklarını ve Chromium’u kur, ardından `npm run test:supabase-browser` çalıştır. Test, PostgreSQL’in WAL çözümleyicisini sabit bir sürümden indirir ve sağlama toplamını denetler.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm run test:supabase-browser
+```
+
+Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile tarayıcının çalıştırılabilir dosyasını seçebilirsin. Test, geçici PostgreSQL, Supabase Auth, PostgREST ve Realtime hizmetleriyle yerel bir Next.js üretim derlemesi başlatır. İlk MFA kurulumu, mevcut faktörle giriş ve erişim iptali de aynı çalışmada sınanır. Kullanılan hizmetler ve test hesapları çalışma sonunda kaldırılır.
+
+Yönetim ekranı MFA durumunu, kurulumu, iptali ve kod isteğini açık olan hesabın erişim belirteciyle yürütür. Bu istekler için kullanılan Auth istemcisi tarayıcı oturumunu saklamaz. Kod doğrulaması, oturumu yükselten Supabase SDK çağrısına geçmeden önce açık hesabı yeniden kontrol eder. Hesap değişiminde önceki kurulum bilgileri ve doğrulama sonucu panelden kaldırılır.
+
+Parola yenileme formu, Supabase’in kurtarma bağlantısında doğruladığı hesaba bağlıdır. Parola güncellemesi ayrı bir Auth istemcisinde çalışır. Chromium testi, diğer sekmeden çıkış yapılıp başka bir hesap açıldığında yenileme formunun kapalı kaldığını da doğrular.
+
+Yerel tarayıcı paketi, tamamlanmış bir test turunu kaydetmeyi ve akran değerlendirmesinin sayfa yenilendikten sonra görünmesini de sınar.
 
 ## Uygulama API’si
 
 Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/[action]` üzerinden `src/server/etut` katmanına gider. Bu katman isteğin biçimini ve Supabase oturumunu doğrular. Veritabanı fonksiyonları ve satır erişim politikaları, gönderen hesabın yetkisini kendi işlem bağlamında denetler. Hesap oturumları ve Realtime abonelikleri için Supabase SDK’sı kullanılır. Uygulamanın çalışması için `service_role` anahtarı gerekmez.
 
+`20261207000200_etut_room_creation_quota.sql` göçü, bir hesabın son 30 dakikada en fazla beş oda açmasına izin verir. Herkese açık ve özel odalar aynı kotaya dâhildir. Kotayı aşan açma isteği API üzerinden `429` döndürür. Açık odalara katılma ve odaları kullanma kotadan etkilenmez.
+
+Test projesinde açık ve özel toplam beş oda açıp her birinden ayrıl. Altıncı istekte form değerleri korunmalı, salon listeleri ve aktif oda değişmemeli. Ayrı bir hesap kendi kotasıyla oda açabilmeli. Davet yenileme işlemi mevcut odanın oluşturulma zamanını değiştirmeden güncel bağlantıyı göstermeli.
+
+`npm run test:supabase-browser`, mobil genişlikte açık ve özel oda sayfalarını bağımsız gezmeyi ve başka hesabın özel odasının listede görünmemesini sınar. Aynı hesapla beş oda açıldıktan sonra altıncı isteğin `429` döndürdüğünü, formun ve seçili sayfaların korunduğunu doğrular.
+
+`npm run test:supabase-browser`, misafir çevrimdışıyken oda sahibinin daveti yenilemesini sınar. Misafirin bağlantısı geri geldiğinde eski form kapanır ve yeni davet aynı parolayla çalışır. Oda sahibi ortak turu oda ekranından başlatır ve kuyruğa parça önerir. Barındırılan test projesinde açık davet formuna dönüldüğünde aynı kontrolü yap. Davet yenilendiğinde mevcut katılımcının koltuğu korunmalı.
+
+## İçerik güvenlik politikası
+
+- Üretim derlemesi varsayılan olarak `Content-Security-Policy-Report-Only` başlığını ekler. Yeni kuralların ihlallerini test tarayıcısının konsolundan izleyebilirsin. Mevcut çerçeve, form ve nesne kuralları `Content-Security-Policy` başlığında uygulanır.
+- Her sayfa yanıtı kendi betik anahtarıyla dinamik oluşturulur. Bu yanıtları CDN’de ortak önbelleğe alma. Supabase için izin verilen HTTPS ve WSS adresleri uygulamanın yapılandırmasından gelir. Özel çerçeve izni YouTube’un `youtube-nocookie.com` oynatıcısını kapsar.
+- Test projesinde üyelik, giriş, parola yenileme, salon, Realtime ve müzik akışlarında ihlal olmadığını doğruladıktan sonra ilgili Vercel ortamında `ETUT_CSP_MODE=enforce` ayarla ve yeni dağıtım oluştur. Bu değer sıkı politikayı uygulamaya alır. Tarayıcıda aynı akışları tekrar doğrula. Önizlemede Vercel araç çubuğu kullanılıyorsa politika uyumluluğunu araç çubuğu devre dışıyken sınayabilirsin.
+
+### İçerik güvenlik politikasını sınama
+
+GitHub Actions, **Content security policy browser test** işiyle çekme isteklerinde ve `main` güncellemelerinde aynı tarayıcı testini çalıştırır.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm run test:csp
+```
+
+Komut geçici bir Next.js üretim derlemesinde raporlama ve engelleme modlarını kontrol eder. HTML hata sayfası, statik görsel, oturum, oda ve WebSocket akışları yerel test hizmetiyle çalışır. Parola yenileme testi, kurtarma bağlantısının açılmasını ve yeni parolayla boş bir tarayıcı oturumunda giriş yapılmasını doğrular. İzin verilen YouTube çerçevesinde yerel test içeriği yüklenir. Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile çalıştırılabilir dosyayı seçebilirsin.
+
 ## Sohbet bildirimlerini inceleme
 
-Proje yöneticileri bildirimleri Supabase SQL Editor’da `public.etut_chat_reports` tablosundan inceler. Mesaj metni gerektiğinde `message_id` üzerinden `public.etut_chat_messages.id` ile eşleştirilir. Bildirim inceleme akışı şu anda veritabanı üzerinden yürütülür.
+Yönetim paneli, iki adımlı doğrulamayı tamamlayan yöneticilere **Sohbet bildirimleri** bölümünü açar. Aynı mesaj için gelen bildirimler birleşir. İncelemede bildirilen mesaj, takma ad, oda ve bildirim sayısı görünür. Kararı veren yönetici ve işlem zamanı veritabanında kayıt altına alınır.
+
+**İhlal olarak işaretle ve gizle** kararı, mesajı mola sohbetinden çıkarır ve metni **İncelenen** listesinde saklar. **İşlem gerekmez** kararı sohbet görünümünü korur. İlk karar ve onu veren yönetici kayda geçer.
+
+`npm run test:mfa`, yönetici kararının **İncelenen** listesine işlendiğini ve gizlenen mesajın oda sohbetinden çıkarıldığını sınar. Son TOTP faktörü kaldırıldığında başka bir bildirime ilişkin karar reddedilir. Yüklenmiş bildirim metni ve üye listesi ekrandan kalkar. Yeniden deneme yönetici rolünü ve doğrulamayı tekrar kontrol eder.
+
+Yayın için `20261207000100_etut_admin_mfa.sql`, `20261208000300_etut_chat_moderation.sql` ve `20261212000100_etut_hide_reviewed_chat.sql` göçlerini ad sırasıyla uygula. Test projesinde normal üyenin ve tek adımlı yönetici oturumunun bildirim listesini ve karar işlemini kullanamadığını doğrula. Tam doğrulamalı yöneticiyle bir mesajı gizle. Sonraki sohbet yenilemesinde mesajın hem gönderende hem diğer oda üyelerinde kalktığını ve yönetim panelinde inceleme kaydının açıldığını kontrol et.

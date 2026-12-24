@@ -21,8 +21,11 @@ export function BreakChat({ accountId, open, feed, error, onSend, onReport, onBl
   const titleId = useId();
   const draftId = useId();
   const countId = useId();
+  const sendErrorId = useId();
   const log = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const followLog = useRef(true);
+  const sendInFlight = useRef(false);
   const retryIds = useRef(new Map<string, string>());
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -50,9 +53,14 @@ export function BreakChat({ accountId, open, feed, error, onSend, onReport, onBl
     if (element && followLog.current) element.scrollTop = element.scrollHeight;
   }, [lastMessageId, open]);
 
+  useEffect(() => {
+    if (open && sendError && !sending) composer.current?.focus({ preventScroll: true });
+  }, [open, sendError, sending]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!open || sending || !body || tooLong) return;
+    if (!open || sendInFlight.current || !body || tooLong) return;
+    sendInFlight.current = true;
     setSending(true);
     setSendError(null);
 
@@ -65,6 +73,7 @@ export function BreakChat({ accountId, open, feed, error, onSend, onReport, onBl
     } catch (error) {
       setSendError(accessError(error, 'Mesaj gönderilemedi. Tekrar dene.'));
     } finally {
+      sendInFlight.current = false;
       setSending(false);
     }
   }
@@ -189,8 +198,9 @@ export function BreakChat({ accountId, open, feed, error, onSend, onReport, onBl
             <label htmlFor={draftId}>Mesaj</label>
             <textarea
               id={draftId}
+              ref={composer}
               rows={2}
-              aria-describedby={countId}
+              aria-describedby={sendError ? `${countId} ${sendErrorId}` : countId}
               aria-invalid={tooLong}
               value={draft}
               disabled={sending}
@@ -199,7 +209,7 @@ export function BreakChat({ accountId, open, feed, error, onSend, onReport, onBl
                 setSendError(null);
               }}
             />
-            {sendError && <p className="room-error" role="alert">{sendError}</p>}
+            {sendError && <p id={sendErrorId} className="room-error" role="alert">{sendError}</p>}
             <div className="break-chat-composer-actions">
               <span id={countId} className={tooLong ? 'room-error' : 'break-chat-muted'}>
                 {characterCount} / {maxMessageLength} karakter

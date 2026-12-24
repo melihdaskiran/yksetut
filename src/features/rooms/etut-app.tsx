@@ -5,6 +5,7 @@ import {
   ArrowDownToLine,
   ArrowRight,
   Check,
+  ChevronLeft,
   ChevronRight,
   Clock3,
   Coffee,
@@ -14,6 +15,7 @@ import {
   List,
   LockKeyhole,
   Plus,
+  RefreshCw,
   Shield,
   SwatchBook,
   Trophy,
@@ -21,7 +23,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +32,7 @@ import { Input } from "@/components/ui/input";
 
 import { accountPath, readInvite, salonPath } from "../auth/auth-navigation";
 import { ProfileCompletion } from "../auth/profile-completion";
+import { isRoomAccessDenied } from "./access-error";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
@@ -57,6 +60,7 @@ const phaseLabels: Record<Room["status"], string> = {
 
 type Theme = (typeof themes)[number];
 type SeatSelection = { roomId: string; seat: number | null };
+type RoomPageNavigation = ReturnType<typeof useRoomDirectory>["pagination"]["public"];
 const themeKey = "etut-theme";
 const themeChange = "etut-theme-change";
 const narrowViewport = "(max-width: 680px)";
@@ -137,6 +141,22 @@ function emptyMessage(accountPending: boolean, connected: boolean, hasAccount: b
   return "Henüz herkese açık oda yok. İlk çalışma odasını oluşturabilirsin.";
 }
 
+function RoomPagination({ label, navigation }: { label: string; navigation: RoomPageNavigation }) {
+  const { hasPrevious, hasNext, pending, previous, next } = navigation;
+
+  return (
+    <nav className="etut-room-pagination" aria-label={label}>
+      <span className="etut-room-pagination-status" aria-live="polite">{pending ? "Sayfa yükleniyor…" : ""}</span>
+      <Button type="button" size="sm" variant="outline" disabled={pending || !hasPrevious} onClick={previous}>
+        <ChevronLeft size={15} aria-hidden="true" /> Önceki sayfa
+      </Button>
+      <Button type="button" size="sm" variant="outline" disabled={pending || !hasNext} onClick={next}>
+        Sonraki sayfa <ChevronRight size={15} aria-hidden="true" />
+      </Button>
+    </nav>
+  );
+}
+
 export default function EtutApp() {
   const [demoRooms, setDemoRooms] = useState<Room[]>(() => initialRooms.filter((room) => room.visibility === "public"));
   const [selection, setSelection] = useState<SeatSelection | null>(() => {
@@ -145,7 +165,7 @@ export default function EtutApp() {
   });
   const [session, setSession] = useState<SeatSelection | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [progressAccount, setProgressAccount] = useState<string | null>(null);
+  const [progressAccountRevision, setProgressAccountRevision] = useState<number | null>(null);
   const [actionError, setActionError] = useState("");
   const [pending, setPending] = useState(false);
   const operation = useRef(false);
@@ -159,6 +179,7 @@ export default function EtutApp() {
   const { accountProfile } = directory;
   const profileState = accountProfile.state;
   const profileBlocked = Boolean(directory.account && profileState.status !== "ready");
+  const salonAvailable = !profileBlocked && !directory.accessDenied;
 
   useEffect(() => {
     if (!showThemes) return;
@@ -173,17 +194,24 @@ export default function EtutApp() {
   const rooms = directory.configured ? directory.rooms : demoRooms;
   const publicRooms = rooms.filter((room) => room.visibility === "public");
   const privateRooms = rooms.filter((room) => room.visibility === "private");
+  const { public: publicNavigation, private: privateNavigation } = directory.pagination;
+  const publicPages = directory.configured && (publicNavigation.hasPrevious || publicNavigation.hasNext);
+  const privatePages = directory.configured && (privateNavigation.hasPrevious || privateNavigation.hasNext);
   const openSeats = publicRooms.reduce((total, room) => total + room.capacity - room.participants, 0);
   const selectedRoom = publicRooms.find((room) => room.id === selection?.roomId) ?? publicRooms[0];
   const selectedSeat = selectedRoom ? currentSeat(selectedRoom, selection) : null;
-  const activeRoom = directory.rooms.find((room) => room.mySeat !== null);
+  const activeRoom = directory.activeRoom;
   const joinedRoom = directory.configured ? activeRoom : demoRooms.find((room) => room.id === session?.roomId);
   const joinedSeat = directory.configured ? activeRoom?.mySeat : session?.seat;
   const selectedDesk = publicRooms.findIndex((room) => room.id === selectedRoom?.id);
   const joinedDesk = publicRooms.findIndex((room) => room.id === joinedRoom?.id);
   const accessPending = directory.configured && directory.account === undefined;
-  const showingProgress = Boolean(directory.account && progressAccount === directory.account.id && !joinedRoom);
-  const canCreate = !profileBlocked && !joinedRoom && !showingProgress && (!directory.configured || Boolean(directory.account));
+  const publicEmptyMessage = publicPages
+    ? "Bu sayfada açık oda yok."
+    : emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready);
+  const visibleProgressAccount = salonAvailable && progressAccountRevision === directory.accountRevision && !joinedRoom
+    ? directory.account?.id : undefined;
+  const canCreate = salonAvailable && !joinedRoom && !visibleProgressAccount && (!directory.configured || Boolean(directory.account));
   const themeStyle = {
     "--et-tone": theme.background,
     "--et-accent": theme.accent,
@@ -265,9 +293,15 @@ export default function EtutApp() {
 
   function signOut() {
     void runRoomAction(async () => {
-      if (activeRoom) await directory.leaveRoom(activeRoom);
+      if (activeRoom) {
+        try {
+          await directory.leaveRoom(activeRoom);
+        } catch (error) {
+          if (!isRoomAccessDenied(error)) throw error;
+        }
+      }
       await directory.signOut();
-      setProgressAccount(null);
+      setProgressAccountRevision(null);
       clearInvite();
     });
   }
@@ -316,13 +350,13 @@ export default function EtutApp() {
                 Çıkış yap
               </Button>
             )}
-            {accountProfile.isAdmin && (
+            {accountProfile.isAdmin && salonAvailable && (
               <Button asChild variant="outline" className="etut-theme-trigger">
                 <Link href="/yonetim"><Shield size={16} aria-hidden="true" /> Yönetim</Link>
               </Button>
             )}
-            {directory.account && !profileBlocked && !joinedRoom && !showingProgress && (
-              <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccount(directory.account?.id ?? null)}>
+            {directory.account && salonAvailable && !joinedRoom && !visibleProgressAccount && (
+              <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccountRevision(directory.accountRevision)}>
                 <Trophy size={16} aria-hidden="true" /> İlerleme
               </Button>
             )}
@@ -338,25 +372,44 @@ export default function EtutApp() {
       {(actionError || directory.authError) && (
         <div className="etut-notice" role="alert">{actionError || directory.authError}</div>
       )}
-      {directory.error && (
+      {directory.error && !directory.accessDenied && (
         <div className="etut-notice" role="alert">
           {directory.error}
           <button type="button" onClick={() => { void directory.refresh(); }}>Tekrar dene</button>
         </div>
       )}
+      {directory.roomAccessNotice && !joinedRoom && !visibleProgressAccount && (
+        <p className="etut-notice" role="status">{directory.roomAccessNotice}</p>
+      )}
       {inviteToken && !directory.configured && (
         <div className="etut-notice" role="status">Bu daveti açmak için Supabase bağlantısı gerekli.</div>
       )}
-      {!profileBlocked && inviteToken && directory.account && !directory.invite && (
+      {salonAvailable && inviteToken && directory.account && !directory.invite && (
         <div className="etut-notice" role="status">Davet yükleniyor…</div>
       )}
-      {!profileBlocked && directory.invite && !directory.invite.invite && (
+      {salonAvailable && directory.invite && !directory.invite.invite && (
         <div className="etut-notice" role="alert">
           {directory.invite.error || "Bu davet bağlantısı geçersiz."}
           <button type="button" onClick={clearInvite}>Kapat</button>
         </div>
       )}
-      {profileBlocked ? (
+      {directory.accessDenied ? (
+        <main className="etut-main" aria-label="Salon erişimi">
+          <div className="etut-notice" role="alert">
+            {directory.error}
+            {directory.signInRequired ? (
+              <Button asChild variant="outline">
+                <Link href={accountPath("/giris", inviteToken)}>Giriş yap</Link>
+              </Button>
+            ) : (
+              <button type="button" onClick={() => {
+                void accountProfile.refresh();
+                void directory.refresh();
+              }}>Tekrar dene</button>
+            )}
+          </div>
+        </main>
+      ) : profileBlocked ? (
         profileState.status === "missing" ? (
           <ProfileCompletion key={directory.account?.id} onComplete={accountProfile.complete} />
         ) : (
@@ -371,11 +424,19 @@ export default function EtutApp() {
         )
       ) : joinedRoom ? (
         <>
-          {activeRoom?.inviteToken && <InviteLink token={activeRoom.inviteToken} />}
+          {directory.account && activeRoom?.visibility === "private" &&
+            activeRoom.ownerId === directory.account.id && activeRoom.inviteToken && (
+            <InviteLink
+              key={`invite:${directory.account.id}:${activeRoom.id}`}
+              token={activeRoom.inviteToken}
+              onRotate={() => directory.rotateRoomInvite(activeRoom)}
+            />
+          )}
           <StudyRoom
-            key={joinedRoom.id}
+            key={directory.account ? `${directory.account.id}:${joinedRoom.id}` : joinedRoom.id}
             room={joinedRoom}
             onLeave={leaveRoom}
+            onAccessLost={directory.onRoomAccessLost}
             leavePending={pending}
             shared={activeRoom && directory.account ? {
               accountId: directory.account.id,
@@ -386,8 +447,8 @@ export default function EtutApp() {
             seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
           />
         </>
-      ) : showingProgress ? (
-        <ProgressView onClose={() => setProgressAccount(null)} />
+      ) : visibleProgressAccount ? (
+        <ProgressView key={visibleProgressAccount} accountId={visibleProgressAccount} onClose={() => setProgressAccountRevision(null)} />
       ) : (
         <main className="etut-main">
           <header className="etut-heading">
@@ -396,6 +457,7 @@ export default function EtutApp() {
               <p>Bir sandalye seç ve etüde katıl.</p>
             </div>
             <div className="etut-overview">
+              {publicPages && <span className="etut-overview-scope">Bu sayfada</span>}
               <Badge variant="outline" className="etut-overview-metric"><span className="etut-status-dot" aria-hidden="true" /> <strong>{publicRooms.length}</strong> açık oda</Badge>
               <Badge variant="outline" className="etut-overview-metric"><Armchair size={15} aria-hidden="true" /> <strong>{openSeats}</strong> boş sandalye</Badge>
             </div>
@@ -420,7 +482,7 @@ export default function EtutApp() {
                     <div className="etut-aisle" aria-hidden="true"><span /></div>
                     {publicRooms.length === 0 && (
                       <p className="etut-empty" role="status">
-                        {emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready)}
+                        {publicEmptyMessage}
                       </p>
                     )}
                     {publicRooms.map((room, index) => (
@@ -440,7 +502,7 @@ export default function EtutApp() {
                 <div className="etut-room-list">
                   {publicRooms.length === 0 && (
                     <p className="etut-empty" role="status">
-                      {emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready)}
+                      {publicEmptyMessage}
                     </p>
                   )}
                   {publicRooms.map((room, index) => (
@@ -469,6 +531,7 @@ export default function EtutApp() {
                 ) : <span />}
                 <span className="etut-sample-note">{directory.configured ? "Ortak odalar" : "Prototip · Örnek odalar"}</span>
               </div>
+              {publicPages && <RoomPagination label="Açık oda sayfaları" navigation={publicNavigation} />}
             </Card>
 
             <aside className="etut-selection" aria-label="Seçilen oda">
@@ -489,21 +552,23 @@ export default function EtutApp() {
             </aside>
           </section>
 
-          {!!privateRooms.length && (
+          {(privateRooms.length > 0 || privatePages) && (
             <section className="etut-private" aria-labelledby="etut-private-heading">
               <h2 id="etut-private-heading"><LockKeyhole size={16} aria-hidden="true" /> {directory.configured ? "Özel odaların" : "Bu oturumdaki özel odaların"}</h2>
+              {!privateRooms.length && <p className="etut-private-empty" role="status">Bu sayfada özel oda yok.</p>}
               {privateRooms.map((room) => (
                 <button key={room.id} type="button" disabled={pending || getSeat(room) === null} onClick={() => enterRoom(room, getSeat(room))}>
                   {room.name}<ArrowRight size={17} aria-hidden="true" />
                 </button>
               ))}
+              {privatePages && <RoomPagination label="Özel oda sayfaları" navigation={privateNavigation} />}
             </section>
           )}
         </main>
       )}
 
-      {!profileBlocked && showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
-      {!profileBlocked && directory.invite?.invite && (
+      {salonAvailable && showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
+      {salonAvailable && directory.invite?.invite && (
         <InviteDialog invite={directory.invite.invite} onJoin={acceptInvite} onClose={clearInvite} />
       )}
     </div>
@@ -638,27 +703,106 @@ function Desk({ room, label, selected, seat, onSelect }: DeskProps) {
   );
 }
 
-function InviteLink({ token }: { token: string }) {
+function InviteLink({ token, onRotate }: { token: string; onRotate: () => Promise<void> }) {
+  const confirmationId = useId();
+  const actionLock = useRef(false);
+  const renewalButton = useRef<HTMLButtonElement>(null);
+  const [confirmationToken, setConfirmationToken] = useState<string | null>(null);
+  const [operation, setOperation] = useState<"copy" | "rotate" | null>(null);
   const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
   const url = new URL(salonPath(token), window.location.origin);
+  const confirming = confirmationToken === token;
+  const rotating = operation === "rotate";
+  const busy = operation !== null;
 
-  async function copyInvite() {
+  async function perform(action: "copy" | "rotate", run: () => Promise<void>) {
+    if (actionLock.current) return;
+    actionLock.current = true;
+    setOperation(action);
+    setStatus("");
+    setError("");
+
     try {
-      await navigator.clipboard.writeText(url.href);
-      setStatus("Davet bağlantısı kopyalandı.");
-    } catch {
-      setStatus("Bağlantıyı alandan seçerek kopyalayabilirsin.");
+      await run();
+    } finally {
+      actionLock.current = false;
+      setOperation(null);
     }
   }
 
+  async function copyInvite() {
+    await perform("copy", async () => {
+      try {
+        await navigator.clipboard.writeText(url.href);
+        setStatus("Davet bağlantısı kopyalandı.");
+      } catch {
+        setStatus("Bağlantıyı alandan seçerek kopyalayabilirsin.");
+      }
+    });
+  }
+
+  function rotateInvite() {
+    if (!confirming) return;
+    void perform("rotate", async () => {
+      try {
+        await onRotate();
+        setConfirmationToken(null);
+        setStatus("Davet bağlantısı yenilendi.");
+      } catch (reason) {
+        setError(errorMessage(reason, "Davet bağlantısı yenilenemedi. Tekrar dene."));
+      }
+    });
+  }
+
+  function cancelRenewal() {
+    setConfirmationToken(null);
+    setError("");
+    renewalButton.current?.focus({ preventScroll: true });
+  }
+
   return (
-    <details className="etut-invite-link">
+    <details className="etut-invite-link" onToggle={(event) => {
+      if (!event.currentTarget.open) setConfirmationToken(null);
+    }}>
       <summary><Link2 size={16} aria-hidden="true" /> Davet bağlantısı</summary>
-      <div>
-        <Input aria-label="Özel oda davet bağlantısı" value={url.href} readOnly onFocus={(event) => event.currentTarget.select()} />
-        <Button variant="outline" type="button" onClick={() => { void copyInvite(); }}>Kopyala</Button>
+      <div className="etut-invite-fields">
+        <Input
+          aria-label="Özel oda davet bağlantısı"
+          value={rotating ? "" : url.href}
+          readOnly
+          disabled={rotating}
+          onFocus={(event) => event.currentTarget.select()}
+        />
+        <Button variant="outline" type="button" disabled={busy} onClick={() => { void copyInvite(); }}>Kopyala</Button>
+        <Button
+          ref={renewalButton}
+          variant="outline"
+          type="button"
+          disabled={busy}
+          aria-expanded={confirming}
+          aria-controls={confirming ? confirmationId : undefined}
+          onClick={() => {
+            setError("");
+            setConfirmationToken(confirming ? null : token);
+          }}
+        >
+          <RefreshCw size={15} aria-hidden="true" /> Bağlantıyı yenile
+        </Button>
       </div>
-      {status && <p role="status">{status}</p>}
+      {confirming && (
+        <div className="etut-invite-confirmation" id={confirmationId} role="group" aria-label="Davet bağlantısını yenile">
+          <p id={`${confirmationId}-message`}>Yeni bağlantı oluşturulduğunda eski davet bağlantısı geçersiz olur.</p>
+          <div className="etut-invite-actions">
+            <Button type="button" disabled={busy} aria-describedby={`${confirmationId}-message`} onClick={rotateInvite}>
+              Yeni bağlantı oluştur
+            </Button>
+            <Button variant="ghost" type="button" disabled={busy} onClick={cancelRenewal}>Vazgeç</Button>
+          </div>
+        </div>
+      )}
+      {confirming && error && <p className="etut-invite-error" role="alert">{error}</p>}
+      <p className="etut-invite-status" role="status">{rotating ? "Davet bağlantısı yenileniyor…" : status}</p>
     </details>
   );
 }
