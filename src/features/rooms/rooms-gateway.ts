@@ -5,6 +5,7 @@ import { accountPath, salonPath } from '../auth/auth-navigation';
 import type { AdminMembers, AdminSummary, ModerationEvent } from '../admin/admin-model';
 import type { AccountProfile, ProfileInput } from '../auth/profile-model';
 import { getSupabaseConfig } from '../auth/supabase-config';
+import { AccountAccessDeniedError } from './access-error';
 import type { RoomInput } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
 import { actionPath } from './rooms-contract';
@@ -27,6 +28,8 @@ type RpcResult<Action extends EtutAction> = {
   data: EtutFunctions[Action]['Returns'] | null;
   error: { message: string } | null;
 };
+type AccountAction = 'etut_get_account_data' | 'etut_get_progress' | 'etut_set_goal';
+const accountDenials = new Set(['etut_auth_required', 'etut_member_banned', 'etut_email_unverified', 'etut_profile_required']);
 
 export type RoomsGateway = {
   getAccount(): Promise<Account | null>;
@@ -61,8 +64,8 @@ export type RoomsGateway = {
   selectTrack(roomId: string, trackId: string | null): Promise<void>;
   removeTrack(roomId: string, trackId: string): Promise<void>;
   subscribeSession(roomId: string, listener: () => void): () => void;
-  getProgress(): Promise<ProgressSummary>;
-  setGoal(targetMinutes: number): Promise<ProgressSummary>;
+  getProgress(expectedAccountId: string, signal?: AbortSignal): Promise<ProgressSummary>;
+  setGoal(expectedAccountId: string, targetMinutes: number, signal?: AbortSignal): Promise<ProgressSummary>;
   getRoundProgress(roomId: string, round: number): Promise<RoundProgress>;
   completeRound(roomId: string, round: number): Promise<RoundProgress>;
   reviewPeer(roomId: string, round: number, userId: string, tag: PeerTag): Promise<void>;
@@ -170,7 +173,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
 
   async function requireAccountSession(expectedAccountId: string) {
     const session = await currentSession();
-    if (!session || session.user?.id !== expectedAccountId) throw new Error(roomErrors.etut_auth_required);
+    if (!session || session.user?.id !== expectedAccountId) throw new AccountAccessDeniedError(roomErrors.etut_auth_required);
     return session;
   }
 
@@ -198,6 +201,22 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     const session = await currentSession();
     if (!session) return { data: null, error: { message: 'etut_auth_required' } };
     return requestRpc(action, session.access_token, args);
+  }
+
+  async function accountRpc<Action extends AccountAction>(
+    action: Action, accountId: string, args: RpcArguments<Action>, fallback: string, signal?: AbortSignal,
+  ) {
+    // Session storage may change before the cross-tab auth notification arrives.
+    signal?.throwIfAborted();
+    const session = await requireAccountSession(accountId);
+    signal?.throwIfAborted();
+    const { data, error } = await requestRpc(action, session.access_token, args, signal);
+    signal?.throwIfAborted();
+    if (error && accountDenials.has(error.message)) throw new AccountAccessDeniedError(roomErrors[error.message]);
+    const value = requireResult(data, error, fallback);
+    await requireAccountSession(accountId);
+    signal?.throwIfAborted();
+    return value;
   }
 
   function subscribeRoomChanges(listener: () => void, roomId?: string) {
@@ -228,16 +247,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     },
 
     async getAccountData(expectedAccountId, signal) {
-      // Shared session storage may change before the cross-tab auth notification arrives.
-      signal?.throwIfAborted();
-      const session = await requireAccountSession(expectedAccountId);
-      signal?.throwIfAborted();
-      const { data, error } = await requestRpc('etut_get_account_data', session.access_token, [], signal);
-      signal?.throwIfAborted();
-      const summary = requireResult(data, error, 'Kişisel veri özeti yüklenemedi. Tekrar dene.');
-      await requireAccountSession(expectedAccountId);
-      signal?.throwIfAborted();
-      return summary;
+      return accountRpc('etut_get_account_data', expectedAccountId, [], 'Kişisel veri özeti yüklenemedi. Tekrar dene.', signal);
     },
 
     subscribeAccount(listener) {
@@ -453,14 +463,12 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return subscribeRoomChanges(listener, roomId);
     },
 
-    async getProgress() {
-      const { data, error } = await rpc('etut_get_progress');
-      return requireResult(data, error, 'Çalışma özeti yüklenemedi. Tekrar dene.');
+    async getProgress(expectedAccountId, signal) {
+      return accountRpc('etut_get_progress', expectedAccountId, [], 'Çalışma özeti yüklenemedi. Tekrar dene.', signal);
     },
 
-    async setGoal(targetMinutes) {
-      const { data, error } = await rpc('etut_set_goal', { p_target_minutes: targetMinutes });
-      return requireResult(data, error, 'Çalışma hedefi kaydedilemedi. Tekrar dene.');
+    async setGoal(expectedAccountId, targetMinutes, signal) {
+      return accountRpc('etut_set_goal', expectedAccountId, [{ p_target_minutes: targetMinutes }], 'Çalışma hedefi kaydedilemedi. Tekrar dene.', signal);
     },
 
     async getRoundProgress(roomId, round) {
