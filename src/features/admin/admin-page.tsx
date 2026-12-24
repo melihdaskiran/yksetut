@@ -8,9 +8,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { accessError } from '../rooms/access-error';
+import { accessError, AdminAccessDeniedError } from '../rooms/access-error';
 import { getRoomsGateway } from '../rooms/rooms-gateway';
 import type { Account } from '../rooms/rooms-gateway';
+import { AdminChatReports } from './admin-chat-reports';
 import { cancelAdminTotp, enrollAdminTotp, getAdminMfaState, verifyAdminTotp } from './admin-mfa-gateway';
 import { AdminMfaPanel } from './admin-mfa-panel';
 import type { AdminMember, AdminMembers, AdminSummary, ModerationEvent } from './admin-model';
@@ -34,7 +35,7 @@ type DashboardData = {
   audit: ModerationEvent[];
 };
 
-function AdminDashboard() {
+function AdminDashboard({ onAccessDenied }: { onAccessDenied: (error: AdminAccessDeniedError) => void }) {
   const [query, setQuery] = useState<Query>({ search: '', offset: 0 });
   const [data, setData] = useState<DashboardData>();
   const [error, setError] = useState('');
@@ -42,18 +43,33 @@ function AdminDashboard() {
   const [updating, setUpdating] = useState(false);
   const version = useRef(0);
   const mutation = useRef(false);
+  const mounted = useRef(false);
   const current = data?.query === query ? data : undefined;
   const invalidate = useCallback(() => { version.current++; }, []);
 
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const checkAccess = useCallback(async <T,>(request: Promise<T>) => {
+    try {
+      return await request;
+    } catch (reason) {
+      if (mounted.current && reason instanceof AdminAccessDeniedError) onAccessDenied(reason);
+      throw reason;
+    }
+  }, [onAccessDenied]);
+
   const refresh = useCallback(async () => {
     const gateway = getRoomsGateway();
-    if (!gateway) return;
+    if (!gateway || !mounted.current) return;
     const read = ++version.current;
     try {
       const [summary, members, audit] = await Promise.all([
-        gateway.getAdminSummary(),
-        gateway.getAdminMembers(query.search, query.offset),
-        gateway.getModerationLog(),
+        checkAccess(gateway.getAdminSummary()),
+        checkAccess(gateway.getAdminMembers(query.search, query.offset)),
+        checkAccess(gateway.getModerationLog()),
       ]);
       if (read !== version.current) return;
       setData({ query, summary, members, audit });
@@ -64,7 +80,7 @@ function AdminDashboard() {
         setError(accessError(reason, 'Yönetim bilgileri yüklenemedi.'));
       }
     }
-  }, [query]);
+  }, [checkAccess, query]);
 
   useEffect(() => {
     const scheduled = window.setTimeout(() => { void refresh(); }, 0);
@@ -88,14 +104,17 @@ function AdminDashboard() {
     setNotice('');
     const banned = !member.bannedAt;
     try {
-      await gateway.setMemberBan(member.id, banned);
+      await checkAccess(gateway.setMemberBan(member.id, banned));
+      if (!mounted.current) return;
       setNotice(banned ? 'Üyenin ETÜT erişimi engellendi.' : 'Üyenin erişim engeli kaldırıldı.');
       await refresh();
     } catch (reason) {
-      setError(accessError(reason, 'Üye durumu güncellenemedi.'));
+      if (mounted.current && !(reason instanceof AdminAccessDeniedError)) {
+        setError(accessError(reason, 'Üye durumu güncellenemedi.'));
+      }
     } finally {
       mutation.current = false;
-      setUpdating(false);
+      if (mounted.current) setUpdating(false);
     }
   }
 
@@ -197,11 +216,12 @@ function AdminDashboard() {
           </section>
         </>
       )}
+      <AdminChatReports onAccessDenied={onAccessDenied} />
     </>
   );
 }
 
-type AdminAccess = Awaited<ReturnType<typeof getAdminMfaState>> | { status: 'denied' };
+type AdminAccess = Awaited<ReturnType<typeof getAdminMfaState>> | { status: 'denied' } | { status: 'revoked'; message: string };
 
 export function AdminPage() {
   const [account, setAccount] = useState<Account | null>();
@@ -210,6 +230,8 @@ export function AdminPage() {
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const accountId = account?.id;
+  const sameAccount = accountId && access?.accountId === accountId ? access : undefined;
+  const lostAccess = sameAccount?.state.status === 'revoked' ? sameAccount.state : undefined;
 
   useEffect(() => {
     const gateway = getRoomsGateway();
@@ -239,7 +261,7 @@ export function AdminPage() {
 
   useEffect(() => {
     const gateway = getRoomsGateway();
-    if (!accountId || !gateway) return;
+    if (!accountId || !gateway || lostAccess) return;
     let active = true;
     const checkAccess = async () => {
       const allowed = await gateway.isAdmin();
@@ -254,12 +276,24 @@ export function AdminPage() {
       if (active) setError(accessError(reason, 'Yetki kontrol edilemedi.'));
     });
     return () => { active = false; };
-  }, [accountId, attempt, revision]);
+  }, [accountId, attempt, lostAccess, revision]);
 
-  const sameAccount = accountId && access?.accountId === accountId ? access : undefined;
   // Returning from an authenticator app can re-emit the current session.
   const completingMfa = sameAccount?.state.status === 'challenge' || sameAccount?.state.status === 'missing';
   const current = sameAccount?.revision === revision || completingMfa ? sameAccount?.state : undefined;
+
+  const onAccessDenied = useCallback((reason: AdminAccessDeniedError) => {
+    setAccess(previous => previous && previous.accountId === accountId && previous.revision === revision &&
+      previous.state.status === 'verified'
+      ? { ...previous, state: { status: 'revoked', message: reason.message } }
+      : previous);
+  }, [accountId, revision]);
+
+  function retryAccess() {
+    setError('');
+    setAccess(undefined);
+    setAttempt(value => value + 1);
+  }
 
   async function verify(factorId: string, code: string) {
     await verifyAdminTotp(factorId, code);
@@ -270,15 +304,15 @@ export function AdminPage() {
     <div className="admin-shell">
       <main className="admin-wrap">
         <Button variant="ghost" className="admin-back" asChild><Link href="/salon"><ArrowLeft aria-hidden="true" /> Etüt salonu</Link></Button>
-        {error ? (
+        {lostAccess || error ? (
           <Card className="admin-access-card">
             <CardContent>
-              <p className="admin-error" role="alert">{error}</p>
-              <Button type="button" variant="secondary" onClick={() => { setError(''); setAttempt(value => value + 1); }}>Tekrar dene</Button>
+              <p className="admin-error" role="alert">{lostAccess?.message ?? error}</p>
+              <Button type="button" variant="secondary" onClick={retryAccess}>Tekrar dene</Button>
             </CardContent>
           </Card>
         ) : current?.status === 'verified' ? (
-          <AdminDashboard key={accountId} />
+          <AdminDashboard key={`${accountId}:${revision}`} onAccessDenied={onAccessDenied} />
         ) : current?.status === 'challenge' || current?.status === 'missing' ? (
           <AdminMfaPanel
             key={accountId}

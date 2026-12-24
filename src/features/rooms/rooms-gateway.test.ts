@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
+import type { ChatReport, ChatReports } from '../admin/admin-model';
 import type { ChatFeed, ProgressSummary, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
@@ -104,6 +105,103 @@ describe('Supabase room configuration', () => {
 });
 
 describe('Supabase room gateway', () => {
+  describe('administrator chat reports', () => {
+    const messageId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
+    const sentAt = '2026-12-08T12:00:00.123456+03:00';
+    const reviewedAt = '2026-12-08T12:01:00.654321+03:00';
+
+    it('preserves the full cursor from the report list when requesting the next page', async () => {
+      const gateway = await browserGateway();
+      const report: ChatReport = {
+        messageId,
+        message: 'Bildirilen mesaj',
+        sentAt,
+        roomName: 'Matematik etüdü',
+        senderLabel: 'Öğrenci 1234ABCD',
+        reporterCount: 2,
+        review: { decision: 'no_action', reviewedAt },
+      };
+      const firstPage: ChatReports = {
+        reports: [report],
+        nextCursor: { createdAt: sentAt, id: messageId },
+      };
+      const lastPage: ChatReports = { reports: [], nextCursor: null };
+      supabase.client.rpc.mockResolvedValueOnce({ data: firstPage, error: null })
+        .mockResolvedValueOnce({ data: lastPage, error: null });
+
+      const page = await gateway.listAdminChatReports('reviewed');
+      expect(page).toEqual(firstPage);
+      await expect(gateway.listAdminChatReports('reviewed', page.nextCursor)).resolves.toEqual(lastPage);
+      expect(supabase.client.rpc.mock.calls).toEqual([
+        ['etut_admin_list_chat_reports', {
+          p_status: 'reviewed',
+          p_before_created_at: null,
+          p_before_id: null,
+        }],
+        ['etut_admin_list_chat_reports', {
+          p_status: 'reviewed',
+          p_before_created_at: '2026-12-08T12:00:00.123456+03:00',
+          p_before_id: messageId,
+        }],
+      ]);
+    });
+
+    it.each(['violation', 'no_action'] as const)('forwards and returns the %s decision', async decision => {
+      const gateway = await browserGateway();
+      const review = { decision, reviewedAt };
+      supabase.client.rpc.mockResolvedValueOnce({ data: review, error: null });
+
+      await expect(gateway.reviewAdminChatReport(messageId, decision)).resolves.toEqual(review);
+      expect(supabase.client.rpc).toHaveBeenCalledExactlyOnceWith('etut_admin_review_chat_report', {
+        p_message_id: messageId,
+        p_decision: decision,
+      });
+    });
+
+    it('maps invalid cursors and report decisions to Turkish', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_report_cursor' } })
+        .mockResolvedValueOnce({ data: null, error: { message: 'etut_invalid_report_review' } });
+
+      await expect(gateway.listAdminChatReports('pending', { createdAt: sentAt, id: messageId }))
+        .rejects.toThrow('Bildirim sayfası açılamadı. Listeyi yenile.');
+      await expect(gateway.reviewAdminChatReport(messageId, 'violation'))
+        .rejects.toThrow('Bildirim kararını kontrol edip tekrar dene.');
+    });
+
+    it.each([
+      ['etut_auth_required', 'Devam etmek için giriş yap.'],
+      ['etut_admin_required', 'Bu işlem için yönetici yetkisi gerekiyor.'],
+      ['etut_admin_mfa_required', 'Yönetim panelini kullanmak için iki adımlı doğrulamayı tamamla.'],
+    ])('preserves the %s access denial from an admin action', async (code, message) => {
+      const gateway = await browserGateway();
+      const { AdminAccessDeniedError } = await import('./access-error');
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+      const result = gateway.reviewAdminChatReport(messageId, 'violation');
+      await expect(result).rejects.toBeInstanceOf(AdminAccessDeniedError);
+      await expect(result).rejects.toMatchObject({ code, message });
+    });
+
+    it('signals a missing session before making an admin request', async () => {
+      const gateway = await browserGateway();
+      supabase.client.auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: null });
+
+      await expect(gateway.getAdminSummary()).rejects.toMatchObject({ name: 'AdminAccessDeniedError', code: 'etut_auth_required' });
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('keeps protected member errors scoped to the attempted action', async () => {
+      const gateway = await browserGateway();
+      const { AdminAccessDeniedError } = await import('./access-error');
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_admin_protected' } });
+
+      const result = gateway.setMemberBan(messageId, true);
+      await expect(result).rejects.not.toBeInstanceOf(AdminAccessDeniedError);
+      await expect(result).rejects.toThrow('Yönetici hesapları engellenemez.');
+    });
+  });
+
   it('passes normalized playlist mutations and maps owner permission errors', async () => {
     const gateway = await browserGateway();
     const rpc = supabase.client.rpc;

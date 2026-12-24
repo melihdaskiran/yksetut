@@ -2,9 +2,13 @@ import { createClient } from '@supabase/supabase-js';
 import type { AuthError, SupabaseClient, User } from '@supabase/supabase-js';
 
 import { accountPath, salonPath } from '../auth/auth-navigation';
-import type { AdminMembers, AdminSummary, ModerationEvent } from '../admin/admin-model';
+import type {
+  AdminMembers, AdminSummary, ChatReportCursor, ChatReportDecision, ChatReportReview, ChatReports, ChatReportStatus,
+  ModerationEvent,
+} from '../admin/admin-model';
 import type { AccountProfile, ProfileInput } from '../auth/profile-model';
 import { getSupabaseConfig } from '../auth/supabase-config';
+import { AdminAccessDeniedError, isAdminAccessDeniedCode } from './access-error';
 import type { RoomInput } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
 import { actionPath } from './rooms-contract';
@@ -31,6 +35,8 @@ export type RoomsGateway = {
   getAdminMembers(search: string, offset: number): Promise<AdminMembers>;
   setMemberBan(userId: string, banned: boolean): Promise<void>;
   getModerationLog(): Promise<ModerationEvent[]>;
+  listAdminChatReports(status: ChatReportStatus, cursor?: ChatReportCursor | null): Promise<ChatReports>;
+  reviewAdminChatReport(messageId: string, decision: ChatReportDecision): Promise<ChatReportReview>;
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
   subscribeRecovery(listener: () => void): () => void;
   updatePassword(password: string): Promise<void>;
@@ -69,6 +75,8 @@ const roomErrors: Readonly<Record<string, string>> = {
   etut_admin_mfa_required: 'Yönetim panelini kullanmak için iki adımlı doğrulamayı tamamla.',
   etut_admin_protected: 'Yönetici hesapları engellenemez.',
   etut_admin_invalid_member: 'Üye bulunamadı.',
+  etut_invalid_report_review: 'Bildirim kararını kontrol edip tekrar dene.',
+  etut_invalid_report_cursor: 'Bildirim sayfası açılamadı. Listeyi yenile.',
   etut_auth_required: 'Devam etmek için giriş yap.',
   etut_invalid_room: 'Oda bilgilerini kontrol edip tekrar dene.',
   etut_invalid_seat: 'Bu sandalye bu odada bulunmuyor. Başka bir sandalye seç.',
@@ -156,6 +164,12 @@ function toRoomError(code: string, fallback: string): Error {
   return new Error(Object.hasOwn(roomErrors, code) ? roomErrors[code] : fallback);
 }
 
+function checkAdminAccess(action: EtutAction, code: string) {
+  if (action.startsWith('etut_admin_') && isAdminAccessDeniedCode(code)) {
+    throw new AdminAccessDeniedError(code, roomErrors[code]);
+  }
+}
+
 function requireResult<T>(data: T | null, error: { message: string } | null, fallback: string): T {
   checkRoomError(error, fallback);
   if (data === null) throw new Error(fallback);
@@ -169,7 +183,10 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     action: Action, ...args: EtutFunctions[Action]['Args'] extends never ? [] : [EtutFunctions[Action]['Args']]
   ): Promise<{ data: EtutFunctions[Action]['Returns'] | null; error: { message: string } | null }> {
     const { data: sessionData, error } = await client.auth.getSession();
-    if (error || !sessionData.session) return { data: null, error: { message: 'etut_auth_required' } };
+    if (error || !sessionData.session) {
+      checkAdminAccess(action, 'etut_auth_required');
+      return { data: null, error: { message: 'etut_auth_required' } };
+    }
 
     const result = await fetch(actionPath(action), {
       method: 'POST',
@@ -184,7 +201,9 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     if (!result.headers.get('content-type')?.startsWith('application/json')) {
       return { data: null, error: { message: 'etut_api_unavailable' } };
     }
-    return result.json() as Promise<{ data: EtutFunctions[Action]['Returns'] | null; error: { message: string } | null }>;
+    const payload = await result.json() as { data: EtutFunctions[Action]['Returns'] | null; error: { message: string } | null };
+    if (payload.error) checkAdminAccess(action, payload.error.message);
+    return payload;
   }
 
   function subscribeRoomChanges(listener: () => void, roomId?: string) {
@@ -283,6 +302,23 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     async getModerationLog() {
       const { data, error } = await rpc('etut_admin_log');
       return requireResult(data, error, 'İşlem geçmişi yüklenemedi.');
+    },
+
+    async listAdminChatReports(status, cursor = null) {
+      const { data, error } = await rpc('etut_admin_list_chat_reports', {
+        p_status: status,
+        p_before_created_at: cursor?.createdAt ?? null,
+        p_before_id: cursor?.id ?? null,
+      });
+      return requireResult(data, error, 'Sohbet bildirimleri yüklenemedi. Tekrar dene.');
+    },
+
+    async reviewAdminChatReport(messageId, decision) {
+      const { data, error } = await rpc('etut_admin_review_chat_report', {
+        p_message_id: messageId,
+        p_decision: decision,
+      });
+      return requireResult(data, error, 'Bildirim kararı kaydedilemedi. Tekrar dene.');
     },
 
     async requestPasswordReset(email, inviteToken) {
