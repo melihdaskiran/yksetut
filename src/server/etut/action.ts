@@ -4,8 +4,10 @@ import { createClient, isAuthApiError } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { isMissingAuthSession } from '@/features/auth/auth-session-error';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
-import type { AccountData, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
+import type { AccountData, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
 import { RequestBodyError, readJson } from './body';
+import { chatFeedResponse } from './chat-response';
+import { readRoomDirectory, roomInviteResponse } from './room-response';
 import { getAction, validators } from './validation';
 
 const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
@@ -32,8 +34,29 @@ const accountDataResponse = z.object({
   })).max(100),
 }) satisfies z.ZodType<AccountData>;
 
+const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
+  etut_get_account_data: accountDataResponse,
+  etut_get_chat: chatFeedResponse,
+  etut_get_invite: roomInviteResponse,
+};
+
 function reply(data: unknown, message: string | null = null, status = 200) {
   return Response.json({ data, error: message ? { message } : null }, { status, headers: securityHeaders });
+}
+
+function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | undefined) {
+  if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data && data.error === 'etut_password_rate_limited') {
+    return reply(null, data.error, 429);
+  }
+  if (action === 'etut_list_room_directory') {
+    const directory = readRoomDirectory(data, viewerId);
+    return directory ? reply(directory) : reply(null, 'etut_api_unavailable', 503);
+  }
+
+  const schema = responseSchemas[action];
+  if (!schema) return reply(data);
+  const result = schema.safeParse(data);
+  return result.success ? reply(result.data) : reply(null, 'etut_api_unavailable', 503);
 }
 
 function authFailure(error: unknown) {
@@ -102,12 +125,8 @@ export async function runAction(request: Request, segment: string): Promise<Resp
 
     const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
     if (!error) {
-      if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data && data.error === 'etut_password_rate_limited') {
-        return reply(null, data.error, 429);
-      }
-      if (action !== 'etut_get_account_data') return reply(data);
-      const accountData = accountDataResponse.safeParse(data);
-      return accountData.success ? reply(accountData.data) : reply(null, 'etut_api_unavailable', 503);
+      const viewerId = 'user' in auth.data ? auth.data.user?.id : undefined;
+      return replyToSuccess(action, data, viewerId);
     }
     const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
     if (rateLimited.has(code)) return reply(null, code, 429);
