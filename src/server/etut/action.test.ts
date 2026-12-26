@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AuthApiError, AuthInvalidJwtError, AuthRetryableFetchError, AuthSessionMissingError, AuthUnknownError } from '@supabase/supabase-js';
 import type { AdminMembers, AdminSummary, ChatReports, ChatReportReview, ModerationEvent } from '@/features/admin/admin-model';
-import type { AccountData, ChatFeed, ConnectedRoom, RoomDirectory, RoomInvite } from '@/features/rooms/rooms-contract';
+import { privacyNoticeVersion } from '@/features/auth/profile-model';
+import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoundProgress } from '@/features/rooms/rooms-contract';
 import { runAction } from './action';
 
 const db = vi.hoisted(() => ({
@@ -108,6 +109,19 @@ const populatedAccountData = {
   dailyGoalMinutes: 60,
   completedRounds: [completedRound],
 } satisfies AccountData;
+const studentProfile = { ...populatedAccountData.profile, acknowledgedAt: savedReview.reviewedAt };
+const completeProfileInput = { p_username: studentProfile.username, p_age: studentProfile.age, p_notice_version: privacyNoticeVersion };
+const progressEntry = { rank: 1, label: 'Öğrenci 0123ABCD', points: 20, isMe: false };
+const progressFeedback = { tag: 'helpful', count: 2 } as const;
+const progressSummary: ProgressSummary = {
+  targetMinutes: 60, todayMinutes: 0, weekStart: '2026-12-07', myRank: null, myPoints: 0,
+  leaderboard: [progressEntry], feedback: [progressFeedback],
+};
+const goalInput = { p_target_minutes: 90 };
+const updatedProgress = { ...progressSummary, targetMinutes: goalInput.p_target_minutes };
+const roundInput = { p_room_id: guestRoom.id, p_round: 1 };
+const progressPeer = { id: otherOwnerId, label: 'Öğrenci 4567ABCD', reviewed: false };
+const roundProgress: RoundProgress = { eligible: true, completed: true, minutes: 25, peers: [progressPeer] };
 
 function request(body = '{}', overrides?: HeadersInit, action = 'list-rooms') {
   return new Request(`${route}/${action}`, { method: 'POST', body, headers: { ...headers, ...overrides } });
@@ -371,6 +385,134 @@ it.each([
   expect(response.headers.get('cache-control')).toBe('private, no-store');
   expect(response.headers.get('vary')).toBe('Authorization');
   expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it.each([
+  { action: 'get-profile', rpc: 'etut_get_profile', input: {}, result: studentProfile },
+  { action: 'complete-profile', rpc: 'etut_complete_profile', input: completeProfileInput, result: studentProfile },
+])('returns only declared $action fields with the recorded acknowledgement timestamp', async ({ action, rpc, input, result }) => {
+  db.rpc.mockResolvedValueOnce({ data: { ...result, userId: viewerId, email: 'student@example.test' }, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: result, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith(rpc, input);
+});
+
+it('preserves a missing profile when reading an account that has not completed registration', async () => {
+  db.rpc.mockResolvedValueOnce({ data: null, error: null });
+
+  const response = await runAction(request('{}', undefined, 'get-profile'), 'get-profile');
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: null });
+});
+
+it.each([
+  { action: 'get-progress', rpc: 'etut_get_progress', input: {}, result: progressSummary },
+  { action: 'set-goal', rpc: 'etut_set_goal', input: goalInput, result: updatedProgress },
+])('projects $action, retaining the week date and nullable personal rank', async ({ action, rpc, input, result }) => {
+  db.rpc.mockResolvedValueOnce({
+    data: {
+      ...result,
+      userId: viewerId,
+      leaderboard: [{ ...progressEntry, userId: otherOwnerId, email: 'peer@example.test' }],
+      feedback: [{ ...progressFeedback, reviewerId: otherOwnerId }],
+    },
+    error: null,
+  });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: result, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith(rpc, input);
+});
+
+it.each([
+  { action: 'get-round-progress', rpc: 'etut_get_round_progress' },
+  { action: 'complete-round', rpc: 'etut_complete_round' },
+])('projects $action, preserving the peer selector and removing unrelated account fields', async ({ action, rpc }) => {
+  db.rpc.mockResolvedValueOnce({
+    data: { ...roundProgress, userId: viewerId, peers: [{ ...progressPeer, username: 'other_student' }] },
+    error: null,
+  });
+
+  const response = await runAction(request(JSON.stringify(roundInput), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: roundProgress, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith(rpc, roundInput);
+});
+
+it('preserves an ineligible round with no credited minutes or peers', async () => {
+  const result: RoundProgress = { eligible: false, completed: false, minutes: 0, peers: [] };
+  db.rpc.mockResolvedValueOnce({ data: result, error: null });
+
+  const response = await runAction(request(JSON.stringify(roundInput), undefined, 'get-round-progress'), 'get-round-progress');
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ data: result, error: null });
+});
+
+it.each([
+  { action: 'complete-profile', input: completeProfileInput, value: null, caseName: 'missing saved profile' },
+  {
+    action: 'get-progress', input: {}, caseName: 'identifying leader label',
+    value: { ...progressSummary, leaderboard: [{ ...progressEntry, label: 'peer@example.test' }] },
+  },
+  {
+    action: 'get-round-progress', input: roundInput, caseName: 'invalid peer review flag',
+    value: { ...roundProgress, peers: [{ ...progressPeer, reviewed: 'false' }] },
+  },
+  {
+    action: 'get-round-progress', input: roundInput, caseName: 'peers before completion',
+    value: { ...roundProgress, completed: false },
+  },
+  {
+    action: 'complete-round', input: roundInput, caseName: 'completion without recorded credit',
+    value: { ...roundProgress, completed: false, peers: [] },
+  },
+])('withholds the student result for $caseName', async ({ action, input, value }) => {
+  db.rpc.mockResolvedValueOnce({ data: value, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it.each([
+  { action: 'get-profile', input: {}, code: 'etut_email_unverified', status: 403 },
+  { action: 'get-progress', input: {}, code: 'etut_profile_required', status: 403 },
+  { action: 'get-round-progress', input: roundInput, code: 'etut_room_not_found', status: 400 },
+])('keeps the database access decision for $action', async ({ action, input, code, status }) => {
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(status);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: code } });
+});
+
+it('acknowledges successful peer feedback without forwarding an unexpected database result', async () => {
+  const input = { ...roundInput, p_user_id: otherOwnerId, p_tag: 'helpful' };
+  db.rpc.mockResolvedValueOnce({ data: { peer: progressPeer }, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, 'review-peer'), 'review-peer');
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_review_peer', input);
 });
 
 it('checks role before delivering any member data', async () => {

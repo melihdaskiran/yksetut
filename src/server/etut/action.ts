@@ -3,6 +3,7 @@ import 'server-only';
 import { createClient, isAuthApiError } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { isMissingAuthSession } from '@/features/auth/auth-session-error';
+import type { AccountProfile } from '@/features/auth/profile-model';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
 import type { AccountData, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
 import {
@@ -10,6 +11,7 @@ import {
 } from './admin-response';
 import { RequestBodyError, readJson } from './body';
 import { chatFeedResponse } from './chat-response';
+import { progressSummaryResponse, roundProgressResponse } from './progress-response';
 import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse } from './room-response';
 import { getAction, validators } from './validation';
 
@@ -20,16 +22,19 @@ const forbidden = new Set([
 ]);
 const rateLimited = new Set(['etut_room_creation_rate_limited', 'etut_chat_rate_limited']);
 const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+const emptyWriteResponse = z.unknown().transform(() => null);
+
+const profileResponse = z.object({
+  username: z.string().regex(/^[a-z0-9_]{3,24}$/),
+  age: z.int().min(1).max(120),
+  noticeVersion: z.string().min(1),
+  acknowledgedAt: z.iso.datetime({ offset: true }),
+}) satisfies z.ZodType<AccountProfile>;
 
 const accountDataResponse = z.object({
   email: z.string(),
   createdAt: z.string(),
-  profile: z.object({
-    username: z.string(),
-    age: z.int().min(1).max(120),
-    noticeVersion: z.string(),
-    acknowledgedAt: z.string(),
-  }).nullable(),
+  profile: profileResponse.nullable(),
   dailyGoalMinutes: z.int().min(5).max(600).nullable(),
   completedRounds: z.array(z.object({
     focusEndedAt: z.string(),
@@ -42,12 +47,19 @@ const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
   etut_admin_log: adminModerationLogResponse,
   etut_admin_members: adminMembersResponse,
   etut_admin_review_chat_report: adminChatReportReviewResponse,
-  etut_admin_set_ban: z.unknown().transform(() => null),
+  etut_admin_set_ban: emptyWriteResponse,
   etut_admin_summary: adminSummaryResponse,
+  etut_complete_profile: profileResponse,
+  etut_complete_round: roundProgressResponse.refine(round => round.completed),
   etut_get_account_data: accountDataResponse,
   etut_get_chat: chatFeedResponse,
   etut_get_invite: roomInviteResponse,
+  etut_get_profile: profileResponse.nullable(),
+  etut_get_progress: progressSummaryResponse,
+  etut_get_round_progress: roundProgressResponse,
   etut_is_admin: z.boolean(),
+  etut_review_peer: emptyWriteResponse,
+  etut_set_goal: progressSummaryResponse,
 };
 
 function reply(data: unknown, message: string | null = null, status = 200) {
