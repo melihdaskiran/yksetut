@@ -3,9 +3,16 @@ import 'server-only';
 import { createClient, isAuthApiError } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { isMissingAuthSession } from '@/features/auth/auth-session-error';
+import type { AccountProfile } from '@/features/auth/profile-model';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
-import type { AccountData, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
+import type { AccountData, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
+import {
+  adminChatReportReviewResponse, adminChatReportsResponse, adminMembersResponse, adminModerationLogResponse, adminSummaryResponse,
+} from './admin-response';
 import { RequestBodyError, readJson } from './body';
+import { chatFeedResponse } from './chat-response';
+import { progressSummaryResponse, roundProgressResponse } from './progress-response';
+import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse } from './room-response';
 import { getAction, validators } from './validation';
 
 const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
@@ -15,16 +22,19 @@ const forbidden = new Set([
 ]);
 const rateLimited = new Set(['etut_room_creation_rate_limited', 'etut_chat_rate_limited']);
 const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+const emptyWriteResponse = z.unknown().transform(() => null);
+
+const profileResponse = z.object({
+  username: z.string().regex(/^[a-z0-9_]{3,24}$/),
+  age: z.int().min(1).max(120),
+  noticeVersion: z.string().min(1),
+  acknowledgedAt: z.iso.datetime({ offset: true }),
+}) satisfies z.ZodType<AccountProfile>;
 
 const accountDataResponse = z.object({
   email: z.string(),
   createdAt: z.string(),
-  profile: z.object({
-    username: z.string(),
-    age: z.int().min(1).max(120),
-    noticeVersion: z.string(),
-    acknowledgedAt: z.string(),
-  }).nullable(),
+  profile: profileResponse.nullable(),
   dailyGoalMinutes: z.int().min(5).max(600).nullable(),
   completedRounds: z.array(z.object({
     focusEndedAt: z.string(),
@@ -32,8 +42,49 @@ const accountDataResponse = z.object({
   })).max(100),
 }) satisfies z.ZodType<AccountData>;
 
+const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
+  etut_admin_list_chat_reports: adminChatReportsResponse,
+  etut_admin_log: adminModerationLogResponse,
+  etut_admin_members: adminMembersResponse,
+  etut_admin_review_chat_report: adminChatReportReviewResponse,
+  etut_admin_set_ban: emptyWriteResponse,
+  etut_admin_summary: adminSummaryResponse,
+  etut_complete_profile: profileResponse,
+  etut_complete_round: roundProgressResponse.refine(round => round.completed),
+  etut_get_account_data: accountDataResponse,
+  etut_get_chat: chatFeedResponse,
+  etut_get_invite: roomInviteResponse,
+  etut_get_profile: profileResponse.nullable(),
+  etut_get_progress: progressSummaryResponse,
+  etut_get_round_progress: roundProgressResponse,
+  etut_is_admin: z.boolean(),
+  etut_review_peer: emptyWriteResponse,
+  etut_set_goal: progressSummaryResponse,
+};
+
 function reply(data: unknown, message: string | null = null, status = 200) {
   return Response.json({ data, error: message ? { message } : null }, { status, headers: securityHeaders });
+}
+
+function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | undefined) {
+  if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data) {
+    if (data.error === 'etut_password_rate_limited') return reply(null, data.error, 429);
+    if (data.error === 'etut_bad_password') return reply({ error: data.error });
+  }
+  if (action === 'etut_list_room_directory' || action === 'etut_list_rooms') {
+    const rooms = action === 'etut_list_room_directory' ? readRoomDirectory(data, viewerId) : readLegacyRooms(data, viewerId);
+    return rooms ? reply(rooms) : reply(null, 'etut_api_unavailable', 503);
+  }
+  if (action === 'etut_create_room' || action === 'etut_join_room') {
+    const room = readRoomForViewer(data, viewerId);
+    if (!room || (action === 'etut_create_room' && room.ownerId !== viewerId)) return reply(null, 'etut_api_unavailable', 503);
+    return reply(room);
+  }
+
+  const schema = responseSchemas[action];
+  if (!schema) return reply(data);
+  const result = schema.safeParse(data);
+  return result.success ? reply(result.data) : reply(null, 'etut_api_unavailable', 503);
 }
 
 function authFailure(error: unknown) {
@@ -102,12 +153,8 @@ export async function runAction(request: Request, segment: string): Promise<Resp
 
     const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
     if (!error) {
-      if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data && data.error === 'etut_password_rate_limited') {
-        return reply(null, data.error, 429);
-      }
-      if (action !== 'etut_get_account_data') return reply(data);
-      const accountData = accountDataResponse.safeParse(data);
-      return accountData.success ? reply(accountData.data) : reply(null, 'etut_api_unavailable', 503);
+      const viewerId = 'user' in auth.data ? auth.data.user?.id : undefined;
+      return replyToSuccess(action, data, viewerId);
     }
     const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
     if (rateLimited.has(code)) return reply(null, code, 429);

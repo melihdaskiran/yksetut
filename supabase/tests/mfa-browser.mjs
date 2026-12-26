@@ -494,10 +494,32 @@ async function verifyMfa() {
     let summary = await adminAction('summary', {}, elevatedToken, 200);
     assert.ok(summary?.members >= 2 && summary.bannedMembers === 0);
     for (const banned of [true, false]) {
-      await adminAction('set-ban', { p_user_id: learnerId, p_banned: banned }, elevatedToken, 200);
+      const result = await adminAction('set-ban', { p_user_id: learnerId, p_banned: banned }, elevatedToken, 200);
+      assert.ok(result === null, 'A successful access change returns no member details');
       summary = await adminAction('summary', {}, elevatedToken, 200);
       assert.equal(summary.bannedMembers, Number(banned));
     }
+
+    const audit = await adminAction('log', {}, elevatedToken, 200);
+    assert.ok(Array.isArray(audit), 'The moderation audit is a list');
+    const events = audit.filter(event => event?.member === learnerEmail);
+    assert.equal(events.length, 2, 'The moderation audit includes both access changes for the fixture member');
+    assert.ok(events[0].banned === false && events[1].banned === true && events[0].id > events[1].id,
+      'The audit lists the latest access change first');
+    assert.ok(events.every(event => event.admin === adminEmail && Number.isSafeInteger(event.id) && Number.isFinite(Date.parse(event.occurredAt))),
+      'Audit entries record the authorized administrator, identifier and timestamp');
+    assert.ok(events.every(event => Object.keys(event).sort().join(',') === 'admin,banned,id,member,occurredAt'),
+      'Audit entries contain only the panel fields');
+
+    const memberPage = await adminAction('members', { p_search: learnerEmail, p_offset: 0 }, elevatedToken, 200);
+    assert.ok(memberPage?.total === 1 && memberPage.members?.length === 1, 'Member search returns one fixture match');
+    const member = memberPage?.members?.[0];
+    assert.ok(member?.id === learnerId && member.email === learnerEmail && member.username === 'mfa_learner',
+      'The authorized member panel receives the matching fixture identity');
+    assert.ok(member.verified === true && member.bannedAt === null && member.isAdmin === false && Number.isFinite(Date.parse(member.createdAt)),
+      'The authorized member panel shows the restored access state and timestamp');
+    assert.ok(Object.keys(member).sort().join(',') === 'bannedAt,createdAt,email,id,isAdmin,username,verified',
+      'The member response contains only the panel fields');
     await verifyChatReview(admin, elevatedToken);
 
     const freshContext = await browser.newContext({ viewport: { width: 390, height: 844 } });

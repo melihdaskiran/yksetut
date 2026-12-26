@@ -165,7 +165,11 @@ function AdminDashboard({ accountId, onAccessDenied }: { accountId: string; onAc
                               {member.bannedAt ? 'Engelli' : member.verified ? 'Doğrulandı' : 'Onay bekliyor'}
                             </Badge>
                           </td>
-                          <td><time dateTime={member.createdAt}>{dateFormat.format(new Date(member.createdAt))}</time></td>
+                          <td>
+                            {member.createdAt ? (
+                              <time dateTime={member.createdAt}>{dateFormat.format(new Date(member.createdAt))}</time>
+                            ) : 'Tarih bilgisi yok'}
+                          </td>
                           <td>{member.isAdmin ? <Badge variant="outline">Yönetici</Badge> : (
                             <Button
                               variant={member.bannedAt ? 'secondary' : 'destructive'}
