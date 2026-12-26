@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AuthApiError, AuthInvalidJwtError, AuthRetryableFetchError, AuthSessionMissingError, AuthUnknownError } from '@supabase/supabase-js';
+import type { ChatReports, ChatReportReview } from '@/features/admin/admin-model';
 import type { AccountData, ChatFeed, ConnectedRoom, RoomDirectory, RoomInvite } from '@/features/rooms/rooms-contract';
 import { runAction } from './action';
 
@@ -60,6 +61,20 @@ const chatMessage: ChatFeed['messages'][number] = {
   body: 'Mola notu ☕', createdAt: directoryCursor.createdAt,
 };
 const blockedUser = { id: '00000000-0000-4000-8000-000000000031', label: 'Öğrenci 4567ABCD' };
+const seatedOwnRoom: ConnectedRoom = { ...ownRoom, participants: 1, occupiedSeats: [1], mySeat: 1 };
+const createInput = {
+  p_name: ownRoom.name, p_subject: ownRoom.subject, p_capacity: 4, p_visibility: 'private',
+  p_work_minutes: 25, p_break_minutes: 5, p_password: 'sample password',
+};
+const joinInput = { p_room_id: null, p_seat: null, p_invite_token: 'c'.repeat(48), p_password: 'sample password' };
+const reportListInput = { p_status: 'reviewed', p_before_created_at: null, p_before_id: null };
+const reportReviewInput = { p_message_id: chatMessage.id, p_decision: 'no_action' };
+const savedReview: ChatReportReview = { decision: 'violation', reviewedAt: '2026-12-08T06:31:44.102030+03:00' };
+const report: ChatReports['reports'][number] = {
+  messageId: chatMessage.id, message: chatMessage.body, sentAt: chatMessage.createdAt, roomName: guestRoom.name,
+  senderLabel: chatMessage.senderLabel, reporterCount: 2, review: savedReview,
+};
+const reportCursor = { createdAt: report.sentAt, id: report.messageId };
 const accountDataAction = 'get-account-data';
 const completedRound = { focusEndedAt: '2026-12-09T10:25:00+00:00', creditedMinutes: 25 };
 const populatedAccountData = {
@@ -404,15 +419,131 @@ it('keeps report text behind MFA and private uncached API responses', async () =
   expect(db.rpc).toHaveBeenLastCalledWith('etut_admin_list_chat_reports', JSON.parse(body));
 });
 
-it('returns uncached room data and withholds database error details', async () => {
-  db.rpc.mockResolvedValueOnce({ data: [{ id: 'room-1' }], error: null });
-  const response = await runAction(request(), 'list-rooms');
-  expect(response.headers.get('cache-control')).toBe('private, no-store');
-  expect(await response.json()).toEqual({ data: [{ id: 'room-1' }], error: null });
+it('projects moderation reports without identifying metadata and preserves cursor precision', async () => {
+  const action = 'admin-list-chat-reports';
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null }).mockResolvedValueOnce({
+    data: {
+      reports: [{
+        ...report,
+        senderEmail: 'sender@example.test',
+        reporterEmails: ['reporter@example.test'],
+        review: { ...savedReview, reviewerId: viewerId },
+      }],
+      nextCursor: { ...reportCursor, internalNotes: 'sample notes' },
+      debug: 'sample diagnostic',
+    },
+    error: null,
+  });
 
+  const response = await runAction(request(JSON.stringify(reportListInput), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({ data: { reports: [report], nextCursor: reportCursor }, error: null });
+  expect(db.rpc).toHaveBeenNthCalledWith(1, 'etut_is_admin');
+  expect(db.rpc).toHaveBeenNthCalledWith(2, 'etut_admin_list_chat_reports', reportListInput);
+});
+
+it('returns only the saved review decision and timestamp', async () => {
+  const action = 'admin-review-chat-report';
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null })
+    .mockResolvedValueOnce({ data: { ...savedReview, reviewerId: viewerId, messageId: report.messageId }, error: null });
+
+  const response = await runAction(request(JSON.stringify(reportReviewInput), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: savedReview, error: null });
+  expect(db.rpc).toHaveBeenNthCalledWith(2, 'etut_admin_review_chat_report', reportReviewInput);
+});
+
+it.each([
+  { allowed: false, level: 'aal2', code: 'etut_admin_required' },
+  { allowed: true, level: 'aal1', code: 'etut_admin_mfa_required' },
+])('keeps moderation decisions behind administrator access and MFA ($code)', async ({ allowed, level, code }) => {
+  const action = 'admin-review-chat-report';
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: level }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: allowed, error: null });
+
+  const response = await runAction(request(JSON.stringify(reportReviewInput), undefined, action), action);
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ data: null, error: { message: code } });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
+});
+
+it.each([
+  { action: 'admin-list-chat-reports', input: reportListInput, value: { reports: [{ ...report, senderLabel: 'sender@example.test' }], nextCursor: null } },
+  { action: 'admin-review-chat-report', input: reportReviewInput, value: { ...savedReview, reviewedAt: 'yesterday' } },
+])('withholds invalid moderation data from $action', async ({ action, input, value }) => {
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null }).mockResolvedValueOnce({ data: value, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it('projects room list entries while preserving access to owned and joined private rooms', async () => {
+  db.rpc.mockResolvedValueOnce({
+    data: [
+      { ...publicRoom, inviteToken: 'b'.repeat(48), ownerEmail: 'owner@example.test' },
+      { ...ownRoom, passwordHash: 'sample verifier' },
+      { ...guestRoom, inviteToken: 'c'.repeat(48), memberEmails: ['member@example.test'] },
+    ],
+    error: null,
+  });
+  const response = await runAction(request(), 'list-rooms');
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({ data: [publicRoom, ownRoom, guestRoom], error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_list_rooms', {});
+});
+
+it('withholds database error details on list requests', async () => {
   db.rpc.mockResolvedValueOnce({ data: null, error: { message: 'relation public.internal_account_table is unavailable' } });
   const failed = await runAction(request(), 'list-rooms');
   expect(await failed.json()).toEqual({ data: null, error: { message: 'etut_request_failed' } });
+});
+
+it.each([
+  { action: 'create-room', input: createInput, room: seatedOwnRoom },
+  { action: 'join-room', input: joinInput, room: guestRoom },
+])('returns only the verified participant’s room fields after $action', async ({ action, input, room }) => {
+  db.rpc.mockResolvedValueOnce({
+    data: { ...room, inviteToken: room.inviteToken ?? 'c'.repeat(48), passwordHash: 'sample verifier', ownerEmail: 'owner@example.test' },
+    error: null,
+  });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: room, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith(action === 'create-room' ? 'etut_create_room' : 'etut_join_room', input);
+});
+
+it.each([
+  { action: 'create-room', input: createInput, value: { ...seatedOwnRoom, capacity: '4' } },
+  { action: 'create-room', input: createInput, value: { ...seatedOwnRoom, ownerId: otherOwnerId } },
+  { action: 'join-room', input: joinInput, value: { ...guestRoom, mySeat: null } },
+  { action: 'list-rooms', input: {}, value: [{ ...guestRoom, mySeat: null }] },
+])('withholds an invalid protected room response from $action', async ({ action, input, value }) => {
+  db.rpc.mockResolvedValueOnce({ data: value, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
 });
 
 it('returns 429 when the room creation quota is exhausted', async () => {

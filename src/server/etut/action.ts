@@ -5,9 +5,10 @@ import { z } from 'zod';
 import { isMissingAuthSession } from '@/features/auth/auth-session-error';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
 import type { AccountData, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
+import { adminChatReportReviewResponse, adminChatReportsResponse } from './admin-response';
 import { RequestBodyError, readJson } from './body';
 import { chatFeedResponse } from './chat-response';
-import { readRoomDirectory, roomInviteResponse } from './room-response';
+import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse } from './room-response';
 import { getAction, validators } from './validation';
 
 const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
@@ -35,6 +36,8 @@ const accountDataResponse = z.object({
 }) satisfies z.ZodType<AccountData>;
 
 const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
+  etut_admin_list_chat_reports: adminChatReportsResponse,
+  etut_admin_review_chat_report: adminChatReportReviewResponse,
   etut_get_account_data: accountDataResponse,
   etut_get_chat: chatFeedResponse,
   etut_get_invite: roomInviteResponse,
@@ -45,12 +48,18 @@ function reply(data: unknown, message: string | null = null, status = 200) {
 }
 
 function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | undefined) {
-  if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data && data.error === 'etut_password_rate_limited') {
-    return reply(null, data.error, 429);
+  if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data) {
+    if (data.error === 'etut_password_rate_limited') return reply(null, data.error, 429);
+    if (data.error === 'etut_bad_password') return reply({ error: data.error });
   }
-  if (action === 'etut_list_room_directory') {
-    const directory = readRoomDirectory(data, viewerId);
-    return directory ? reply(directory) : reply(null, 'etut_api_unavailable', 503);
+  if (action === 'etut_list_room_directory' || action === 'etut_list_rooms') {
+    const rooms = action === 'etut_list_room_directory' ? readRoomDirectory(data, viewerId) : readLegacyRooms(data, viewerId);
+    return rooms ? reply(rooms) : reply(null, 'etut_api_unavailable', 503);
+  }
+  if (action === 'etut_create_room' || action === 'etut_join_room') {
+    const room = readRoomForViewer(data, viewerId);
+    if (!room || (action === 'etut_create_room' && room.ownerId !== viewerId)) return reply(null, 'etut_api_unavailable', 503);
+    return reply(room);
   }
 
   const schema = responseSchemas[action];
