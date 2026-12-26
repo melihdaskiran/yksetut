@@ -11,7 +11,7 @@ export type AdminMember = {
   id: string;
   email: string | null;
   username: string | null;
-  createdAt: string;
+  createdAt: string | null;
   verified: boolean;
   bannedAt: string | null;
   isAdmin: boolean;

@@ -5,7 +5,9 @@ import { z } from 'zod';
 import { isMissingAuthSession } from '@/features/auth/auth-session-error';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
 import type { AccountData, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
-import { adminChatReportReviewResponse, adminChatReportsResponse } from './admin-response';
+import {
+  adminChatReportReviewResponse, adminChatReportsResponse, adminMembersResponse, adminModerationLogResponse, adminSummaryResponse,
+} from './admin-response';
 import { RequestBodyError, readJson } from './body';
 import { chatFeedResponse } from './chat-response';
 import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse } from './room-response';
@@ -37,10 +39,15 @@ const accountDataResponse = z.object({
 
 const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
   etut_admin_list_chat_reports: adminChatReportsResponse,
+  etut_admin_log: adminModerationLogResponse,
+  etut_admin_members: adminMembersResponse,
   etut_admin_review_chat_report: adminChatReportReviewResponse,
+  etut_admin_set_ban: z.unknown().transform(() => null),
+  etut_admin_summary: adminSummaryResponse,
   etut_get_account_data: accountDataResponse,
   etut_get_chat: chatFeedResponse,
   etut_get_invite: roomInviteResponse,
+  etut_is_admin: z.boolean(),
 };
 
 function reply(data: unknown, message: string | null = null, status = 200) {

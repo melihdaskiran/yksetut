@@ -1,9 +1,40 @@
 import { z } from 'zod';
-import type { ChatReportReview, ChatReports } from '@/features/admin/admin-model';
+import type { AdminMembers, AdminSummary, ChatReportReview, ChatReports, ModerationEvent } from '@/features/admin/admin-model';
 import { chatMessageBody, chatStudentLabel } from './chat-response';
 
 const timestamp = z.iso.datetime({ offset: true });
 const id = z.guid();
+const count = z.int().nonnegative();
+
+export const adminSummaryResponse = z.object({
+  members: count,
+  verifiedMembers: count,
+  bannedMembers: count,
+  rooms: count,
+  occupiedSeats: count,
+  reports: count,
+}) satisfies z.ZodType<AdminSummary>;
+
+export const adminMembersResponse = z.object({
+  total: count,
+  members: z.array(z.object({
+    id,
+    email: z.string().nullable(),
+    username: z.string().nullable(),
+    createdAt: timestamp.nullable(),
+    verified: z.boolean(),
+    bannedAt: timestamp.nullable(),
+    isAdmin: z.boolean(),
+  })).max(25),
+}) satisfies z.ZodType<AdminMembers>;
+
+export const adminModerationLogResponse = z.array(z.object({
+  id: z.int().positive(),
+  admin: z.string().nullable(),
+  member: z.string().nullable(),
+  banned: z.boolean(),
+  occurredAt: timestamp,
+})).max(20) satisfies z.ZodType<ModerationEvent[]>;
 
 export const adminChatReportReviewResponse = z.object({
   decision: z.enum(['violation', 'no_action']),

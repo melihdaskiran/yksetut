@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AuthApiError, AuthInvalidJwtError, AuthRetryableFetchError, AuthSessionMissingError, AuthUnknownError } from '@supabase/supabase-js';
-import type { ChatReports, ChatReportReview } from '@/features/admin/admin-model';
+import type { AdminMembers, AdminSummary, ChatReports, ChatReportReview, ModerationEvent } from '@/features/admin/admin-model';
 import type { AccountData, ChatFeed, ConnectedRoom, RoomDirectory, RoomInvite } from '@/features/rooms/rooms-contract';
 import { runAction } from './action';
 
@@ -75,6 +75,25 @@ const report: ChatReports['reports'][number] = {
   senderLabel: chatMessage.senderLabel, reporterCount: 2, review: savedReview,
 };
 const reportCursor = { createdAt: report.sentAt, id: report.messageId };
+const memberListInput = { p_search: '', p_offset: 25 };
+const adminSummary: AdminSummary = { members: 32, verifiedMembers: 27, bannedMembers: 1, rooms: 4, occupiedSeats: 2, reports: 0 };
+const adminMembers: AdminMembers = {
+  total: 32,
+  members: [
+    {
+      id: otherOwnerId, email: null, username: null, createdAt: null,
+      verified: false, bannedAt: null, isAdmin: false,
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000032', email: 'member@example.test', username: 'ogrenci', createdAt: directoryCursor.createdAt,
+      verified: true, bannedAt: savedReview.reviewedAt, isAdmin: false,
+    },
+  ],
+};
+const moderationEvent: ModerationEvent = {
+  id: 31, admin: null, member: 'member@example.test', banned: true, occurredAt: savedReview.reviewedAt,
+};
+const secondModerationEvent: ModerationEvent = { ...moderationEvent, id: 30, admin: 'admin@example.test', member: null };
 const accountDataAction = 'get-account-data';
 const completedRound = { focusEndedAt: '2026-12-09T10:25:00+00:00', creditedMinutes: 25 };
 const populatedAccountData = {
@@ -393,6 +412,97 @@ it('runs an elevated admin request and respects updated database access', async 
   const response = await runAction(request(), 'admin-summary');
   expect(response.status).toBe(403);
   expect(db.rpc).toHaveBeenNthCalledWith(2, 'etut_admin_summary', {});
+});
+
+it.each([
+  {
+    action: 'admin-summary', rpc: 'etut_admin_summary', input: {}, expected: adminSummary,
+    value: { ...adminSummary, memberEmails: ['member@example.test'] },
+  },
+  {
+    action: 'admin-members', rpc: 'etut_admin_members', input: memberListInput, expected: adminMembers,
+    value: {
+      ...adminMembers,
+      members: adminMembers.members.map(member => ({ ...member, phone: '+0000000000', loginMetadata: { provider: 'sample' } })),
+      internalNotes: 'sample notes',
+    },
+  },
+  {
+    action: 'admin-log', rpc: 'etut_admin_log', input: {}, expected: [moderationEvent, secondModerationEvent],
+    value: [{ ...moderationEvent, adminId: viewerId, memberId: otherOwnerId }, secondModerationEvent],
+  },
+])('projects only the documented fields of $action after administrator and MFA checks', async ({ action, rpc, input, value, expected }) => {
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null }).mockResolvedValueOnce({ data: value, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({ data: expected, error: null });
+  expect(db.rpc).toHaveBeenNthCalledWith(1, 'etut_is_admin');
+  expect(db.rpc).toHaveBeenNthCalledWith(2, rpc, input);
+});
+
+it.each([
+  { action: 'admin-summary', input: {}, value: { ...adminSummary, members: -1 } },
+  { action: 'admin-members', input: memberListInput, value: { ...adminMembers, members: [{ ...adminMembers.members[0], createdAt: 'yesterday' }] } },
+  { action: 'admin-log', input: {}, value: [{ ...moderationEvent, id: Number.MAX_SAFE_INTEGER + 1 }] },
+])('returns an uncached service error for a malformed $action response', async ({ action, input, value }) => {
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null }).mockResolvedValueOnce({ data: value, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it.each([
+  { allowed: false, level: 'aal2', code: 'etut_admin_required' },
+  { allowed: true, level: 'aal1', code: 'etut_admin_mfa_required' },
+])('keeps the audit log behind administrator access and MFA ($code)', async ({ allowed, level, code }) => {
+  const action = 'admin-log';
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: level }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: allowed, error: null });
+
+  const response = await runAction(request('{}', undefined, action), action);
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ data: null, error: { message: code } });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
+});
+
+it('acknowledges a saved ban without sending RPC data', async () => {
+  const action = 'admin-set-ban';
+  const input = { p_user_id: otherOwnerId, p_banned: true };
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null }).mockResolvedValueOnce({ data: { memberId: otherOwnerId }, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: null });
+  expect(db.rpc).toHaveBeenNthCalledWith(2, 'etut_admin_set_ban', input);
+});
+
+it.each([
+  { value: false, status: 200, data: false, error: null },
+  { value: { isAdmin: true, memberId: viewerId }, status: 503, data: null, error: { message: 'etut_api_unavailable' } },
+])('projects the authenticated role check at HTTP $status', async ({ value, status, data, error }) => {
+  const action = 'is-admin';
+  db.rpc.mockResolvedValueOnce({ data: value, error: null });
+
+  const response = await runAction(request('{}', undefined, action), action);
+
+  expect(response.status).toBe(status);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data, error });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin', {});
 });
 
 it('validates report review choices before invoking any moderation RPC', async () => {
