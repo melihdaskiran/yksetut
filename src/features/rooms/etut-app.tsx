@@ -118,8 +118,9 @@ function subscribeToInvite(listener: () => void) {
   };
 }
 
-function clearInvite() {
+function clearInvite(expectedToken?: string) {
   const url = new URL(window.location.href);
+  if (expectedToken !== undefined && readInvite(url.search) !== expectedToken) return;
   url.searchParams.delete("davet");
   window.history.replaceState(window.history.state, "", url);
   window.dispatchEvent(new Event(inviteChange));
@@ -164,7 +165,7 @@ export default function EtutApp() {
     return room ? { roomId: room.id, seat: getSeat(room) } : null;
   });
   const [session, setSession] = useState<SeatSelection | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
+  const [createAccountRevision, setCreateAccountRevision] = useState<number | null>(null);
   const [progressAccountRevision, setProgressAccountRevision] = useState<number | null>(null);
   const [actionError, setActionError] = useState("");
   const [pending, setPending] = useState(false);
@@ -176,6 +177,7 @@ export default function EtutApp() {
   const isCompact = useSyncExternalStore(subscribeToViewport, () => window.matchMedia(narrowViewport).matches, () => false);
   const inviteToken = useSyncExternalStore(subscribeToInvite, readInviteToken, () => null);
   const directory = useRoomDirectory(inviteToken);
+  const invite = directory.invite?.invite;
   const { accountProfile } = directory;
   const profileState = accountProfile.state;
   const profileBlocked = Boolean(directory.account && profileState.status !== "ready");
@@ -242,7 +244,6 @@ export default function EtutApp() {
     setDemoRooms((current) => [...current, room]);
     const next = { roomId: room.id, seat: 1 };
     if (room.visibility === "public") setSelection(next);
-    setShowCreate(false);
     setSession(next);
   }
 
@@ -262,13 +263,14 @@ export default function EtutApp() {
     }
   }
 
+  function closeCreate() {
+    setCreateAccountRevision(revision => revision === directory.accountRevision ? null : revision);
+  }
+
   async function submitRoom(input: RoomInput) {
-    if (!directory.configured) {
-      createRoom(input);
-      return;
-    }
-    await directory.createRoom(input);
-    setShowCreate(false);
+    if (directory.configured) await directory.createRoom(input);
+    else createRoom(input);
+    closeCreate();
   }
 
   function enterRoom(room: Room, seat: number | null) {
@@ -283,12 +285,6 @@ export default function EtutApp() {
   function leaveRoom() {
     if (activeRoom) void runRoomAction(() => directory.leaveRoom(activeRoom));
     else setSession(null);
-  }
-
-  async function acceptInvite(password: string) {
-    if (!inviteToken) return;
-    await directory.joinRoom({ inviteToken, password });
-    clearInvite();
   }
 
   function signOut() {
@@ -361,7 +357,7 @@ export default function EtutApp() {
               </Button>
             )}
             {canCreate && (
-              <Button type="button" className="etut-create-button" onClick={() => setShowCreate(true)}>
+              <Button type="button" className="etut-create-button" onClick={() => setCreateAccountRevision(directory.accountRevision)}>
                 <Plus size={17} aria-hidden="true" /> Oda kur
               </Button>
             )}
@@ -390,7 +386,7 @@ export default function EtutApp() {
       {salonAvailable && directory.invite && !directory.invite.invite && (
         <div className="etut-notice" role="alert">
           {directory.invite.error || "Bu davet bağlantısı geçersiz."}
-          <button type="button" onClick={clearInvite}>Kapat</button>
+          <button type="button" onClick={() => clearInvite(inviteToken ?? undefined)}>Kapat</button>
         </div>
       )}
       {directory.accessDenied ? (
@@ -567,9 +563,16 @@ export default function EtutApp() {
         </main>
       )}
 
-      {salonAvailable && showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
-      {salonAvailable && directory.invite?.invite && (
-        <InviteDialog invite={directory.invite.invite} onJoin={acceptInvite} onClose={clearInvite} />
+      {canCreate && createAccountRevision === directory.accountRevision && (
+        <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={closeCreate} />
+      )}
+      {salonAvailable && inviteToken && invite && (
+        <InviteDialog
+          key={`${directory.accountRevision}:${inviteToken}:${invite.id}`}
+          invite={invite}
+          onJoin={(password) => directory.joinRoom({ roomId: invite.id, inviteToken, password })}
+          onClose={() => clearInvite(inviteToken)}
+        />
       )}
     </div>
   );

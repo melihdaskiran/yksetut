@@ -260,7 +260,14 @@ async function verifyRealtime() {
     await passwordField.fill(roomPassword);
     const beforeJoin = owner.watch.updates.length;
     const joinedAt = performance.now();
-    await joinButton.click();
+    const [joined] = await Promise.all([
+      guest.page.waitForResponse(response => response.url() === joinUrl && response.request().method() === 'POST'),
+      joinButton.click(),
+    ]);
+    assert.ok(joined.ok(), 'The guest joins successfully with the renewed invitation');
+    const joinRequest = joined.request().postDataJSON();
+    assert.ok(joinRequest?.p_room_id === roomId, 'The invitation join targets the room shown in the dialog');
+    assert.ok(joinRequest?.p_invite_token === renewedToken, 'The invitation join uses the renewed link');
     const guestRoom = guest.page.getByRole('heading', { name: roomName, level: 1, exact: true });
     await guestRoom.waitFor();
     await guest.page.getByText('Başlamaya hazır', { exact: true }).waitFor();

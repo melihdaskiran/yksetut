@@ -41,7 +41,7 @@ export function InviteDialog({ invite, onJoin, onClose }: InviteDialogProps) {
 
     try {
       await onJoin(password);
-      onClose();
+      if (form.isConnected) onClose();
     } catch (reason) {
       setError(accessError(reason, 'Odaya katılınamadı. Tekrar dene.'));
     } finally {

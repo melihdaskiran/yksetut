@@ -952,12 +952,39 @@ it.each([
 it.each([
   { action: 'create-room', input: createInput, value: { ...seatedOwnRoom, capacity: '4' } },
   { action: 'create-room', input: createInput, value: { ...seatedOwnRoom, ownerId: otherOwnerId } },
+  { action: 'create-room', input: createInput, value: { ...seatedOwnRoom, visibility: 'public', inviteToken: null } },
   { action: 'join-room', input: joinInput, value: { ...guestRoom, mySeat: null } },
   { action: 'list-rooms', input: {}, value: [{ ...guestRoom, mySeat: null }] },
 ])('withholds an invalid protected room response from $action', async ({ action, input, value }) => {
   db.rpc.mockResolvedValueOnce({ data: value, error: null });
 
   const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it('accepts the requested room regardless of UUID case and preserves its existing seat', async () => {
+  const room = { ...guestRoom, id: '00000000-0000-4000-8000-000000ab0022' };
+  const input = { p_room_id: room.id.toUpperCase(), p_seat: 1, p_invite_token: null, p_password: null };
+  db.rpc.mockResolvedValueOnce({ data: room, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, 'join-room'), 'join-room');
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ data: room, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_join_room', input);
+});
+
+it.each([
+  { input: { ...joinInput, p_room_id: ownRoom.id, p_invite_token: null }, room: guestRoom },
+  { input: { ...joinInput, p_room_id: ownRoom.id }, room: guestRoom },
+  { input: { ...joinInput, p_room_id: guestRoom.id }, room: { ...guestRoom, visibility: 'public' } },
+  { input: joinInput, room: { ...guestRoom, visibility: 'public' } },
+])('withholds successful joins whose room contradicts the request', async ({ input, room }) => {
+  db.rpc.mockResolvedValueOnce({ data: room, error: null });
+  const response = await runAction(request(JSON.stringify(input), undefined, 'join-room'), 'join-room');
 
   expect(response.status).toBe(503);
   expect(response.headers.get('cache-control')).toBe('private, no-store');

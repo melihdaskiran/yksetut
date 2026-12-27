@@ -352,8 +352,33 @@ it('joins a private invitation using the exact password and clears it from the a
 
   await screen.findByRole('heading', { name: invitation.name, level: 1 });
   expect(gateway.getInvite).toHaveBeenCalledWith(account.id, token);
-  expect(gateway.joinRoom).toHaveBeenCalledWith(account.id, { inviteToken: token, password: ' benimbiletim ' });
+  expect(gateway.joinRoom).toHaveBeenCalledWith(account.id, { roomId: invitation.id, inviteToken: token, password: ' benimbiletim ' });
   expect(window.location.search).toBe('');
+});
+
+it('keeps a new invitation open when an older join finishes', async () => {
+  const nextToken = 'b'.repeat(48);
+  const nextInvite = { ...invitation, id: 'another-room', name: 'Yeni fizik etüdü' };
+  const olderJoin = Promise.withResolvers<ConnectedRoom>();
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  gateway.getInvite.mockResolvedValueOnce(invitation).mockResolvedValueOnce(nextInvite);
+  gateway.joinRoom.mockReturnValueOnce(olderJoin.promise);
+  render(<EtutApp />);
+  const originalDialog = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
+  fireEvent.change(originalDialog.getByLabelText('Oda parolası'), { target: { value: 'eski parola' } });
+  fireEvent.click(originalDialog.getByRole('button', { name: 'Odaya katıl' }));
+
+  act(() => {
+    window.history.replaceState({}, '', `/salon?davet=${nextToken}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  const nextDialog = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
+  await nextDialog.findByRole('heading', { name: nextInvite.name });
+  expect(nextDialog.getByLabelText<HTMLInputElement>('Oda parolası').value).toBe('');
+
+  await act(async () => olderJoin.resolve({ ...ownedPrivateRoom, ownerId: 'host', inviteToken: null }));
+  expect(window.location.search).toBe(`?davet=${nextToken}`);
+  expect(nextDialog.getByRole('heading', { name: nextInvite.name })).toBeTruthy();
 });
 
 it.each(['focus', 'online', 'pageshow'] as const)('closes a revoked invite after %s and ignores an older lookup', async (type) => {
@@ -414,7 +439,7 @@ it('clears the submitted password, coalesces duplicate submits, and focuses the 
     fireEvent.submit(form);
   });
 
-  expect(gateway.joinRoom).toHaveBeenCalledExactlyOnceWith(account.id, { inviteToken: token, password: 'sınama parolası' });
+  expect(gateway.joinRoom).toHaveBeenCalledExactlyOnceWith(account.id, { roomId: invitation.id, inviteToken: token, password: 'sınama parolası' });
   expect(password.value).toBe('');
   expect(password.disabled).toBe(true);
 
@@ -446,6 +471,8 @@ it('keeps the form for a wrong password and closes it when joining a revoked inv
   await screen.findByText('Bu davet bağlantısı geçersiz.');
   expect(screen.queryByRole('dialog', { name: 'Özel oda daveti' })).toBeNull();
   expect(gateway.joinRoom).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Kapat' }));
+  expect(window.location.search).toBe('');
 });
 
 it('makes an owner invitation available without showing credentials in its URL', async () => {
@@ -624,6 +651,67 @@ it('creates a server-backed private room and claims the owner seat', async () =>
     name: invitation.name, subject: 'Fizik', visibility: 'private', capacity: 6,
     workMinutes: 25, breakMinutes: 5, password: 'fizik-2026',
   });
+});
+
+it.each([false, true])('clears a private room draft after reauthentication (batched auth events: %s)', async (batched) => {
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Oda kur' }));
+  const oldDialog = screen.getByRole('dialog', { name: 'Oda oluştur' });
+  const draft = within(oldDialog);
+  fireEvent.change(draft.getByLabelText('Oda adı'), { target: { value: invitation.name } });
+  act(() => draft.getByRole('radio', { name: 'Özel' }).click());
+  const password = draft.getByLabelText<HTMLInputElement>(/Oda parolası/);
+  fireEvent.change(password, { target: { value: 'fizik-2026' } });
+
+  act(() => authUpdate({ ...account }));
+  expect(password.value).toBe('fizik-2026');
+  expect(screen.getByRole('dialog', { name: 'Oda oluştur' })).toBe(oldDialog);
+
+  if (batched) {
+    act(() => {
+      authUpdate(null);
+      authUpdate(account);
+    });
+  } else {
+    act(() => authUpdate(null));
+    await screen.findByRole('link', { name: 'Giriş yap' });
+    expect(screen.queryByRole('dialog', { name: 'Oda oluştur' })).toBeNull();
+    act(() => authUpdate(account));
+  }
+
+  const create = await screen.findByRole('button', { name: 'Oda kur' });
+  expect(screen.queryByRole('dialog', { name: 'Oda oluştur' })).toBeNull();
+  fireEvent.click(create);
+  const newDialog = within(screen.getByRole('dialog', { name: 'Oda oluştur' }));
+  expect(newDialog.getByLabelText<HTMLInputElement>('Oda adı').value).toBe('');
+  act(() => newDialog.getByRole('radio', { name: 'Özel' }).click());
+  expect(newDialog.getByLabelText<HTMLInputElement>(/Oda parolası/).value).toBe('');
+});
+
+it('keeps a new account’s room draft open after the previous creation finishes', async () => {
+  const creation = Promise.withResolvers<ConnectedRoom>();
+  gateway.createRoom.mockReturnValueOnce(creation.promise);
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Oda kur' }));
+  const oldDialog = within(screen.getByRole('dialog', { name: 'Oda oluştur' }));
+  fireEvent.change(oldDialog.getByLabelText('Oda adı'), { target: { value: invitation.name } });
+  fireEvent.change(oldDialog.getByLabelText('Ders veya konu'), { target: { value: invitation.subject } });
+  fireEvent.click(oldDialog.getByRole('button', { name: 'Odayı oluştur' }));
+  expect(gateway.createRoom).toHaveBeenCalledOnce();
+
+  act(() => authUpdate({ id: 'other-student', email: 'new@example.test' }));
+  const create = await screen.findByRole('button', { name: 'Oda kur' });
+  expect(screen.queryByRole('dialog', { name: 'Oda oluştur' })).toBeNull();
+  fireEvent.click(create);
+  const newDialog = screen.getByRole('dialog', { name: 'Oda oluştur' });
+  const name = within(newDialog).getByLabelText<HTMLInputElement>('Oda adı');
+  fireEvent.change(name, { target: { value: 'Yeni hesabın çalışma odası' } });
+
+  await act(async () => creation.resolve(ownedPrivateRoom));
+
+  expect(screen.getByRole('dialog', { name: 'Oda oluştur' })).toBe(newDialog);
+  expect(name.value).toBe('Yeni hesabın çalışma odası');
+  expect(screen.queryByRole('heading', { name: invitation.name, level: 1 })).toBeNull();
 });
 
 it('keeps the draft and both room pages after a creation limit, then retries the same private room', async () => {

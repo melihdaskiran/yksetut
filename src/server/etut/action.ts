@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { isMissingAuthSession } from '@/features/auth/auth-session-error';
 import type { AccountProfile } from '@/features/auth/profile-model';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
-import type { AccountData, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
+import type { AccountData, ConnectedRoom, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
 import {
   adminChatReportReviewResponse, adminChatReportsResponse, adminMembersResponse, adminModerationLogResponse, adminSummaryResponse,
 } from './admin-response';
@@ -78,6 +78,7 @@ const accountDataResponse = z.object({
 }) satisfies z.ZodType<AccountData>;
 
 type ViewerBoundRoomAction = 'etut_list_room_directory' | 'etut_list_rooms' | 'etut_create_room' | 'etut_join_room';
+type ActionArguments = EtutFunctions[EtutAction]['Args'];
 
 const responseSchemas = {
   etut_add_track: emptyWriteResponse,
@@ -116,7 +117,14 @@ function reply(data: unknown, message: string | null = null, status = 200) {
   return Response.json({ data, error: message ? { message } : null }, { status, headers: securityHeaders });
 }
 
-function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | undefined) {
+function matchesRoomRequest(room: ConnectedRoom, args: ActionArguments, viewerId: string | undefined) {
+  if ('p_visibility' in args) return room.ownerId === viewerId && room.visibility === args.p_visibility;
+  if (!('p_invite_token' in args)) return false;
+  return (args.p_room_id === null || room.id.toLowerCase() === args.p_room_id.toLowerCase())
+    && (args.p_invite_token === null || room.visibility === 'private');
+}
+
+function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | undefined, args: ActionArguments) {
   if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data) {
     if (data.error === 'etut_password_rate_limited') return reply(null, data.error, 429);
     if (data.error === 'etut_bad_password') return reply({ error: data.error });
@@ -127,7 +135,7 @@ function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | un
   }
   if (action === 'etut_create_room' || action === 'etut_join_room') {
     const room = readRoomForViewer(data, viewerId);
-    if (!room || (action === 'etut_create_room' && room.ownerId !== viewerId)) return reply(null, 'etut_api_unavailable', 503);
+    if (!room || !matchesRoomRequest(room, args, viewerId)) return reply(null, 'etut_api_unavailable', 503);
     return reply(room);
   }
 
@@ -203,10 +211,11 @@ export async function runAction(request: Request, segment: string): Promise<Resp
       }
     }
 
-    const { data, error, status } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
+    const args = parsed.data as ActionArguments;
+    const { data, error, status } = await db.rpc(action, args);
     if (!error) {
       const viewerId = 'user' in auth.data ? auth.data.user?.id : undefined;
-      return replyToSuccess(action, data, viewerId);
+      return replyToSuccess(action, data, viewerId, args);
     }
     if (status === 0 || status === 408 || status === 429 || status >= 500) {
       return reply(null, 'etut_api_unavailable', 503);
