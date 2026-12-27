@@ -157,10 +157,33 @@ it('rejects an unknown operation and a foreign browser origin before doing any d
   expect(db.rpc).not.toHaveBeenCalled();
 });
 
+it.each([
+  { site: 'cross-site', origin: undefined },
+  { site: 'same-site', origin: 'https://etut.example.test' },
+  { site: 'none', origin: 'https://etut.example.test' },
+  { site: 'same-origin', origin: 'https://other.example.test' },
+  { site: 'same-origin', origin: '' },
+])('rejects incompatible browser metadata ($site, $origin) before reading the body', async ({ site, origin }) => {
+  const input = request('{}', { 'Sec-Fetch-Site': site });
+  if (origin !== undefined) input.headers.set('Origin', origin);
+
+  const response = await runAction(input, 'list-rooms');
+
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_origin_forbidden' } });
+  expect(input.bodyUsed).toBe(false);
+  expect(db.auth.getUser).not.toHaveBeenCalled();
+  expect(db.rpc).not.toHaveBeenCalled();
+});
+
 it('matches the public request origin behind the Next.js listener', async () => {
   const forwarded = new Request('http://localhost:3100/api/etut/list-rooms', {
     method: 'POST', body: '{}',
-    headers: { ...headers, Host: 'etut.example.test', Origin: 'https://etut.example.test', 'X-Forwarded-Proto': 'https' },
+    headers: {
+      ...headers, Host: 'etut.example.test', Origin: 'https://etut.example.test',
+      'X-Forwarded-Proto': 'https', 'Sec-Fetch-Site': 'same-origin',
+    },
   });
   db.rpc.mockResolvedValueOnce({ data: [], error: null });
   expect((await runAction(forwarded, 'list-rooms')).status).toBe(200);

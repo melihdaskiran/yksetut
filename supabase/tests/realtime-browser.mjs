@@ -276,6 +276,9 @@ async function verifyRealtime() {
       owner.page.getByRole('button', { name: 'Odaklanmayı başlat', exact: true }).click(),
     ]);
     assert.ok(started.ok(), 'The owner starts the shared round from the room controls');
+    const { origin, 'sec-fetch-site': fetchSite } = await started.request().allHeaders();
+    assert.equal(origin, appOrigin, 'Chromium sends the local fixture origin on the round request');
+    assert.equal(fetchSite, 'same-origin', 'Chromium identifies the round request as same-origin');
     const { data: round } = await started.json();
     assert.equal(round?.round, 1);
     assert.deepEqual(Object.keys(round).sort(), ['breakMinutes', 'round', 'serverNow', 'startedAt', 'workMinutes']);

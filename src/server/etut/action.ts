@@ -107,7 +107,12 @@ function authFailure(error: unknown) {
   return reply(null, 'etut_api_unavailable', 503);
 }
 
-function matchesRequestOrigin(request: Request, origin: string) {
+function permitsRequestOrigin(request: Request) {
+  const fetchSite = request.headers.get('sec-fetch-site');
+  if (fetchSite !== null && fetchSite !== 'same-origin') return false;
+  const origin = request.headers.get('origin');
+  if (origin === null) return true;
+
   const url = new URL(request.url);
   // Next.js can normalize the request URL to its internal listener address.
   const host = request.headers.get('host') ?? url.host;
@@ -121,8 +126,7 @@ export async function runAction(request: Request, segment: string): Promise<Resp
   const action = getAction(segment);
   if (!action) return reply(null, 'etut_action_not_found', 404);
 
-  const origin = request.headers.get('origin');
-  if (origin && !matchesRequestOrigin(request, origin)) {
+  if (!permitsRequestOrigin(request)) {
     return reply(null, 'etut_origin_forbidden', 403);
   }
 
