@@ -187,13 +187,20 @@ async function verifyRealtime() {
     assert.match(roomId, /^[0-9a-f-]{36}$/);
     assert.ok(/^[0-9a-f]{48}$/.test(inviteToken), 'The owner receives a private room invitation');
     redactions.add(inviteToken);
-    await action(owner.token, 'add-track', {
+    const added = await action(owner.token, 'add-track', {
       p_room_id: roomId, p_provider: 'youtube', p_media_id: 'LocalVideo1', p_title: activeTrackName,
     });
+    assert.equal(added, null, 'Adding a track returns an empty acknowledgement');
     const playlist = await action(owner.token, 'get-playlist', { p_room_id: roomId });
+    assert.deepEqual(Object.keys(playlist).sort(), ['selectedId', 'serverNow', 'startedAt', 'tracks']);
+    assert.equal(playlist.selectedId, null);
+    assert.equal(playlist.startedAt, null);
+    assert.ok(Number.isSafeInteger(playlist.serverNow), 'The playlist includes the server clock in milliseconds');
     const selectedTrack = playlist.tracks.find(track => track.title === activeTrackName);
     assert.ok(selectedTrack?.id, 'The private room has a local player fixture');
-    await action(owner.token, 'select-track', { p_room_id: roomId, p_track_id: selectedTrack.id });
+    assert.deepEqual(Object.keys(selectedTrack).sort(), ['id', 'mediaId', 'provider', 'title']);
+    const selected = await action(owner.token, 'select-track', { p_room_id: roomId, p_track_id: selectedTrack.id });
+    assert.equal(selected, null, 'Selecting a track returns an empty acknowledgement');
     await owner.page.reload();
     const ownerRoom = owner.page.getByRole('heading', { name: roomName, level: 1, exact: true });
     await ownerRoom.waitFor();
@@ -269,7 +276,11 @@ async function verifyRealtime() {
       owner.page.getByRole('button', { name: 'Odaklanmayı başlat', exact: true }).click(),
     ]);
     assert.ok(started.ok(), 'The owner starts the shared round from the room controls');
-    assert.equal((await started.json()).data?.round, 1);
+    const { data: round } = await started.json();
+    assert.equal(round?.round, 1);
+    assert.deepEqual(Object.keys(round).sort(), ['breakMinutes', 'round', 'serverNow', 'startedAt', 'workMinutes']);
+    assert.ok(Number.isSafeInteger(round.startedAt) && Number.isSafeInteger(round.serverNow),
+      'The shared round includes the start time and server clock in milliseconds');
     const roundUpdate = await owner.watch.nextUpdate(roomId, ownerBeforeRound, 'The owner did not receive the round update');
     await guest.watch.nextUpdate(roomId, guestBeforeRound, 'The current guest did not receive the round update', roundUpdate.updatedAt);
     await guest.page.getByText('Odaklanma', { exact: true }).waitFor({ timeout: realtimeTimeout });

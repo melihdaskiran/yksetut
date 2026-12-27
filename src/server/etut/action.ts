@@ -12,7 +12,8 @@ import {
 import { RequestBodyError, readJson } from './body';
 import { chatFeedResponse } from './chat-response';
 import { progressSummaryResponse, roundProgressResponse } from './progress-response';
-import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse } from './room-response';
+import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse, roomInviteTokenResponse } from './room-response';
+import { roomPlaylistResponse, sharedRoundResponse, startedRoundResponse } from './session-response';
 import { getAction, validators } from './validation';
 
 const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
@@ -42,7 +43,10 @@ const accountDataResponse = z.object({
   })).max(100),
 }) satisfies z.ZodType<AccountData>;
 
-const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
+type ViewerBoundRoomAction = 'etut_list_room_directory' | 'etut_list_rooms' | 'etut_create_room' | 'etut_join_room';
+
+const responseSchemas = {
+  etut_add_track: emptyWriteResponse,
   etut_admin_list_chat_reports: adminChatReportsResponse,
   etut_admin_log: adminModerationLogResponse,
   etut_admin_members: adminMembersResponse,
@@ -54,12 +58,24 @@ const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
   etut_get_account_data: accountDataResponse,
   etut_get_chat: chatFeedResponse,
   etut_get_invite: roomInviteResponse,
+  etut_get_playlist: roomPlaylistResponse,
   etut_get_profile: profileResponse.nullable(),
   etut_get_progress: progressSummaryResponse,
+  etut_get_round: sharedRoundResponse,
   etut_get_round_progress: roundProgressResponse,
   etut_is_admin: z.boolean(),
+  etut_leave_room: emptyWriteResponse,
+  etut_remove_track: emptyWriteResponse,
+  etut_report_message: emptyWriteResponse,
   etut_review_peer: emptyWriteResponse,
+  etut_rotate_room_invite: roomInviteTokenResponse,
+  etut_select_track: emptyWriteResponse,
+  etut_send_message: emptyWriteResponse,
+  etut_set_chat_block: emptyWriteResponse,
   etut_set_goal: progressSummaryResponse,
+  etut_start_round: startedRoundResponse,
+} satisfies {
+  [Action in Exclude<EtutAction, ViewerBoundRoomAction>]: z.ZodType<EtutFunctions[Action]['Returns']>;
 };
 
 function reply(data: unknown, message: string | null = null, status = 200) {
@@ -81,9 +97,7 @@ function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | un
     return reply(room);
   }
 
-  const schema = responseSchemas[action];
-  if (!schema) return reply(data);
-  const result = schema.safeParse(data);
+  const result = responseSchemas[action].safeParse(data);
   return result.success ? reply(result.data) : reply(null, 'etut_api_unavailable', 503);
 }
 

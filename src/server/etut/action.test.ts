@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AuthApiError, AuthInvalidJwtError, AuthRetryableFetchError, AuthSessionMissingError, AuthUnknownError } from '@supabase/supabase-js';
 import type { AdminMembers, AdminSummary, ChatReports, ChatReportReview, ModerationEvent } from '@/features/admin/admin-model';
 import { privacyNoticeVersion } from '@/features/auth/profile-model';
-import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoundProgress } from '@/features/rooms/rooms-contract';
+import type { RoomPlaylist } from '@/features/rooms/playlist-model';
+import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoundProgress, SharedRound } from '@/features/rooms/rooms-contract';
 import { runAction } from './action';
 
 const db = vi.hoisted(() => ({
@@ -56,7 +57,20 @@ const inviteInput = { p_token: 'b'.repeat(48) };
 const roomInvite: RoomInvite = {
   id: guestRoom.id, name: guestRoom.name, subject: guestRoom.subject, capacity: guestRoom.capacity, requiresPassword: true,
 };
-const chatInput = { p_room_id: guestRoom.id };
+const roomInput = { p_room_id: guestRoom.id };
+const activeRound: SharedRound = {
+  round: 2, startedAt: 1_796_725_891_234, serverNow: 1_796_725_921_234, workMinutes: 25, breakMinutes: 5,
+};
+const idleRound: SharedRound = { ...activeRound, round: 0, startedAt: null };
+const roomPlaylist: RoomPlaylist = {
+  tracks: [
+    { id: '00000000-0000-4000-8000-000000000040', provider: 'youtube', mediaId: 'LocalYtb001', title: 'Deneme parçası' },
+    { id: '00000000-0000-4000-8000-000000000041', provider: 'spotify', mediaId: 'ExampleTrack0000000000', title: 'İkinci deneme' },
+  ],
+  selectedId: '00000000-0000-4000-8000-000000000040',
+  startedAt: activeRound.startedAt,
+  serverNow: activeRound.serverNow,
+};
 const chatMessage: ChatFeed['messages'][number] = {
   id: '00000000-0000-4000-8000-000000000030', senderId: otherOwnerId, senderLabel: 'Öğrenci 0123ABCD',
   body: 'Mola notu ☕', createdAt: directoryCursor.createdAt,
@@ -291,17 +305,98 @@ it('projects only the declared message and blocked-user fields from a chat feed'
     error: null,
   });
 
-  const response = await runAction(request(JSON.stringify(chatInput), undefined, action), action);
+  const response = await runAction(request(JSON.stringify(roomInput), undefined, action), action);
 
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('private, no-store');
   expect(await response.json()).toEqual({ data: { messages: [chatMessage], blockedUsers: [blockedUser] }, error: null });
-  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_chat', chatInput);
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_chat', roomInput);
+});
+
+it.each([
+  { action: 'get-round', rpc: 'etut_get_round', result: idleRound },
+  { action: 'get-round', rpc: 'etut_get_round', result: activeRound },
+  { action: 'start-round', rpc: 'etut_start_round', result: activeRound },
+])('projects $action round $result.round and preserves the server clock', async ({ action, rpc, result }) => {
+  db.rpc.mockResolvedValueOnce({ data: { ...result, ownerEmail: 'owner@example.test' }, error: null });
+
+  const response = await runAction(request(JSON.stringify(roomInput), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: result, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith(rpc, roomInput);
+});
+
+it.each([
+  roomPlaylist,
+  { ...roomPlaylist, tracks: [], selectedId: null, startedAt: null },
+])('projects ordered playlist entries and their selection', async playlist => {
+  db.rpc.mockResolvedValueOnce({
+    data: { ...playlist, roomOwner: viewerId, tracks: playlist.tracks.map(track => ({ ...track, addedBy: viewerId })) },
+    error: null,
+  });
+
+  const response = await runAction(request(JSON.stringify(roomInput), undefined, 'get-playlist'), 'get-playlist');
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: playlist, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_playlist', roomInput);
+});
+
+it.each([
+  { action: 'get-round', input: roomInput, value: { ...activeRound, startedAt: null } },
+  { action: 'start-round', input: roomInput, value: idleRound },
+  { action: 'get-playlist', input: roomInput, value: { ...roomPlaylist, tracks: [] } },
+  { action: 'get-playlist', input: roomInput, value: { ...roomPlaylist, startedAt: null } },
+  {
+    action: 'get-playlist', input: roomInput,
+    value: { ...roomPlaylist, tracks: [{ ...roomPlaylist.tracks[0], mediaId: 'wrong-provider-id' }] },
+  },
+  { action: 'rotate-room-invite', input: { ...roomInput, p_expected_token: inviteInput.p_token }, value: { token: 'c'.repeat(48) } },
+])('withholds an invalid $action response', async ({ action, input, value }) => {
+  db.rpc.mockResolvedValueOnce({ data: value, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it.each(['get-round', 'get-playlist'])('preserves a membership denial for %s', async action => {
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_room_not_found' } });
+
+  const response = await runAction(request(JSON.stringify(roomInput), undefined, action), action);
+
+  expect(response.status).toBe(400);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_room_not_found' } });
+});
+
+it.each([
+  { action: 'leave-room', input: roomInput },
+  { action: 'send-message', input: { ...roomInput, p_message_id: chatMessage.id, p_body: chatMessage.body } },
+  { action: 'report-message', input: { ...roomInput, p_message_id: chatMessage.id } },
+  { action: 'set-chat-block', input: { ...roomInput, p_user_id: otherOwnerId, p_blocked: true } },
+  { action: 'add-track', input: { ...roomInput, p_provider: 'youtube', p_media_id: 'LocalYtb001', p_title: 'Deneme' } },
+  { action: 'select-track', input: { ...roomInput, p_track_id: roomPlaylist.selectedId } },
+  { action: 'remove-track', input: { ...roomInput, p_track_id: roomPlaylist.selectedId } },
+])('acknowledges $action without forwarding a database payload', async ({ action, input }) => {
+  db.rpc.mockResolvedValueOnce({ data: { roomId: guestRoom.id, userId: viewerId }, error: null });
+
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith(`etut_${action.replaceAll('-', '_')}`, input);
 });
 
 it.each([
   { action: 'get-invite', input: inviteInput, value: { ...roomInvite, requiresPassword: 'true' } },
-  { action: 'get-chat', input: chatInput, value: { messages: [{ ...chatMessage, body: 42 }], blockedUsers: [blockedUser] } },
+  { action: 'get-chat', input: roomInput, value: { messages: [{ ...chatMessage, body: 42 }], blockedUsers: [blockedUser] } },
 ])('returns an uncached service error for a malformed $action response', async ({ action, input, value }) => {
   db.rpc.mockResolvedValueOnce({ data: value, error: null });
 

@@ -3,6 +3,7 @@ import type { ConnectedRoom, RoomDirectory, RoomInvite } from '@/features/rooms/
 
 const capacity = z.int().min(2).max(50);
 const seat = z.int().min(1).max(50);
+export const roomInviteTokenResponse = z.string().regex(/^[0-9a-f]{48}$/);
 const roomDetails = {
   id: z.guid(),
   name: z.string(),
@@ -25,7 +26,7 @@ const roomResponse = z.object({
   occupiedSeats: z.array(seat).max(50),
   ownerId: z.guid(),
   mySeat: seat.nullable(),
-  inviteToken: z.string().regex(/^[0-9a-f]{48}$/).nullable(),
+  inviteToken: roomInviteTokenResponse.nullable(),
 }) satisfies z.ZodType<ConnectedRoom>;
 
 const legacyRoomsResponse = z.array(roomResponse);
