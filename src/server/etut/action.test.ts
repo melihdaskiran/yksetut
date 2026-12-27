@@ -199,6 +199,24 @@ it('requires JSON, a bounded body and the exact argument shape', async () => {
   expect(db.auth.getUser).not.toHaveBeenCalled();
 });
 
+it('returns an uncached deadline response before authenticating an unfinished request', async () => {
+  vi.useFakeTimers();
+  const options = { method: 'POST', body: new ReadableStream(), headers, duplex: 'half' };
+  try {
+    const result = runAction(new Request(`${route}/list-rooms`, options), 'list-rooms');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const response = await result;
+
+    expect(response.status).toBe(408);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(await response.json()).toEqual({ data: null, error: { message: 'etut_invalid_request' } });
+    expect(db.auth.getUser).not.toHaveBeenCalled();
+    expect(db.rpc).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('does not accept an unverified session even when it supplies a bearer token', async () => {
   db.auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: null });
   expect((await runAction(request(), 'list-rooms')).status).toBe(401);
@@ -878,10 +896,40 @@ it('projects room list entries while preserving access to owned and joined priva
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_list_rooms', {});
 });
 
-it('withholds database error details on list requests', async () => {
-  db.rpc.mockResolvedValueOnce({ data: null, error: { message: 'relation public.internal_account_table is unavailable' } });
+it.each([
+  'relation public.internal_account_table is unavailable',
+  'etut_internal_account_table',
+])('withholds an unrecognized database error (%s)', async message => {
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message }, status: 400 });
   const failed = await runAction(request(), 'list-rooms');
+  expect(failed.status).toBe(400);
   expect(await failed.json()).toEqual({ data: null, error: { message: 'etut_request_failed' } });
+});
+
+it.each([0, 408, 429, 500, 503, 504])('treats RPC status %i as an uncached service interruption', async status => {
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_member_banned' }, status })
+    .mockResolvedValueOnce({ data: true, error: null, status: 200 })
+    .mockResolvedValueOnce({ data: null, error: { message: 'etut_admin_required' }, status });
+
+  for (const action of ['list-rooms', 'admin-summary']) {
+    const response = await runAction(request('{}', undefined, action), action);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('vary')).toBe('Authorization');
+    expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+  }
+});
+
+it.each([
+  { code: 'etut_auth_required', status: 401 },
+  { code: 'etut_member_banned', status: 403 },
+])('preserves a known $status database access decision', async ({ code, status }) => {
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message: code }, status: 400 });
+  const response = await runAction(request(), 'list-rooms');
+
+  expect(response.status).toBe(status);
+  expect(await response.json()).toEqual({ data: null, error: { message: code } });
 });
 
 it.each([

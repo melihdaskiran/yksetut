@@ -17,11 +17,45 @@ import { roomPlaylistResponse, sharedRoundResponse, startedRoundResponse } from 
 import { getAction, validators } from './validation';
 
 const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
-const forbidden = new Set([
-  'etut_admin_required', 'etut_admin_protected', 'etut_admin_mfa_required',
-  'etut_member_banned', 'etut_profile_required', 'etut_email_unverified',
+const rpcErrorStatuses = new Map([
+  ['etut_active_room', 400],
+  ['etut_admin_invalid_member', 400],
+  ['etut_admin_mfa_required', 403],
+  ['etut_admin_protected', 403],
+  ['etut_admin_required', 403],
+  ['etut_auth_required', 401],
+  ['etut_bad_password', 400],
+  ['etut_chat_closed', 400],
+  ['etut_chat_rate_limited', 429],
+  ['etut_email_unverified', 403],
+  ['etut_host_required', 400],
+  ['etut_invalid_block', 400],
+  ['etut_invalid_goal', 400],
+  ['etut_invalid_message', 400],
+  ['etut_invalid_profile', 400],
+  ['etut_invalid_report_cursor', 400],
+  ['etut_invalid_report_review', 400],
+  ['etut_invalid_review', 400],
+  ['etut_invalid_room', 400],
+  ['etut_invalid_room_cursor', 400],
+  ['etut_invalid_seat', 400],
+  ['etut_invalid_track', 400],
+  ['etut_member_banned', 403],
+  ['etut_message_not_found', 400],
+  ['etut_music_host_required', 400],
+  ['etut_password_rate_limited', 429],
+  ['etut_playlist_full', 400],
+  ['etut_profile_required', 403],
+  ['etut_room_creation_rate_limited', 429],
+  ['etut_room_full', 400],
+  ['etut_room_not_found', 400],
+  ['etut_round_active', 400],
+  ['etut_round_ineligible', 400],
+  ['etut_round_not_found', 400],
+  ['etut_seat_taken', 400],
+  ['etut_track_not_found', 400],
+  ['etut_username_taken', 400],
 ]);
-const rateLimited = new Set(['etut_room_creation_rate_limited', 'etut_chat_rate_limited']);
 const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 const emptyWriteResponse = z.unknown().transform(() => null);
 
@@ -169,14 +203,18 @@ export async function runAction(request: Request, segment: string): Promise<Resp
       }
     }
 
-    const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
+    const { data, error, status } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
     if (!error) {
       const viewerId = 'user' in auth.data ? auth.data.user?.id : undefined;
       return replyToSuccess(action, data, viewerId);
     }
-    const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
-    if (rateLimited.has(code)) return reply(null, code, 429);
-    return reply(null, code, forbidden.has(code) ? 403 : 400);
+    if (status === 0 || status === 408 || status === 429 || status >= 500) {
+      return reply(null, 'etut_api_unavailable', 503);
+    }
+    const errorStatus = rpcErrorStatuses.get(error.message);
+    return errorStatus === undefined
+      ? reply(null, 'etut_request_failed', 400)
+      : reply(null, error.message, errorStatus);
   } catch (error) {
     return authFailure(error);
   }

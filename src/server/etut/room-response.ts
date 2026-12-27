@@ -27,7 +27,12 @@ const roomResponse = z.object({
   ownerId: z.guid(),
   mySeat: seat.nullable(),
   inviteToken: roomInviteTokenResponse.nullable(),
-}) satisfies z.ZodType<ConnectedRoom>;
+}).refine(({ participants, occupiedSeats, capacity: roomCapacity, mySeat }) => (
+  participants === occupiedSeats.length
+  && new Set(occupiedSeats).size === occupiedSeats.length
+  && occupiedSeats.every(seatNumber => seatNumber <= roomCapacity)
+  && (mySeat === null || occupiedSeats.includes(mySeat))
+)) satisfies z.ZodType<ConnectedRoom>;
 
 const legacyRoomsResponse = z.array(roomResponse);
 

@@ -1,4 +1,5 @@
 const maxBodyBytes = 8_192;
+const bodyReadTimeoutMs = 10_000;
 
 export class RequestBodyError extends Error {
   constructor(readonly status: number) {
@@ -18,13 +19,30 @@ export async function readJson(request: Request): Promise<unknown> {
 
   const reader = request.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
+  const { signal } = request;
+  const deadline = performance.now() + bodyReadTimeoutMs;
   let total = 0;
   let body = '';
   let finished = false;
+  let interruptionStatus: number | undefined;
+
+  function interrupt(status: number) {
+    if (interruptionStatus !== undefined) return;
+    interruptionStatus = status;
+    // Cancelling closes pending reads before the underlying cleanup completes.
+    void reader.cancel().catch(() => {});
+  }
+
+  const onAbort = () => interrupt(400);
+  const timeout = setTimeout(() => interrupt(408), bodyReadTimeoutMs);
+  signal.addEventListener('abort', onAbort, { once: true });
 
   try {
+    if (signal.aborted) throw new RequestBodyError(400);
     for (;;) {
       const { value, done } = await reader.read();
+      if (interruptionStatus !== undefined) throw new RequestBodyError(interruptionStatus);
+      if (performance.now() >= deadline) throw new RequestBodyError(408);
       if (done) {
         finished = true;
         break;
@@ -39,8 +57,10 @@ export async function readJson(request: Request): Promise<unknown> {
     if (error instanceof RequestBodyError) throw error;
     throw new RequestBodyError(400);
   } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', onAbort);
     // Stream cleanup must not delay or replace the response for a rejected request.
-    if (!finished) void reader.cancel().catch(() => {});
+    if (!finished && interruptionStatus === undefined) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

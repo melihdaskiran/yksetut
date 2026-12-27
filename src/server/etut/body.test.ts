@@ -1,10 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { readJson } from './body';
 
-function request(body: BodyInit, contentLength?: string) {
+function request(body: BodyInit, contentLength?: string, signal?: AbortSignal) {
   const headers = new Headers({ 'content-type': 'application/json; charset=utf-8' });
   if (contentLength !== undefined) headers.set('content-length', contentLength);
-  const options = { method: 'POST', headers, body, duplex: 'half' };
+  const options = { method: 'POST', headers, body, duplex: 'half', signal };
   return new Request('https://etut.example.test/api/etut/list-rooms', options);
 }
 
@@ -63,6 +63,67 @@ it('cancels an unfinished stream with invalid UTF-8 and keeps its decoding error
   });
 
   await expect(readJson(request(stream))).rejects.toMatchObject({ status: 400 });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(stream.locked).toBe(false);
+});
+
+it('applies one deadline to the entire body, even when new chunks arrive', async () => {
+  vi.useFakeTimers();
+  const cleanup = Promise.withResolvers<void>();
+  const cancel = vi.fn(() => cleanup.promise);
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      source = controller;
+      controller.enqueue(new TextEncoder().encode('{'));
+    },
+    cancel,
+  });
+
+  try {
+    const result = readJson(request(stream)).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(9_000);
+    source.enqueue(new TextEncoder().encode('}'));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(cancel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await Promise.race([result, Promise.resolve('pending')])).toMatchObject({ status: 408 });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+  } finally {
+    cleanup.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it('cancels a pending read on request abort and removes its deadline', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const cancel = vi.fn();
+  const stream = new ReadableStream<Uint8Array>({ cancel });
+  const input = request(stream, undefined, controller.signal);
+  const removeListener = vi.spyOn(input.signal, 'removeEventListener');
+
+  try {
+    const result = readJson(input);
+    controller.abort();
+
+    await expect(result).rejects.toMatchObject({ status: 400 });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('releases the stream when the request is already aborted', async () => {
+  const cancel = vi.fn();
+  const stream = new ReadableStream<Uint8Array>({ cancel });
+
+  await expect(readJson(request(stream, undefined, AbortSignal.abort()))).rejects.toMatchObject({ status: 400 });
   expect(cancel).toHaveBeenCalledOnce();
   expect(stream.locked).toBe(false);
 });
