@@ -147,7 +147,10 @@ afterEach(() => {
 
 it('waits for an account, lists current rooms, and removes room data at sign-out', async () => {
   gateway.getAccount.mockResolvedValue(null);
-  gateway.signOut.mockImplementation(async () => authUpdate(null));
+  gateway.signOut.mockImplementation(async () => {
+    authUpdate(null);
+    return true;
+  });
   render(<EtutApp />);
   await screen.findByText(/Ortak odaları görmek/);
   expect(gateway.listRoomDirectory).not.toHaveBeenCalled();
@@ -159,6 +162,52 @@ it('waits for an account, lists current rooms, and removes room data at sign-out
   fireEvent.click(screen.getByRole('button', { name: 'Çıkış yap' }));
   await waitFor(() => expect(gateway.signOut).toHaveBeenCalledOnce());
   await screen.findByText(/Ortak odaları görmek/);
+});
+
+it.each([false, true])('preserves a new session when the old room exit completes (same account: %s)', async (sameAccount) => {
+  const leave = Promise.withResolvers<void>();
+  const nextAccount = sameAccount ? account : { id: 'other-student', email: 'new@example.test' };
+  database = [ownedPrivateRoom];
+  gateway.leaveRoom.mockReturnValueOnce(leave.promise);
+  gateway.getInvite.mockResolvedValue(invitation);
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Çıkış yap' }));
+  expect(gateway.leaveRoom).toHaveBeenCalledExactlyOnceWith(account.id, ownedPrivateRoom.id);
+  expect(gateway.signOut).not.toHaveBeenCalled();
+
+  database = [publicRoom];
+  act(() => {
+    authUpdate(null);
+    authUpdate(nextAccount);
+    window.history.replaceState({}, '', `/salon?davet=${token}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await screen.findByRole('dialog', { name: 'Özel oda daveti' });
+  await act(async () => leave.resolve());
+
+  expect(gateway.signOut).not.toHaveBeenCalled();
+  expect(gateway.getInvite).toHaveBeenCalledWith(nextAccount.id, token);
+  expect(screen.getByRole('dialog', { name: 'Özel oda daveti' })).toBeTruthy();
+  expect(window.location.search).toBe(`?davet=${token}`);
+});
+
+it('lets the same session sign out after the room access check denies it', async () => {
+  database = [ownedPrivateRoom];
+  gateway.leaveRoom.mockRejectedValueOnce(new RoomAccessDeniedError(
+    'etut_member_banned', 'Hesabının salona erişimi durduruldu.',
+  ));
+  gateway.signOut.mockImplementation(async () => {
+    authUpdate(null);
+    return true;
+  });
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Çıkış yap' }));
+
+  await screen.findByRole('link', { name: 'Giriş yap' });
+  expect(gateway.leaveRoom).toHaveBeenCalledExactlyOnceWith(account.id, ownedPrivateRoom.id);
+  expect(gateway.signOut).toHaveBeenCalledExactlyOnceWith(account.id, expect.any(AbortSignal));
 });
 
 it('lets an existing account complete its private profile before showing the salon', async () => {
@@ -933,7 +982,10 @@ it('keeps the room visible after a transient timer error and allows the timer to
 it('discards an in-flight private invite join after denial and still allows signing out', async () => {
   window.history.replaceState({}, '', `/salon?davet=${token}`);
   gateway.getInvite.mockResolvedValue(invitation);
-  gateway.signOut.mockImplementation(async () => authUpdate(null));
+  gateway.signOut.mockImplementation(async () => {
+    authUpdate(null);
+    return true;
+  });
   const lateJoin = Promise.withResolvers<ConnectedRoom>();
   gateway.joinRoom.mockReturnValueOnce(lateJoin.promise);
   render(<EtutApp />);

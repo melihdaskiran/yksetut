@@ -872,6 +872,34 @@ describe('Supabase room gateway', () => {
     expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_leave_room', { p_room_id: room.id });
   });
 
+  it('signs out the requesting account with local scope', async () => {
+    const gateway = await browserGateway();
+    supabase.client.auth.signOut.mockResolvedValueOnce({ error: null });
+
+    await expect(gateway.signOut(studentSession.user.id, new AbortController().signal)).resolves.toBe(true);
+    expect(supabase.client.auth.signOut).toHaveBeenCalledExactlyOnceWith({ scope: 'local' });
+  });
+
+  it('does not sign out a different account found in session storage', async () => {
+    const gateway = await browserGateway();
+
+    await expect(gateway.signOut('other-student', new AbortController().signal)).resolves.toBe(false);
+    expect(supabase.client.auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it('cancels sign-out when the initiating session changes during verification', async () => {
+    const gateway = await browserGateway();
+    const controller = new AbortController();
+    const lookup = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+    supabase.client.auth.getSession.mockReturnValueOnce(lookup.promise);
+    const result = gateway.signOut(studentSession.user.id, controller.signal);
+    controller.abort();
+    lookup.resolve({ data: { session: studentSession }, error: null });
+
+    await expect(result).resolves.toBe(false);
+    expect(supabase.client.auth.signOut).not.toHaveBeenCalled();
+  });
+
   it('awaits account confirmation and maps sign-in errors', async () => {
     const gateway = await browserGateway();
     const { auth } = supabase.client;

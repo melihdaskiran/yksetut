@@ -54,7 +54,7 @@ export type RoomsGateway = {
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
   subscribeRecovery(listener: (accountId: string) => void): () => void;
   updatePassword(expectedAccountId: string, password: string): Promise<void>;
-  signOut(): Promise<void>;
+  signOut(expectedAccountId: string, signal: AbortSignal): Promise<boolean>;
   listRooms(): Promise<ConnectedRoom[]>;
   listRoomDirectory(expectedAccountId: string, cursors: RoomDirectoryCursors): Promise<RoomDirectory>;
   createRoom(expectedAccountId: string, input: RoomInput): Promise<ConnectedRoom>;
@@ -449,9 +449,13 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       await recoverySession();
     },
 
-    async signOut() {
+    async signOut(expectedAccountId, signal) {
+      if (signal.aborted) return false;
+      const session = await currentSession();
+      if (signal.aborted || session?.user?.id !== expectedAccountId) return false;
       const { error } = await client.auth.signOut({ scope: 'local' });
       if (error) throw toAuthError(error, 'Oturum kapatılamadı. Tekrar dene.');
+      return true;
     },
 
     async listRooms() {

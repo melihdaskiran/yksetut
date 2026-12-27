@@ -32,7 +32,6 @@ import { Input } from "@/components/ui/input";
 
 import { accountPath, readInvite, salonPath } from "../auth/auth-navigation";
 import { ProfileCompletion } from "../auth/profile-completion";
-import { isRoomAccessDenied } from "./access-error";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
@@ -289,16 +288,9 @@ export default function EtutApp() {
 
   function signOut() {
     void runRoomAction(async () => {
-      if (activeRoom) {
-        try {
-          await directory.leaveRoom(activeRoom);
-        } catch (error) {
-          if (!isRoomAccessDenied(error)) throw error;
-        }
-      }
-      await directory.signOut();
-      setProgressAccountRevision(null);
-      clearInvite();
+      if (!await directory.signOut(activeRoom)) return;
+      setProgressAccountRevision(revision => revision === directory.accountRevision ? null : revision);
+      if (inviteToken) clearInvite(inviteToken);
     });
   }
 

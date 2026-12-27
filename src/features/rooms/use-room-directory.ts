@@ -17,7 +17,7 @@ type ScopedMessage = { accountId: string; message: string };
 type DirectoryError = ScopedMessage & ({ denied: true; code: AccountAccessDeniedCode } | { denied: false; history: PageHistory });
 type InviteSnapshot = { accountId: string; token: string; invite: RoomInvite | null; error?: string };
 type InviteSync = { refresh: () => void; expire: (token: string) => void; invalidate: () => void };
-type AccessScope = { accountId: string; denied: boolean };
+type AccessScope = { accountId: string; denied: boolean; sessionLifetime: AbortController };
 
 const firstPage: PageHistory = { public: [null], private: [null] };
 const emptyPage: RoomPage = { rooms: [], nextCursor: null };
@@ -72,7 +72,8 @@ export function useRoomDirectory(inviteToken: string | null) {
     let authChanged = false;
     function showAccount(next: Account | null) {
       if (currentScope.current?.accountId !== next?.id) {
-        currentScope.current = next ? { accountId: next.id, denied: false } : null;
+        currentScope.current?.sessionLifetime.abort();
+        currentScope.current = next ? { accountId: next.id, denied: false, sessionLifetime: new AbortController() } : null;
         setAccountRevision(revision => revision + 1);
         clearDirectory();
         setDirectoryError(undefined);
@@ -97,6 +98,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     });
     return () => {
       active = false;
+      currentScope.current?.sessionLifetime.abort();
       currentScope.current = null;
       unsubscribe();
     };
@@ -393,8 +395,28 @@ export function useRoomDirectory(inviteToken: string | null) {
     );
   }
 
-  async function signOut() {
-    await requireGateway().signOut();
+  async function signOut(room: ConnectedRoom | null) {
+    const scope = currentScope.current;
+    if (!scope || scope.accountId !== accountId) return false;
+
+    const signal = scope.sessionLifetime.signal;
+    if (room) {
+      try {
+        await leaveRoom(room);
+      } catch (error) {
+        if (!signal.aborted && !isRoomAccessDenied(error)) throw error;
+      }
+    }
+    if (signal.aborted) return false;
+
+    try {
+      const signedOut = await requireGateway().signOut(scope.accountId, signal);
+      const current = currentScope.current;
+      return signedOut && (current === null || current.sessionLifetime === scope.sessionLifetime);
+    } catch (error) {
+      if (signal.aborted) return false;
+      throw error;
+    }
   }
 
   return {
