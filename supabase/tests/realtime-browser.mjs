@@ -165,8 +165,9 @@ async function verifyRealtime() {
   let browser;
 
   async function signIn(email) {
-    const page = await browser.newPage({ viewport: { width: 390, height: 850 }, reducedMotion: 'reduce' });
-    page.setDefaultTimeout(10_000);
+    const context = await browser.newContext({ viewport: { width: 390, height: 850 }, reducedMotion: 'reduce' });
+    context.setDefaultTimeout(10_000);
+    const page = await context.newPage();
     const watch = watchRoomChanges(page, socketOrigin);
     const response = await page.goto(`${appOrigin}/giris`);
     const headers = response?.headers();
