@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError, AuthRetryableFetchError, AuthSessionMissingError } from '@supabase/supabase-js';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import type { ChatReport, ChatReports } from '../admin/admin-model';
-import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoundProgress, SharedRound } from './rooms-gateway';
+import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoomsGateway, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
   const channel = {
@@ -382,6 +382,18 @@ describe('Supabase room gateway', () => {
       name: 'Özel etüt', subject: 'Matematik', capacity: 4, visibility: 'private' as const, workMinutes: 25, breakMinutes: 5,
     };
     const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+    const accountId = studentSession.user.id;
+    const operations: Array<{
+      action: string;
+      invoke: (gateway: RoomsGateway, signal: AbortSignal) => Promise<unknown>;
+    }> = [
+      { action: 'list-room-directory', invoke: (gateway, signal) => gateway.listRoomDirectory(accountId, cursors, signal) },
+      { action: 'get-invite', invoke: (gateway, signal) => gateway.getInvite(accountId, inviteToken, signal) },
+      { action: 'create-room', invoke: (gateway, signal) => gateway.createRoom(accountId, roomInput, signal) },
+      { action: 'join-room', invoke: (gateway, signal) => gateway.joinRoom(accountId, { inviteToken }, signal) },
+      { action: 'leave-room', invoke: (gateway, signal) => gateway.leaveRoom(accountId, roomId, signal) },
+      { action: 'rotate-room-invite', invoke: (gateway, signal) => gateway.rotateRoomInvite(accountId, roomId, inviteToken, signal) },
+    ];
 
     it('does not send directory, invite, or membership requests for a different account', async () => {
       const gateway = await browserGateway();
@@ -399,7 +411,7 @@ describe('Supabase room gateway', () => {
       expect(fetchRooms).not.toHaveBeenCalled();
     });
 
-    it.each(['directory', 'invite'] as const)('cancels a %s read before sending it if the session ends during verification', async kind => {
+    it.each(operations)('cancels $action before sending it if the session ends during verification', async ({ invoke }) => {
       const gateway = await browserGateway();
       const controller = new AbortController();
       const session = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
@@ -407,21 +419,16 @@ describe('Supabase room gateway', () => {
       supabase.client.auth.getSession.mockReturnValueOnce(session.promise);
       vi.stubGlobal('fetch', fetchRooms);
 
-      const read = kind === 'directory'
-        ? gateway.listRoomDirectory(studentSession.user.id, cursors, controller.signal)
-        : gateway.getInvite(studentSession.user.id, inviteToken, controller.signal);
+      const request = invoke(gateway, controller.signal);
       expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
       controller.abort();
       session.resolve({ data: { session: studentSession }, error: null });
 
-      await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
       expect(fetchRooms).not.toHaveBeenCalled();
     });
 
-    it.each([
-      { kind: 'directory', path: '/api/etut/list-room-directory' },
-      { kind: 'invite', path: '/api/etut/get-invite' },
-    ])('forwards the signal and discards a late $kind response after cancellation', async ({ kind, path }) => {
+    it.each(operations)('forwards the signal and discards a late $action response after cancellation', async ({ action, invoke }) => {
       const gateway = await browserGateway();
       const controller = new AbortController();
       const started = Promise.withResolvers<void>();
@@ -432,15 +439,13 @@ describe('Supabase room gateway', () => {
       });
       vi.stubGlobal('fetch', fetchRooms);
 
-      const read = kind === 'directory'
-        ? gateway.listRoomDirectory(studentSession.user.id, cursors, controller.signal)
-        : gateway.getInvite(studentSession.user.id, inviteToken, controller.signal);
+      const request = invoke(gateway, controller.signal);
       await started.promise;
-      expect(fetchRooms).toHaveBeenCalledExactlyOnceWith(path, expect.objectContaining({ signal: controller.signal }));
+      expect(fetchRooms).toHaveBeenCalledExactlyOnceWith(`/api/etut/${action}`, expect.objectContaining({ signal: controller.signal }));
       controller.abort();
       response.resolve(Response.json({ data: null, error: null }));
 
-      await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
       expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
     });
 

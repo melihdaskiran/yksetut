@@ -343,16 +343,17 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   async function runMutation<T>(
-    mutate: (gateway: RoomsGateway, accountId: string) => Promise<T>,
+    mutate: (gateway: RoomsGateway, accountId: string, signal: AbortSignal) => Promise<T>,
     apply: (result: T) => void,
     onSettled?: () => void,
   ) {
     const scope = currentScope.current;
     const version = mutationVersion.current;
     if (historySuspended.current || !scope || scope.sessionLifetime.signal !== accountSignal || scope.denied || scope.accountId !== roomAccountId) return;
-    const isCurrent = () => currentScope.current === scope && version === mutationVersion.current;
+    const signal = scope.sessionLifetime.signal;
+    const isCurrent = () => !signal.aborted && currentScope.current === scope && version === mutationVersion.current;
     try {
-      const result = await mutate(requireGateway(), scope.accountId);
+      const result = await mutate(requireGateway(), scope.accountId, signal);
       if (isCurrent()) apply(result);
     } catch (error) {
       if (!isCurrent()) return;
@@ -364,15 +365,15 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   function createRoom(input: RoomInput) {
-    return runMutation((gateway, accountId) => gateway.createRoom(accountId, input), room => updateMembership(room, room));
+    return runMutation((gateway, accountId, signal) => gateway.createRoom(accountId, input, signal), room => updateMembership(room, room));
   }
 
   function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[1]) {
     const version = mutationVersion.current;
-    return runMutation(async (gateway, accountId) => {
+    return runMutation(async (gateway, accountId, signal) => {
       const invite = inviteSync.current;
       try {
-        return await gateway.joinRoom(accountId, join);
+        return await gateway.joinRoom(accountId, join, signal);
       } catch (error) {
         if (mutationVersion.current === version && join.inviteToken && isRoomAccessDenied(error) && error.code === "etut_room_not_found") {
           invite?.expire(join.inviteToken);
@@ -383,7 +384,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   function leaveRoom(room: ConnectedRoom) {
-    return runMutation((gateway, accountId) => gateway.leaveRoom(accountId, room.id), () => {
+    return runMutation((gateway, accountId, signal) => gateway.leaveRoom(accountId, room.id, signal), () => {
       const occupiedSeats = room.occupiedSeats.filter((seat) => seat !== room.mySeat);
       updateMembership({ ...room, occupiedSeats, participants: occupiedSeats.length, mySeat: null }, null);
     });
@@ -396,7 +397,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     }
 
     return runMutation(
-      (gateway, accountId) => gateway.rotateRoomInvite(accountId, room.id, previousToken),
+      (gateway, accountId, signal) => gateway.rotateRoomInvite(accountId, room.id, previousToken, signal),
       (inviteToken) => {
         cancelDirectoryRead();
         setSnapshot((current) => {

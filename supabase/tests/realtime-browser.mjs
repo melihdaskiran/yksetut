@@ -110,23 +110,45 @@ async function stopApp(app) {
   if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL');
 }
 
-async function verifyInviteReadCancellation(invitePage, sessionPage, appOrigin, roomId) {
+async function verifyInviteRequestCancellation(invitePage, sessionPage, appOrigin, roomId) {
   const inviteApi = `${appOrigin}/api/etut/get-invite`;
-  const upstream = Promise.withResolvers();
+  const joinApi = `${appOrigin}/api/etut/join-room`;
+  const joinCaptured = Promise.withResolvers();
   const release = Promise.withResolvers();
-  let canceled = false;
-  await invitePage.route(inviteApi, async route => {
-    try {
-      const response = await route.fetch({ timeout: 5_000 });
-      upstream.resolve({ request: route.request(), response });
-      await release.promise;
-      if (!canceled) await route.fulfill({ response });
-    } catch (error) {
-      upstream.reject(error);
-    }
+  await invitePage.route(joinApi, async route => {
+    joinCaptured.resolve(route.request());
+    await release.promise;
+    // Release interception without forwarding the pending mutation to the server.
+    await route.abort().catch(() => {});
   }, { times: 1 });
 
   try {
+    const dialog = invitePage.getByRole('dialog', { name: 'Özel oda daveti' });
+    await dialog.getByLabel('Oda parolası').fill(roomPassword);
+    const [join] = await Promise.all([
+      Promise.race([joinCaptured.promise, delay(realtimeTimeout, undefined, { ref: false }).then(() => {
+        throw new Error('The pending invite join was not captured');
+      })]),
+      dialog.getByRole('button', { name: 'Odaya katıl', exact: true }).click(),
+    ]);
+    assert.equal(join.method(), 'POST', 'The dialog submits a join request');
+    assert.ok((await join.headerValue('authorization'))?.startsWith('Bearer '), 'The join uses the fixture session');
+    assert.equal(join.postDataJSON()?.p_room_id, roomId, 'The pending join targets the current private room');
+
+    await sessionPage.bringToFront();
+    const upstream = Promise.withResolvers();
+    let readCanceled = false;
+    await invitePage.route(inviteApi, async route => {
+      try {
+        const response = await route.fetch({ timeout: 5_000 });
+        upstream.resolve({ request: route.request(), response });
+        await release.promise;
+        if (!readCanceled) await route.fulfill({ response });
+      } catch (error) {
+        upstream.reject(error);
+      }
+    }, { times: 1 });
+
     const [{ request, response }] = await Promise.all([
       Promise.race([upstream.promise, delay(realtimeTimeout, undefined, { ref: false }).then(() => {
         throw new Error('The pending private invite lookup was not captured');
@@ -135,15 +157,17 @@ async function verifyInviteReadCancellation(invitePage, sessionPage, appOrigin, 
     ]);
     assert.ok(response.ok(), 'The invite lookup has an authorized response in flight');
     assert.equal((await response.json()).data?.id, roomId, 'The response contains the current private room');
-    const [failed] = await Promise.all([
+    const [failedRead, failedJoin] = await Promise.all([
       invitePage.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === request }),
+      invitePage.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === join }),
       sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).click(),
       invitePage.getByRole('link', { name: 'Giriş yap', exact: true }).waitFor(),
     ]);
-    canceled = true;
-    assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending invite lookup');
-    await invitePage.getByRole('dialog', { name: 'Özel oda daveti' }).waitFor({ state: 'detached' });
-    console.log('Verified that cross-tab sign-out aborts the pending private invite lookup and removes its dialog in Chromium.');
+    readCanceled = true;
+    assert.match(failedRead.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending invite lookup');
+    assert.match(failedJoin.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending invite join');
+    await dialog.waitFor({ state: 'detached' });
+    console.log('Verified that cross-tab sign-out aborts the pending private invite lookup and join and removes its dialog in Chromium.');
   } finally {
     release.resolve();
   }
@@ -427,8 +451,7 @@ async function verifyRealtime() {
     await sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).waitFor();
     await guest.page.goto(renewedInvite.href);
     await dialog.getByRole('heading', { name: roomName, exact: true }).waitFor();
-    await sessionPage.bringToFront();
-    await verifyInviteReadCancellation(guest.page, sessionPage, appOrigin, roomId);
+    await verifyInviteRequestCancellation(guest.page, sessionPage, appOrigin, roomId);
   } finally {
     try {
       await browser?.close();

@@ -575,7 +575,9 @@ export default function EtutApp() {
           key={`${directory.accountRevision}:${inviteToken}:${invite.id}`}
           invite={invite}
           onJoin={(password) => directory.joinRoom({ roomId: invite.id, inviteToken, password })}
-          onClose={() => clearInvite(inviteToken)}
+          onClose={() => {
+            if (directory.accountSignal?.aborted === false) clearInvite(inviteToken);
+          }}
         />
       )}
     </div>

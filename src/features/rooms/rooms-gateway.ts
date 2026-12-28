@@ -57,11 +57,11 @@ export type RoomsGateway = {
   signOut(expectedAccountId: string, signal: AbortSignal): Promise<boolean>;
   listRooms(): Promise<ConnectedRoom[]>;
   listRoomDirectory(expectedAccountId: string, cursors: RoomDirectoryCursors, signal?: AbortSignal): Promise<RoomDirectory>;
-  createRoom(expectedAccountId: string, input: RoomInput): Promise<ConnectedRoom>;
-  joinRoom(expectedAccountId: string, input: JoinRoomInput): Promise<ConnectedRoom>;
-  leaveRoom(expectedAccountId: string, roomId: string): Promise<void>;
+  createRoom(expectedAccountId: string, input: RoomInput, signal?: AbortSignal): Promise<ConnectedRoom>;
+  joinRoom(expectedAccountId: string, input: JoinRoomInput, signal?: AbortSignal): Promise<ConnectedRoom>;
+  leaveRoom(expectedAccountId: string, roomId: string, signal?: AbortSignal): Promise<void>;
   getInvite(expectedAccountId: string, token: string, signal?: AbortSignal): Promise<RoomInvite | null>;
-  rotateRoomInvite(expectedAccountId: string, roomId: string, expectedToken: string): Promise<string>;
+  rotateRoomInvite(expectedAccountId: string, roomId: string, expectedToken: string, signal?: AbortSignal): Promise<string>;
   subscribeRooms(listener: () => void): () => void;
   getRound(expectedAccountId: string, roomId: string): Promise<SharedRound>;
   startRound(expectedAccountId: string, roomId: string): Promise<SharedRound>;
@@ -473,7 +473,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
     },
 
-    async createRoom(expectedAccountId, input) {
+    async createRoom(expectedAccountId, input, signal) {
       const { data, error } = await scopedRpc('etut_create_room', expectedAccountId, [{
         p_name: input.name.trim(),
         p_subject: input.subject.trim(),
@@ -482,25 +482,25 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
         p_work_minutes: input.workMinutes,
         p_break_minutes: input.breakMinutes,
         p_password: input.visibility === 'private' ? input.password || null : null,
-      }]);
+      }], signal);
       return requireResult(data, error, 'Oda oluşturulamadı. Tekrar dene.');
     },
 
-    async joinRoom(expectedAccountId, input) {
+    async joinRoom(expectedAccountId, input, signal) {
       const { data, error } = await scopedRpc('etut_join_room', expectedAccountId, [{
         p_room_id: input.roomId ?? null,
         p_seat: input.seat ?? null,
         p_invite_token: input.inviteToken ?? null,
         p_password: input.password || null,
-      }]);
+      }], signal);
       const fallback = 'Odaya katılınamadı. Tekrar dene.';
       const result = requireResult(data, error, fallback);
       if ('error' in result) throw toRoomError(result.error, fallback);
       return result;
     },
 
-    async leaveRoom(expectedAccountId, roomId) {
-      const { error } = await scopedRpc('etut_leave_room', expectedAccountId, [{ p_room_id: roomId }]);
+    async leaveRoom(expectedAccountId, roomId, signal) {
+      const { error } = await scopedRpc('etut_leave_room', expectedAccountId, [{ p_room_id: roomId }], signal);
       checkRoomError(error, 'Odadan ayrılamadın. Tekrar dene.');
     },
 
@@ -510,14 +510,15 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return data;
     },
 
-    async rotateRoomInvite(expectedAccountId, roomId, expectedToken) {
+    async rotateRoomInvite(expectedAccountId, roomId, expectedToken, signal) {
       const fallback = 'Davet bağlantısı yenilenemedi. Tekrar dene.';
       if (!roomIdPattern.test(roomId) || !isRoomInviteToken(expectedToken)) throw new Error(fallback);
 
       const result = await scopedRpc('etut_rotate_room_invite', expectedAccountId, [{
         p_room_id: roomId,
         p_expected_token: expectedToken,
-      }]).catch((error: unknown) => {
+      }], signal).catch((error: unknown) => {
+        signal?.throwIfAborted();
         if (error instanceof AccountAccessDeniedError) throw error;
         return null;
       });
