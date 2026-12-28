@@ -210,6 +210,107 @@ it('lets the same session sign out after the room access check denies it', async
   expect(gateway.signOut).toHaveBeenCalledExactlyOnceWith(account.id, expect.any(AbortSignal));
 });
 
+it('reloads the profile, directory and unchanged invite after batched same-account reauthentication', async () => {
+  const refreshedProfile = Promise.withResolvers<typeof profile>();
+  const refreshedInvite = { ...invitation, name: 'Güncel fizik etüdü' };
+  const oldPrivateRoom = { ...ownedPrivateRoom, mySeat: null, participants: 0, occupiedSeats: [] };
+  database = [publicRoom, oldPrivateRoom];
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  gateway.getProfile.mockResolvedValueOnce(profile).mockReturnValueOnce(refreshedProfile.promise);
+  gateway.isAdmin.mockResolvedValueOnce(true).mockResolvedValue(false);
+  gateway.getInvite.mockResolvedValueOnce(invitation).mockResolvedValue(refreshedInvite);
+  render(<EtutApp />);
+  await screen.findByRole('link', { name: 'Yönetim' });
+  await screen.findByRole('dialog', { name: 'Özel oda daveti' });
+  const previousReads = gateway.listRoomDirectory.mock.calls.length;
+
+  database = [publicRoom];
+  act(() => {
+    authUpdate(null);
+    authUpdate(account);
+  });
+  expect(screen.queryByRole('link', { name: 'Yönetim' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: 'Özel oda daveti' })).toBeNull();
+  expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(previousReads);
+  await waitFor(() => expect(gateway.getProfile).toHaveBeenCalledTimes(2));
+
+  await act(async () => refreshedProfile.resolve(profile));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
+  expect(dialog.getByRole('heading', { name: refreshedInvite.name })).toBeTruthy();
+  expect(gateway.getInvite).toHaveBeenNthCalledWith(2, account.id, token);
+  await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
+  expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(previousReads + 1);
+  expect(screen.queryByRole('button', { name: invitation.name })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Yönetim' })).toBeNull();
+});
+
+it('discards a profile response from before same-account reauthentication', async () => {
+  const oldProfile = Promise.withResolvers<null>();
+  gateway.getProfile.mockReturnValueOnce(oldProfile.promise).mockResolvedValue(profile);
+  gateway.isAdmin.mockResolvedValueOnce(true).mockResolvedValue(false);
+  render(<EtutApp />);
+  await waitFor(() => expect(gateway.getProfile).toHaveBeenCalledOnce());
+
+  act(() => {
+    authUpdate(null);
+    authUpdate(account);
+  });
+  await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
+  await act(async () => oldProfile.resolve(null));
+
+  expect(screen.queryByRole('heading', { name: 'Profilini tamamla' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Yönetim' })).toBeNull();
+});
+
+it('keeps only the current session action pending after a delayed room exit', async () => {
+  const oldLeave = Promise.withResolvers<void>();
+  const newSignOut = Promise.withResolvers<boolean>();
+  database = [ownedPrivateRoom];
+  gateway.leaveRoom.mockReturnValueOnce(oldLeave.promise);
+  gateway.signOut.mockReturnValueOnce(newSignOut.promise);
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  const signOut = screen.getByRole<HTMLButtonElement>('button', { name: 'Çıkış yap' });
+  fireEvent.click(signOut);
+  expect(signOut.disabled).toBe(true);
+
+  database = [publicRoom];
+  act(() => {
+    authUpdate(null);
+    authUpdate(account);
+  });
+  await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
+  expect(signOut.disabled).toBe(false);
+  fireEvent.click(signOut);
+  expect(gateway.signOut).toHaveBeenCalledOnce();
+  expect(signOut.disabled).toBe(true);
+
+  await act(async () => oldLeave.resolve());
+  expect(gateway.signOut).toHaveBeenCalledOnce();
+  expect(signOut.disabled).toBe(true);
+  await act(async () => newSignOut.resolve(true));
+  expect(signOut.disabled).toBe(false);
+});
+
+it('hides a room action error after same-account reauthentication', async () => {
+  const message = 'Oda bağlantısı şu anda kullanılamıyor.';
+  database = [ownedPrivateRoom];
+  gateway.leaveRoom.mockRejectedValueOnce(new Error(message));
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Çıkış yap' }));
+  await screen.findByText(message);
+
+  database = [publicRoom];
+  act(() => {
+    authUpdate(null);
+    authUpdate(account);
+  });
+  expect(screen.queryByText(message)).toBeNull();
+  await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
+  expect(screen.queryByText(message)).toBeNull();
+});
+
 it('lets an existing account complete its private profile before showing the salon', async () => {
   gateway.getProfile.mockResolvedValue(null);
   gateway.completeProfile.mockResolvedValue(profile);
@@ -224,7 +325,7 @@ it('lets an existing account complete its private profile before showing the sal
   await screen.findByRole('heading', { name: 'Etüt salonu' });
   expect(gateway.completeProfile).toHaveBeenCalledWith(account.id, {
     username: profile.username, age: profile.age, noticeVersion: profile.noticeVersion,
-  });
+  }, expect.any(AbortSignal));
 });
 
 it('keeps the room invitation on the link to sign in', async () => {

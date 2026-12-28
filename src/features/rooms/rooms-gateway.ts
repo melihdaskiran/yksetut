@@ -42,9 +42,9 @@ export type RoomsGateway = {
   getAccountData(expectedAccountId: string, signal?: AbortSignal): Promise<AccountData>;
   subscribeAccount(listener: (account: Account | null) => void): () => void;
   authenticate(mode: AuthMode, email: string, password: string, inviteToken?: string | null, profile?: ProfileInput): Promise<'signed-in' | 'confirm-email'>;
-  getProfile(expectedAccountId: string): Promise<AccountProfile | null>;
-  completeProfile(expectedAccountId: string, profile: ProfileInput): Promise<AccountProfile>;
-  isAdmin(expectedAccountId: string): Promise<boolean>;
+  getProfile(expectedAccountId: string, signal?: AbortSignal): Promise<AccountProfile | null>;
+  completeProfile(expectedAccountId: string, profile: ProfileInput, signal?: AbortSignal): Promise<AccountProfile>;
+  isAdmin(expectedAccountId: string, signal?: AbortSignal): Promise<boolean>;
   getAdminSummary(expectedAccountId: string): Promise<AdminSummary>;
   getAdminMembers(expectedAccountId: string, search: string, offset: number): Promise<AdminMembers>;
   setMemberBan(expectedAccountId: string, userId: string, banned: boolean): Promise<void>;
@@ -354,23 +354,23 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return data.session ? 'signed-in' : 'confirm-email';
     },
 
-    async getProfile(expectedAccountId) {
-      const { data, error } = await accountRpc('etut_get_profile', expectedAccountId, []);
+    async getProfile(expectedAccountId, signal) {
+      const { data, error } = await accountRpc('etut_get_profile', expectedAccountId, [], signal);
       checkRoomError(error, 'Profil bilgisi yüklenemedi.');
       return data;
     },
 
-    async completeProfile(expectedAccountId, profile) {
+    async completeProfile(expectedAccountId, profile, signal) {
       const { data, error } = await accountRpc('etut_complete_profile', expectedAccountId, [{
         p_username: profile.username,
         p_age: profile.age,
         p_notice_version: profile.noticeVersion,
-      }]);
+      }], signal);
       return requireResult(data, error, 'Profil bilgisi kaydedilemedi.');
     },
 
-    async isAdmin(expectedAccountId) {
-      const { data, error } = await accountRpc('etut_is_admin', expectedAccountId, []);
+    async isAdmin(expectedAccountId, signal) {
+      const { data, error } = await accountRpc('etut_is_admin', expectedAccountId, [], signal);
       return requireResult(data, error, 'Yönetici yetkisi kontrol edilemedi.');
     },
 

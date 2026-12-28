@@ -60,6 +60,7 @@ const phaseLabels: Record<Room["status"], string> = {
 type Theme = (typeof themes)[number];
 type SeatSelection = { roomId: string; seat: number | null };
 type RoomPageNavigation = ReturnType<typeof useRoomDirectory>["pagination"]["public"];
+type RoomAction = { revision: number } & ({ status: "pending" } | { status: "error"; message: string });
 const themeKey = "etut-theme";
 const themeChange = "etut-theme-change";
 const narrowViewport = "(max-width: 680px)";
@@ -166,9 +167,8 @@ export default function EtutApp() {
   const [session, setSession] = useState<SeatSelection | null>(null);
   const [createAccountRevision, setCreateAccountRevision] = useState<number | null>(null);
   const [progressAccountRevision, setProgressAccountRevision] = useState<number | null>(null);
-  const [actionError, setActionError] = useState("");
-  const [pending, setPending] = useState(false);
-  const operation = useRef(false);
+  const [roomAction, setRoomAction] = useState<RoomAction | null>(null);
+  const operation = useRef<RoomAction | null>(null);
   const [showThemes, setShowThemes] = useState(false);
   const [manualView, setManualView] = useState<"map" | "list" | null>(null);
   const nextRoomIndex = useRef(1);
@@ -176,6 +176,9 @@ export default function EtutApp() {
   const isCompact = useSyncExternalStore(subscribeToViewport, () => window.matchMedia(narrowViewport).matches, () => false);
   const inviteToken = useSyncExternalStore(subscribeToInvite, readInviteToken, () => null);
   const directory = useRoomDirectory(inviteToken);
+  const visibleRoomAction = roomAction?.revision === directory.accountRevision ? roomAction : null;
+  const pending = visibleRoomAction?.status === "pending";
+  const actionError = visibleRoomAction?.status === "error" ? visibleRoomAction.message : undefined;
   const invite = directory.invite?.invite;
   const { accountProfile } = directory;
   const profileState = accountProfile.state;
@@ -247,18 +250,22 @@ export default function EtutApp() {
   }
 
   async function runRoomAction(action: () => Promise<void>) {
-    if (operation.current) return;
-    operation.current = true;
-    setPending(true);
-    setActionError("");
+    const revision = directory.accountRevision;
+    if (operation.current?.revision === revision) return;
+    const current = { revision, status: "pending" } as const;
+    operation.current = current;
+    setRoomAction(current);
     try {
       await action();
     } catch (error) {
-      setActionError(errorMessage(error, "İşlem tamamlanamadı."));
+      if (operation.current !== current) return;
+      setRoomAction({ revision, status: "error", message: errorMessage(error, "İşlem tamamlanamadı.") });
       void directory.refresh();
     } finally {
-      operation.current = false;
-      setPending(false);
+      if (operation.current === current) {
+        operation.current = null;
+        setRoomAction(previous => previous === current ? null : previous);
+      }
     }
   }
 
@@ -399,7 +406,7 @@ export default function EtutApp() {
         </main>
       ) : profileBlocked ? (
         profileState.status === "missing" ? (
-          <ProfileCompletion key={directory.account?.id} onComplete={accountProfile.complete} />
+          <ProfileCompletion key={directory.accountRevision} onComplete={accountProfile.complete} />
         ) : (
           <main className="etut-main">
             {profileState.status === "error" ? (
@@ -415,13 +422,13 @@ export default function EtutApp() {
           {directory.account && activeRoom?.visibility === "private" &&
             activeRoom.ownerId === directory.account.id && activeRoom.inviteToken && (
             <InviteLink
-              key={`invite:${directory.account.id}:${activeRoom.id}`}
+              key={`invite:${directory.accountRevision}:${activeRoom.id}`}
               token={activeRoom.inviteToken}
               onRotate={() => directory.rotateRoomInvite(activeRoom)}
             />
           )}
           <StudyRoom
-            key={directory.account ? `${directory.account.id}:${joinedRoom.id}` : joinedRoom.id}
+            key={directory.account ? `${directory.accountRevision}:${joinedRoom.id}` : joinedRoom.id}
             room={joinedRoom}
             onLeave={leaveRoom}
             onAccessLost={directory.onRoomAccessLost}

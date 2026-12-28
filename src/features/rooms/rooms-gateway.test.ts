@@ -535,6 +535,42 @@ describe('Supabase room gateway', () => {
       await expect(gateway.isAdmin(studentSession.user.id)).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
       expect(supabase.client.rpc.mock.calls).toEqual([['etut_get_profile'], ['etut_is_admin']]);
     });
+
+    it('cancels a profile write before sending it if the session ends during verification', async () => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const currentSession = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+      supabase.client.auth.getSession.mockReturnValueOnce(currentSession.promise);
+
+      const write = gateway.completeProfile(studentSession.user.id, input, controller.signal);
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+      controller.abort();
+      currentSession.resolve({ data: { session: studentSession }, error: null });
+
+      await expect(write).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('forwards the session signal and rejects a late profile response after cancellation', async () => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchProfile = vi.fn(() => {
+        started.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal('fetch', fetchProfile);
+
+      const read = gateway.getProfile(studentSession.user.id, controller.signal);
+      await started.promise;
+      expect(fetchProfile).toHaveBeenCalledExactlyOnceWith('/api/etut/get-profile', expect.objectContaining({ signal: controller.signal }));
+      controller.abort();
+      response.resolve(Response.json({ data: profile, error: null }));
+
+      await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    });
   });
 
   describe('personal data summary', () => {
