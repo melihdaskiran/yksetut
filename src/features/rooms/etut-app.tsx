@@ -442,8 +442,13 @@ export default function EtutApp() {
             seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
           />
         </>
-      ) : visibleProgressAccount ? (
-        <ProgressView key={visibleProgressAccount} accountId={visibleProgressAccount} onClose={() => setProgressAccountRevision(null)} />
+      ) : visibleProgressAccount && directory.accountSignal ? (
+        <ProgressView
+          key={directory.accountRevision}
+          accountId={visibleProgressAccount}
+          sessionSignal={directory.accountSignal}
+          onClose={() => setProgressAccountRevision(null)}
+        />
       ) : (
         <main className="etut-main">
           <header className="etut-heading">

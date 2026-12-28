@@ -427,6 +427,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     configured,
     account,
     accountRevision,
+    accountSignal,
     accountProfile,
     authError,
     accessDenied,

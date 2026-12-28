@@ -1142,8 +1142,8 @@ it('opens personal progress, retries a failed load and shows the saved daily goa
   expect(screen.getByRole('heading', { name: 'Etüt salonu' })).toBeTruthy();
 });
 
-it('cancels the old progress requests when another account signs in', async () => {
-  const other: Account = { id: 'another-student', email: 'another@example.test' };
+it.each([false, true])('cancels old progress requests before the next session renders (same account: %s)', async sameAccount => {
+  const nextAccount: Account = sameAccount ? account : { id: 'another-student', email: 'another@example.test' };
   const pendingRead = Promise.withResolvers<ProgressSummary>();
   const pendingWrite = Promise.withResolvers<ProgressSummary>();
   gateway.getProgress.mockResolvedValueOnce(progressSummary).mockReturnValueOnce(pendingRead.promise);
@@ -1158,16 +1158,21 @@ it('cancels the old progress requests when another account signs in', async () =
   const readSignal = gateway.getProgress.mock.lastCall?.[1] as AbortSignal;
   const writeSignal = gateway.setGoal.mock.lastCall?.[2] as AbortSignal;
 
-  act(() => authUpdate(other));
+  expect(readSignal.aborted).toBe(false);
+  expect(writeSignal.aborted).toBe(false);
+  act(() => {
+    if (sameAccount) authUpdate(null);
+    authUpdate(nextAccount);
+    expect(readSignal.aborted).toBe(true);
+    expect(writeSignal.aborted).toBe(true);
+  });
   expect(await screen.findByRole('heading', { name: 'Etüt salonu' })).toBeTruthy();
-  expect(readSignal.aborted).toBe(true);
-  expect(writeSignal.aborted).toBe(true);
   expect(screen.queryByRole('heading', { name: 'Haftalık sıralama' })).toBeNull();
 
   gateway.getProgress.mockResolvedValueOnce({ ...progressSummary, targetMinutes: 95, todayMinutes: 5 });
   fireEvent.click(await screen.findByRole('button', { name: 'İlerleme' }));
   await screen.findByText('Hedefe 90 dk kaldı.');
-  expect(gateway.getProgress).toHaveBeenLastCalledWith(other.id, expect.any(AbortSignal));
+  expect(gateway.getProgress).toHaveBeenLastCalledWith(nextAccount.id, expect.any(AbortSignal));
   await act(async () => {
     pendingRead.resolve(progressSummary);
     pendingWrite.resolve({ ...progressSummary, targetMinutes: 45 });

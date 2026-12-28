@@ -235,7 +235,41 @@ async function verifyCrossTabProgress(browser, appOrigin, signedIn, adminEmail, 
     assert.equal(await goal.inputValue(), '83');
     await goal.fill('97');
 
-    await signOut();
+    const progressUrl = `${appOrigin}/api/etut/get-progress`;
+    const upstreamProgress = Promise.withResolvers();
+    const releaseProgress = Promise.withResolvers();
+    let canceled = false;
+    await progressPage.route(progressUrl, async route => {
+      try {
+        const response = await route.fetch({ timeout: 5_000 });
+        upstreamProgress.resolve(response);
+        await releaseProgress.promise;
+        if (!canceled) await route.fulfill({ response });
+      } catch (error) {
+        upstreamProgress.reject(error);
+      }
+    }, { times: 1 });
+
+    try {
+      const [response] = await Promise.all([
+        Promise.race([upstreamProgress.promise, delay(10_000, undefined, { ref: false }).then(() => {
+          throw new Error('The fixture progress request was not captured.');
+        })]),
+        progress.getByRole('button', { name: 'Yenile', exact: true }).click(),
+      ]);
+      assert.ok(response.ok(), 'The first account has a valid progress response in flight');
+      assert.equal((await response.json()).data?.targetMinutes, 83, 'The pending response contains the saved fixture goal');
+
+      const [failed] = await Promise.all([
+        progressPage.waitForEvent('requestfailed', { predicate: request => request.url() === progressUrl }),
+        signOut(),
+      ]);
+      canceled = true;
+      assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending progress read');
+    } finally {
+      releaseProgress.resolve();
+    }
+
     await signIn(adminEmail);
     await openProgress.waitFor();
     assert.equal(await progress.count(), 0, 'Signing back into the same account leaves the previous progress view closed');
@@ -248,7 +282,7 @@ async function verifyCrossTabProgress(browser, appOrigin, signedIn, adminEmail, 
     await openProgress.click();
     await goal.waitFor();
     assert.equal(await goal.inputValue(), '60', 'The second account sees its own default goal');
-    console.log('Personal progress browser verification passed: cross-tab sign-out closes the view and each account opens its own goal.');
+    console.log('Personal progress browser verification passed: cross-tab sign-out aborts a pending read and each account opens its own goal.');
   } finally {
     await context.close();
   }
