@@ -110,6 +110,43 @@ async function stopApp(app) {
   if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL');
 }
 
+async function verifyCachedPlaylistCancellation(page, appOrigin, roomId, trackId) {
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route(`${appOrigin}/api/etut/get-playlist`, async route => {
+    try {
+      const response = await route.fetch({ timeout: 5_000, maxRedirects: 0 });
+      captured.resolve({ request: route.request(), response });
+      await release.promise;
+    } catch (error) {
+      captured.reject(error);
+    } finally {
+      await route.abort().catch(() => {});
+    }
+  }, { times: 1 });
+
+  try {
+    const [{ request, response }] = await Promise.all([
+      Promise.race([captured.promise, delay(realtimeTimeout, undefined, { ref: false }).then(() => {
+        throw new Error('The pending private playlist request was not captured');
+      })]),
+      page.evaluate(() => window.dispatchEvent(new Event('online'))),
+    ]);
+    assert.equal(request.method(), 'POST', 'The pending playlist read uses the room API');
+    assert.equal(request.postDataJSON()?.p_room_id, roomId, 'The pending playlist read targets the private room');
+    assert.ok(response.ok(), 'The playlist read has an authorized response in flight');
+    assert.equal((await response.json()).data?.selectedId, trackId, 'The authorized response contains the selected fixture track');
+
+    const [failed] = await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === request }),
+      page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))),
+    ]);
+    assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Caching the page aborts the pending private playlist read');
+  } finally {
+    release.resolve();
+  }
+}
+
 async function verifyInviteRequestCancellation(invitePage, sessionPage, appOrigin, roomId) {
   const inviteApi = `${appOrigin}/api/etut/get-invite`;
   const joinApi = `${appOrigin}/api/etut/join-room`;
@@ -371,7 +408,7 @@ async function verifyRealtime() {
     assert.equal(await playerDocument.textContent(), 'Yerel oda oynatıcısı');
     const guestDocument = await guest.page.evaluate(() => performance.timeOrigin);
 
-    await guest.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    await verifyCachedPlaylistCancellation(guest.page, appOrigin, roomId, selectedTrack.id);
     await guestRoom.waitFor({ state: 'detached' });
     await player.waitFor({ state: 'detached' });
     assert.equal(await guest.page.getByText(activeTrackName, { exact: true }).count(), 0,
@@ -405,7 +442,7 @@ async function verifyRealtime() {
     await guest.watch.waitForSubscription(roomId, 'Restored guest');
     await guest.page.getByRole('button', { name: 'YouTube oynatıcısını aç', exact: true }).click();
     await playerDocument.waitFor({ state: 'attached' });
-    console.log('Verified private room and player cleanup on cached page events, followed by membership revalidation in Chromium.');
+    console.log('Verified private room and player cleanup, playlist request cancellation and membership revalidation on cached page events in Chromium.');
 
     const beforeLeave = owner.watch.updates.length;
     await action(guest.token, 'leave-room', { p_room_id: roomId });

@@ -1058,7 +1058,7 @@ it('lets the room owner start the shared timer and shows members the waiting sta
   fireEvent.click(await screen.findByRole('button', { name: 'Odaklanmayı başlat' }));
 
   await screen.findByText('Odaklanma');
-  expect(gateway.startRound).toHaveBeenCalledExactlyOnceWith(account.id, publicRoom.id);
+  expect(gateway.startRound).toHaveBeenCalledExactlyOnceWith(account.id, publicRoom.id, expect.any(AbortSignal));
   expect(screen.getByText('Sohbet molada açılır.')).toBeTruthy();
 });
 
@@ -1077,7 +1077,7 @@ it('refreshes a seated member’s music queue from room updates and clears it on
   gateway.getPlaylist.mockResolvedValue(next);
   act(() => sessionUpdate());
   await screen.findByText('Odadaki yeni parça');
-  expect(gateway.getPlaylist).toHaveBeenLastCalledWith(account.id, publicRoom.id);
+  expect(gateway.getPlaylist).toHaveBeenLastCalledWith(account.id, publicRoom.id, expect.any(AbortSignal));
 
   fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
   await screen.findByRole('heading', { name: 'Etüt salonu' });

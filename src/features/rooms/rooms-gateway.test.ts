@@ -375,12 +375,13 @@ describe('Supabase room gateway', () => {
     expect(isRoomAccessDenied(error)).toBe(false);
   });
 
-  describe('account-scoped room directory and membership', () => {
+  describe('account-scoped room requests', () => {
     const cursors = { publicCursor: null, privateCursor: null };
     const roomId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
     const roomInput = {
       name: 'Özel etüt', subject: 'Matematik', capacity: 4, visibility: 'private' as const, workMinutes: 25, breakMinutes: 5,
     };
+    const track = { provider: 'youtube' as const, mediaId: 'study-video', title: 'Odak müziği' };
     const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
     const accountId = studentSession.user.id;
     const operations: Array<{
@@ -393,6 +394,19 @@ describe('Supabase room gateway', () => {
       { action: 'join-room', invoke: (gateway, signal) => gateway.joinRoom(accountId, { inviteToken }, signal) },
       { action: 'leave-room', invoke: (gateway, signal) => gateway.leaveRoom(accountId, roomId, signal) },
       { action: 'rotate-room-invite', invoke: (gateway, signal) => gateway.rotateRoomInvite(accountId, roomId, inviteToken, signal) },
+      { action: 'get-round', invoke: (gateway, signal) => gateway.getRound(accountId, roomId, signal) },
+      { action: 'start-round', invoke: (gateway, signal) => gateway.startRound(accountId, roomId, signal) },
+      { action: 'get-chat', invoke: (gateway, signal) => gateway.getChat(accountId, roomId, signal) },
+      { action: 'send-message', invoke: (gateway, signal) => gateway.sendMessage(accountId, roomId, 'İyi çalışmalar!', 'message-1', signal) },
+      { action: 'report-message', invoke: (gateway, signal) => gateway.reportMessage(accountId, roomId, 'message-1', signal) },
+      { action: 'set-chat-block', invoke: (gateway, signal) => gateway.setChatBlock(accountId, roomId, 'member-2', true, signal) },
+      { action: 'get-playlist', invoke: (gateway, signal) => gateway.getPlaylist(accountId, roomId, signal) },
+      { action: 'add-track', invoke: (gateway, signal) => gateway.addTrack(accountId, roomId, track, signal) },
+      { action: 'select-track', invoke: (gateway, signal) => gateway.selectTrack(accountId, roomId, 'track-1', signal) },
+      { action: 'remove-track', invoke: (gateway, signal) => gateway.removeTrack(accountId, roomId, 'track-1', signal) },
+      { action: 'get-round-progress', invoke: (gateway, signal) => gateway.getRoundProgress(accountId, roomId, 2, signal) },
+      { action: 'complete-round', invoke: (gateway, signal) => gateway.completeRound(accountId, roomId, 2, signal) },
+      { action: 'review-peer', invoke: (gateway, signal) => gateway.reviewPeer(accountId, roomId, 2, 'member-2', 'focused', signal) },
     ];
 
     it('does not send directory, invite, or membership requests for a different account', async () => {

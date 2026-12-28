@@ -8,6 +8,7 @@ import { errorMessage } from "./use-room-directory";
 
 type RoundProgressState = {
   key: string;
+  signal: AbortSignal;
   progress: RoundProgress | null;
   error: string | null;
 };
@@ -20,7 +21,7 @@ export function useRoundProgress(
   const [snapshot, setSnapshot] = useState<RoundProgressState>();
   const version = useRef(0);
   const key = accountId && roomId && round !== null ? `${accountId}:${roomId}:${round}` : null;
-  const active = snapshot?.key === key ? snapshot : undefined;
+  const active = snapshot?.key === key && !snapshot.signal.aborted ? snapshot : undefined;
   const currentKey = useRef<string | null>(null);
 
   useLayoutEffect(() => {
@@ -29,7 +30,7 @@ export function useRoundProgress(
   }, [key]);
 
   const isCurrent = useCallback((scope: RoomSessionScope) =>
-    getSessionScope() === scope && currentKey.current === key, [getSessionScope, key]);
+    !scope.signal.aborted && getSessionScope() === scope && currentKey.current === key, [getSessionScope, key]);
 
   const invalidate = useCallback(() => { version.current++; }, []);
 
@@ -39,13 +40,14 @@ export function useRoundProgress(
     if (!gateway || !scope || !key || round === null || !isCurrent(scope)) return;
     const request = ++version.current;
     try {
-      const progress = await gateway.getRoundProgress(scope.accountId, scope.roomId, round);
-      if (request === version.current && isCurrent(scope)) setSnapshot({ key, progress, error: null });
+      const progress = await gateway.getRoundProgress(scope.accountId, scope.roomId, round, scope.signal);
+      if (request === version.current && isCurrent(scope)) setSnapshot({ key, signal: scope.signal, progress, error: null });
     } catch (error) {
       if (request !== version.current || !isCurrent(scope) || onAccessLost(scope, error)) return;
       setSnapshot((previous) => ({
         key,
-        progress: previous?.key === key ? previous.progress : null,
+        signal: scope.signal,
+        progress: previous?.key === key && previous.signal === scope.signal ? previous.progress : null,
         error: errorMessage(error, "Etüt ilerlemesi yüklenemedi."),
       }));
     }
@@ -65,19 +67,19 @@ export function useRoundProgress(
 
   async function complete() {
     const { scope, key, result: progress } = await writeProgress((gateway, active, round) =>
-      gateway.completeRound(active.accountId, active.roomId, round));
+      gateway.completeRound(active.accountId, active.roomId, round, active.signal));
     if (!isCurrent(scope)) return;
     invalidate();
-    setSnapshot({ key, progress, error: null });
+    setSnapshot({ key, signal: scope.signal, progress, error: null });
   }
 
   async function review(userId: string, tag: PeerTag) {
     const { scope, key } = await writeProgress((gateway, active, round) =>
-      gateway.reviewPeer(active.accountId, active.roomId, round, userId, tag));
+      gateway.reviewPeer(active.accountId, active.roomId, round, userId, tag, active.signal));
     if (!isCurrent(scope)) return;
     invalidate();
     setSnapshot((previous) => {
-      if (previous?.key !== key || !previous.progress) return previous;
+      if (previous?.key !== key || previous.signal !== scope.signal || !previous.progress) return previous;
       return {
         ...previous,
         progress: {

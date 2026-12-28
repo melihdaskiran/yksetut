@@ -433,9 +433,10 @@ export default function EtutApp() {
             onLeave={leaveRoom}
             onAccessLost={directory.onRoomAccessLost}
             leavePending={pending}
-            shared={activeRoom && directory.account ? {
+            shared={activeRoom && directory.account && directory.accountSignal ? {
               accountId: directory.account.id,
               canStart: activeRoom.ownerId === directory.account.id,
+              accountSignal: directory.accountSignal,
             } : undefined}
             ownSeat={joinedSeat ?? 1}
             username={profileState.status === "ready" ? profileState.profile.username : undefined}
