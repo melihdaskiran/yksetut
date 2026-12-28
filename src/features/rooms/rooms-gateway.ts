@@ -56,11 +56,11 @@ export type RoomsGateway = {
   updatePassword(expectedAccountId: string, password: string): Promise<void>;
   signOut(expectedAccountId: string, signal: AbortSignal): Promise<boolean>;
   listRooms(): Promise<ConnectedRoom[]>;
-  listRoomDirectory(expectedAccountId: string, cursors: RoomDirectoryCursors): Promise<RoomDirectory>;
+  listRoomDirectory(expectedAccountId: string, cursors: RoomDirectoryCursors, signal?: AbortSignal): Promise<RoomDirectory>;
   createRoom(expectedAccountId: string, input: RoomInput): Promise<ConnectedRoom>;
   joinRoom(expectedAccountId: string, input: JoinRoomInput): Promise<ConnectedRoom>;
   leaveRoom(expectedAccountId: string, roomId: string): Promise<void>;
-  getInvite(expectedAccountId: string, token: string): Promise<RoomInvite | null>;
+  getInvite(expectedAccountId: string, token: string, signal?: AbortSignal): Promise<RoomInvite | null>;
   rotateRoomInvite(expectedAccountId: string, roomId: string, expectedToken: string): Promise<string>;
   subscribeRooms(listener: () => void): () => void;
   getRound(expectedAccountId: string, roomId: string): Promise<SharedRound>;
@@ -463,13 +463,13 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
     },
 
-    async listRoomDirectory(expectedAccountId, { publicCursor, privateCursor }) {
+    async listRoomDirectory(expectedAccountId, { publicCursor, privateCursor }, signal) {
       const { data, error } = await scopedRpc('etut_list_room_directory', expectedAccountId, [{
         p_public_created_at: publicCursor?.createdAt ?? null,
         p_public_id: publicCursor?.id ?? null,
         p_private_created_at: privateCursor?.createdAt ?? null,
         p_private_id: privateCursor?.id ?? null,
-      }]);
+      }], signal);
       return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
     },
 
@@ -504,8 +504,8 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       checkRoomError(error, 'Odadan ayrılamadın. Tekrar dene.');
     },
 
-    async getInvite(expectedAccountId, token) {
-      const { data, error } = await scopedRpc('etut_get_invite', expectedAccountId, [{ p_token: token }]);
+    async getInvite(expectedAccountId, token, signal) {
+      const { data, error } = await scopedRpc('etut_get_invite', expectedAccountId, [{ p_token: token }], signal);
       checkRoomError(error, 'Davet bağlantısı kontrol edilemedi. Tekrar dene.');
       return data;
     },

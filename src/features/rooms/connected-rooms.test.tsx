@@ -187,7 +187,7 @@ it.each([false, true])('preserves a new session when the old room exit completes
   await act(async () => leave.resolve());
 
   expect(gateway.signOut).not.toHaveBeenCalled();
-  expect(gateway.getInvite).toHaveBeenCalledWith(nextAccount.id, token);
+  expect(gateway.getInvite).toHaveBeenCalledWith(nextAccount.id, token, expect.any(AbortSignal));
   expect(screen.getByRole('dialog', { name: 'Özel oda daveti' })).toBeTruthy();
   expect(window.location.search).toBe(`?davet=${token}`);
 });
@@ -212,6 +212,8 @@ it('lets the same session sign out after the room access check denies it', async
 
 it('reloads the profile, directory and unchanged invite after batched same-account reauthentication', async () => {
   const refreshedProfile = Promise.withResolvers<typeof profile>();
+  const oldDirectoryRead = Promise.withResolvers<RoomDirectory>();
+  const oldInviteRead = Promise.withResolvers<RoomInvite>();
   const refreshedInvite = { ...invitation, name: 'Güncel fizik etüdü' };
   const oldPrivateRoom = { ...ownedPrivateRoom, mySeat: null, participants: 0, occupiedSeats: [] };
   database = [publicRoom, oldPrivateRoom];
@@ -222,11 +224,20 @@ it('reloads the profile, directory and unchanged invite after batched same-accou
   render(<EtutApp />);
   await screen.findByRole('link', { name: 'Yönetim' });
   await screen.findByRole('dialog', { name: 'Özel oda daveti' });
+  gateway.listRoomDirectory.mockReturnValueOnce(oldDirectoryRead.promise);
+  gateway.getInvite.mockReturnValueOnce(oldInviteRead.promise);
+  act(() => { window.dispatchEvent(new Event('focus')); });
+  const directorySignal = gateway.listRoomDirectory.mock.lastCall?.[2] as AbortSignal;
+  const inviteSignal = gateway.getInvite.mock.lastCall?.[2] as AbortSignal;
+  expect(directorySignal.aborted).toBe(false);
+  expect(inviteSignal.aborted).toBe(false);
   const previousReads = gateway.listRoomDirectory.mock.calls.length;
 
   database = [publicRoom];
   act(() => {
     authUpdate(null);
+    expect(directorySignal.aborted).toBe(true);
+    expect(inviteSignal.aborted).toBe(true);
     authUpdate(account);
   });
   expect(screen.queryByRole('link', { name: 'Yönetim' })).toBeNull();
@@ -237,10 +248,18 @@ it('reloads the profile, directory and unchanged invite after batched same-accou
   await act(async () => refreshedProfile.resolve(profile));
   const dialog = within(await screen.findByRole('dialog', { name: 'Özel oda daveti' }));
   expect(dialog.getByRole('heading', { name: refreshedInvite.name })).toBeTruthy();
-  expect(gateway.getInvite).toHaveBeenNthCalledWith(2, account.id, token);
+  expect(gateway.getInvite).toHaveBeenNthCalledWith(3, account.id, token, expect.any(AbortSignal));
   await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
   expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(previousReads + 1);
+
+  await act(async () => {
+    oldDirectoryRead.resolve(directoryFor([ownedPrivateRoom]));
+    oldInviteRead.reject(new AccountAccessDeniedError('Eski oturum artık geçerli değil.'));
+  });
+  expect(dialog.getByRole('heading', { name: refreshedInvite.name })).toBeTruthy();
   expect(screen.queryByRole('button', { name: invitation.name })).toBeNull();
+  expect(screen.queryByRole('heading', { name: invitation.name })).toBeNull();
+  expect(screen.queryByRole('main', { name: 'Salon erişimi' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'Yönetim' })).toBeNull();
 });
 
@@ -359,20 +378,20 @@ it('navigates public and private pages independently and refreshes the selected 
   fireEvent.click(openPages.getByRole('button', { name: 'Sonraki sayfa' }));
   await screen.findByRole('button', { name: /Önceki matematik odası, A2 sandalyesi/ });
   expect(screen.getByRole('button', { name: 'Özel etüt' })).toBeTruthy();
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor: null });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor: null }, expect.any(AbortSignal));
 
   const ownPages = within(screen.getByRole('navigation', { name: 'Özel oda sayfaları' }));
   fireEvent.click(ownPages.getByRole('button', { name: 'Sonraki sayfa' }));
   await screen.findByRole('button', { name: 'Önceki özel oda' });
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor }, expect.any(AbortSignal));
 
   act(() => roomUpdate());
   await waitFor(() => expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(4));
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor }, expect.any(AbortSignal));
   fireEvent.click(openPages.getByRole('button', { name: 'Önceki sayfa' }));
   await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
   expect(screen.getByRole('button', { name: 'Önceki özel oda' })).toBeTruthy();
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor: null, privateCursor });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor: null, privateCursor }, expect.any(AbortSignal));
 });
 
 it('resumes a private guest membership supplied outside the directory pages', async () => {
@@ -408,7 +427,7 @@ it('keeps the displayed list when a page fails and retries the requested cursor'
   expect(screen.getByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ })).toBeTruthy();
   fireEvent.click(within(error).getByRole('button', { name: 'Tekrar dene' }));
   await screen.findByRole('button', { name: /Daha eski açık etüt, A2 sandalyesi/ });
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor: null });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor: null }, expect.any(AbortSignal));
 });
 
 it('clears paged results on account denial and restarts recovery on the first pages', async () => {
@@ -425,8 +444,11 @@ it('clears paged results on account denial and restarts recovery on the first pa
   expect(await screen.findByRole('button', { name: invitation.name })).toBeTruthy();
   const pages = within(screen.getByRole('navigation', { name: 'Açık oda sayfaları' }));
   fireEvent.click(pages.getByRole('button', { name: 'Sonraki sayfa' }));
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor: null });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor: null }, expect.any(AbortSignal));
+  const pageSignal = gateway.listRoomDirectory.mock.lastCall?.[2] as AbortSignal;
+  expect(pageSignal.aborted).toBe(false);
   act(() => roomUpdate());
+  expect(pageSignal.aborted).toBe(true);
 
   const blocked = await screen.findByRole('main', { name: 'Salon erişimi' });
   expect(screen.queryByRole('button', { name: invitation.name })).toBeNull();
@@ -436,7 +458,7 @@ it('clears paged results on account denial and restarts recovery on the first pa
 
   fireEvent.click(within(blocked).getByRole('button', { name: 'Tekrar dene' }));
   await screen.findByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ });
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor: null, privateCursor: null });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor: null, privateCursor: null }, expect.any(AbortSignal));
   expect(screen.queryByText(invitation.name)).toBeNull();
 });
 
@@ -501,7 +523,7 @@ it('joins a private invitation using the exact password and clears it from the a
   fireEvent.click(dialog.getByRole('button', { name: 'Odaya katıl' }));
 
   await screen.findByRole('heading', { name: invitation.name, level: 1 });
-  expect(gateway.getInvite).toHaveBeenCalledWith(account.id, token);
+  expect(gateway.getInvite).toHaveBeenCalledWith(account.id, token, expect.any(AbortSignal));
   expect(gateway.joinRoom).toHaveBeenCalledWith(account.id, { roomId: invitation.id, inviteToken: token, password: ' benimbiletim ' });
   expect(window.location.search).toBe('');
 });
@@ -544,7 +566,10 @@ it.each(['focus', 'online', 'pageshow'] as const)('closes a revoked invite after
   }
   act(revalidate);
   expect(gateway.getInvite).toHaveBeenCalledTimes(2);
+  const inviteSignal = gateway.getInvite.mock.lastCall?.[2] as AbortSignal;
+  expect(inviteSignal.aborted).toBe(false);
   act(revalidate);
+  expect(inviteSignal.aborted).toBe(true);
 
   await screen.findByText('Bu davet bağlantısı geçersiz.');
   await act(async () => pending.resolve(invitation));
@@ -555,16 +580,24 @@ it.each(['focus', 'online', 'pageshow'] as const)('closes a revoked invite after
 
 it('clears the cached invite form and password before checking the link again', async () => {
   window.history.replaceState({}, '', `/salon?davet=${token}`);
+  const beforeCache = Promise.withResolvers<RoomInvite>();
   const restoredInvite = Promise.withResolvers<RoomInvite>();
-  gateway.getInvite.mockResolvedValueOnce(invitation).mockReturnValueOnce(restoredInvite.promise);
+  gateway.getInvite.mockResolvedValueOnce(invitation)
+    .mockReturnValueOnce(beforeCache.promise)
+    .mockReturnValueOnce(restoredInvite.promise);
   render(<EtutApp />);
   const dialog = await screen.findByRole('dialog', { name: 'Özel oda daveti' });
   fireEvent.change(within(dialog).getByLabelText('Oda parolası'), { target: { value: 'önceki parola' } });
+  act(() => { window.dispatchEvent(new Event('focus')); });
+  const inviteSignal = gateway.getInvite.mock.lastCall?.[2] as AbortSignal;
+  expect(inviteSignal.aborted).toBe(false);
 
   act(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+  expect(inviteSignal.aborted).toBe(true);
   expect(screen.queryByRole('dialog', { name: 'Özel oda daveti' })).toBeNull();
+  await act(async () => beforeCache.resolve(invitation));
   act(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
-  expect(gateway.getInvite).toHaveBeenCalledTimes(2);
+  expect(gateway.getInvite).toHaveBeenCalledTimes(3);
   expect(screen.queryByText(invitation.name)).toBeNull();
 
   await act(async () => { restoredInvite.resolve(invitation); });
@@ -657,7 +690,10 @@ it('waits for a fresh directory before restoring an owner’s private room and i
 
   gateway.listRoomDirectory.mockReturnValueOnce(beforeCache.promise).mockReturnValueOnce(afterCache.promise);
   act(() => roomUpdate());
+  const directorySignal = gateway.listRoomDirectory.mock.lastCall?.[2] as AbortSignal;
+  expect(directorySignal.aborted).toBe(false);
   act(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+  expect(directorySignal.aborted).toBe(true);
   expect(screen.queryByRole('heading', { name: invitation.name, level: 1 })).toBeNull();
   expect(screen.queryByLabelText('Özel oda davet bağlantısı')).toBeNull();
   act(() => roomUpdate());
@@ -914,7 +950,7 @@ it('keeps the draft and both room pages after a creation limit, then retries the
   expect(screen.getByRole('dialog', { name: 'Oda oluştur' })).toBe(form);
   expect(screen.queryByRole('heading', { name: roomInput.name })).toBeNull();
   expect(gateway.getRound).not.toHaveBeenCalled();
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor }, expect.any(AbortSignal));
   expect(screen.getByRole('button', { name: /Eski açık etüt, A2 sandalyesi/ })).toBeTruthy();
   expect(screen.getByRole('button', { name: olderPrivate.name })).toBeTruthy();
 
@@ -926,7 +962,7 @@ it('keeps the draft and both room pages after a creation limit, then retries the
   fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
   await screen.findByRole('button', { name: /Eski açık etüt, A2 sandalyesi/ });
   expect(screen.getByRole('button', { name: olderPrivate.name })).toBeTruthy();
-  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor });
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor, privateCursor }, expect.any(AbortSignal));
 });
 
 it('lets the room owner start the shared timer and shows members the waiting state', async () => {

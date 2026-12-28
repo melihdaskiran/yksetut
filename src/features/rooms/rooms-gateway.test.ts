@@ -399,6 +399,51 @@ describe('Supabase room gateway', () => {
       expect(fetchRooms).not.toHaveBeenCalled();
     });
 
+    it.each(['directory', 'invite'] as const)('cancels a %s read before sending it if the session ends during verification', async kind => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const session = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+      const fetchRooms = vi.fn();
+      supabase.client.auth.getSession.mockReturnValueOnce(session.promise);
+      vi.stubGlobal('fetch', fetchRooms);
+
+      const read = kind === 'directory'
+        ? gateway.listRoomDirectory(studentSession.user.id, cursors, controller.signal)
+        : gateway.getInvite(studentSession.user.id, inviteToken, controller.signal);
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+      controller.abort();
+      session.resolve({ data: { session: studentSession }, error: null });
+
+      await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchRooms).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { kind: 'directory', path: '/api/etut/list-room-directory' },
+      { kind: 'invite', path: '/api/etut/get-invite' },
+    ])('forwards the signal and discards a late $kind response after cancellation', async ({ kind, path }) => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchRooms = vi.fn(() => {
+        started.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal('fetch', fetchRooms);
+
+      const read = kind === 'directory'
+        ? gateway.listRoomDirectory(studentSession.user.id, cursors, controller.signal)
+        : gateway.getInvite(studentSession.user.id, inviteToken, controller.signal);
+      await started.promise;
+      expect(fetchRooms).toHaveBeenCalledExactlyOnceWith(path, expect.objectContaining({ signal: controller.signal }));
+      controller.abort();
+      response.resolve(Response.json({ data: null, error: null }));
+
+      await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    });
+
     it.each(['directory', 'invite'] as const)('discards a private %s response after the active account changes', async kind => {
       const gateway = await browserGateway();
       const accountId = studentSession.user.id;

@@ -110,6 +110,45 @@ async function stopApp(app) {
   if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL');
 }
 
+async function verifyInviteReadCancellation(invitePage, sessionPage, appOrigin, roomId) {
+  const inviteApi = `${appOrigin}/api/etut/get-invite`;
+  const upstream = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let canceled = false;
+  await invitePage.route(inviteApi, async route => {
+    try {
+      const response = await route.fetch({ timeout: 5_000 });
+      upstream.resolve({ request: route.request(), response });
+      await release.promise;
+      if (!canceled) await route.fulfill({ response });
+    } catch (error) {
+      upstream.reject(error);
+    }
+  }, { times: 1 });
+
+  try {
+    const [{ request, response }] = await Promise.all([
+      Promise.race([upstream.promise, delay(realtimeTimeout, undefined, { ref: false }).then(() => {
+        throw new Error('The pending private invite lookup was not captured');
+      })]),
+      invitePage.evaluate(() => window.dispatchEvent(new Event('online'))),
+    ]);
+    assert.ok(response.ok(), 'The invite lookup has an authorized response in flight');
+    assert.equal((await response.json()).data?.id, roomId, 'The response contains the current private room');
+    const [failed] = await Promise.all([
+      invitePage.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === request }),
+      sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).click(),
+      invitePage.getByRole('link', { name: 'Giriş yap', exact: true }).waitFor(),
+    ]);
+    canceled = true;
+    assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending invite lookup');
+    await invitePage.getByRole('dialog', { name: 'Özel oda daveti' }).waitFor({ state: 'detached' });
+    console.log('Verified that cross-tab sign-out aborts the pending private invite lookup and removes its dialog in Chromium.');
+  } finally {
+    release.resolve();
+  }
+}
+
 async function verifyRealtime() {
   const {
     NEXT_PUBLIC_SUPABASE_URL: serviceUrl, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key,
@@ -381,6 +420,14 @@ async function verifyRealtime() {
     if (process.env.ETUT_TEST_DIRECTORY === '1') {
       await verifyRoomDirectory(guest.page, (name, body) => action(guest.token, name, body));
     }
+
+    const sessionPage = await guestContext.newPage();
+    await sessionPage.goto(`${appOrigin}/salon`);
+    await sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).waitFor();
+    await guest.page.goto(renewedInvite.href);
+    await dialog.getByRole('heading', { name: roomName, exact: true }).waitFor();
+    await sessionPage.bringToFront();
+    await verifyInviteReadCancellation(guest.page, sessionPage, appOrigin, roomId);
   } finally {
     try {
       await browser?.close();
