@@ -85,6 +85,43 @@ async function stopApp(app) {
   if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL');
 }
 
+async function verifyRestoredMfaSetup(page, authOrigin) {
+  const panel = page.getByRole('region', { name: 'İki adımlı doğrulama' });
+  const setup = panel.getByRole('button', { name: 'Doğrulamayı kur', exact: true });
+  const factorsUrl = `${authOrigin}/auth/v1/factors`;
+  const release = Promise.withResolvers();
+  const holdEnrollment = async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await release.promise;
+    await route.abort().catch(() => {});
+  };
+  await page.route(factorsUrl, holdEnrollment);
+
+  try {
+    const [request] = await Promise.all([
+      page.waitForRequest(request => request.url() === factorsUrl && request.method() === 'POST'),
+      setup.click(),
+    ]);
+    await panel.getByRole('button', { name: 'Hazırlanıyor…', exact: true }).waitFor();
+    const [failed] = await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === request }),
+      page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))),
+    ]);
+    assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Caching the page aborts pending MFA enrollment');
+    await panel.waitFor({ state: 'detached' });
+  } finally {
+    release.resolve();
+    await page.unroute(factorsUrl, holdEnrollment);
+  }
+
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await setup.waitFor();
+  assert.ok(await setup.isEnabled(), 'The restored administrator can start MFA enrollment again');
+  assert.equal(await panel.getByText('Kurulum anahtarını göster').count(), 0, 'The restored panel contains no prior setup key');
+  assert.equal(await panel.getByRole('alert').count(), 0, 'The aborted request leaves no error in the restored panel');
+  console.log('Verified pending MFA enrollment cancellation and a fresh setup panel on cached page events in Chromium.');
+}
+
 async function verifyRestoredAdminDashboard(page, appOrigin, learnerEmail) {
   const member = page.getByRole('region', { name: 'Üye tablosu' }).getByText(learnerEmail, { exact: true });
   await member.waitFor();
@@ -507,6 +544,7 @@ async function verifyMfa() {
     await checkAccountSummary(adminEmail, initialToken);
     await admin.getByRole('heading', { name: 'İki adımlı doğrulama' }).waitFor();
     await expectDenied(initialToken, 'etut_admin_mfa_required');
+    await verifyRestoredMfaSetup(admin, authOrigin);
 
     async function enroll(buttonName) {
       const enrolling = admin.waitForResponse(response => response.url() === `${authOrigin}/auth/v1/factors` &&

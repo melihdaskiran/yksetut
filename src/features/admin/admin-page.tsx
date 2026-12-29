@@ -232,22 +232,31 @@ function AdminDashboard({ accountId, accessSignal, onAccessDenied }: {
 
 type AdminAccess = Awaited<ReturnType<typeof getAdminMfaState>> | { status: 'denied' } | { status: 'revoked'; message: string };
 type AdminAccessSnapshot = { accountId: string; revision: number; state: AdminAccess; signal: AbortSignal };
+type AdminAccountScope = { accountId: string; lifetime: AbortController };
+type AdminAccountSession = { account: Account | null | undefined; scope: AdminAccountScope | null; revision: number };
 
 export function AdminPage() {
-  const [account, setAccount] = useState<Account | null>();
+  const [session, setSession] = useState<AdminAccountSession>({ account: undefined, scope: null, revision: 0 });
   const [access, setAccess] = useState<AdminAccessSnapshot>();
   const [revision, setRevision] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
-  const accountScope = useRef<{ accountId: string } | null>(null);
+  const accountScope = useRef<AdminAccountScope | null>(null);
   const accessRequest = useRef<AbortController | null>(null);
+  const { account, scope } = session;
   const accountId = account?.id;
+  const mfaSignal = scope?.lifetime.signal;
   const sameAccount = accountId && access?.accountId === accountId ? access : undefined;
   const lostAccess = sameAccount?.state.status === 'revoked' ? sameAccount.state : undefined;
   const cancelAdminRequests = useCallback(() => {
     const request = accessRequest.current;
     accessRequest.current = null;
     request?.abort();
+  }, []);
+  const cancelMfaActions = useCallback(() => {
+    const current = accountScope.current;
+    accountScope.current = null;
+    current?.lifetime.abort();
   }, []);
 
   useEffect(() => {
@@ -257,13 +266,16 @@ export function AdminPage() {
     let readVersion = 0;
 
     function showAccount(next: Account | null) {
-      if (accountScope.current?.accountId !== next?.id) {
+      const changed = accountScope.current?.accountId !== next?.id;
+      if (changed) {
         cancelAdminRequests();
-        accountScope.current = next ? { accountId: next.id } : null;
+        cancelMfaActions();
+        accountScope.current = next ? { accountId: next.id, lifetime: new AbortController() } : null;
         setAccess(undefined);
         setError('');
       }
-      setAccount(next);
+      const current = accountScope.current;
+      setSession(previous => ({ account: next, scope: current, revision: previous.revision + Number(changed) }));
     }
 
     function readAccount() {
@@ -295,8 +307,8 @@ export function AdminPage() {
     function clearAccount() {
       readVersion++;
       cancelAdminRequests();
-      accountScope.current = null;
-      setAccount(undefined);
+      cancelMfaActions();
+      setSession(previous => ({ account: undefined, scope: null, revision: previous.revision + 1 }));
       setAccess(undefined);
       setError('');
       setRevision(value => value + 1);
@@ -321,17 +333,18 @@ export function AdminPage() {
     return () => {
       active = false;
       cancelAdminRequests();
+      cancelMfaActions();
       window.clearTimeout(scheduled);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
       unsubscribe?.();
     };
-  }, [attempt, cancelAdminRequests]);
+  }, [attempt, cancelAdminRequests, cancelMfaActions]);
 
   useEffect(() => {
     const gateway = getRoomsGateway();
-    const scope = accountScope.current;
-    if (!accountId || scope?.accountId !== accountId || !gateway || lostAccess) return;
+    if (!scope || accountScope.current !== scope || !gateway || lostAccess) return;
+    const { accountId } = scope;
     const controller = new AbortController();
     const signal = controller.signal;
     accessRequest.current = controller;
@@ -339,8 +352,9 @@ export function AdminPage() {
     const checkAccess = async () => {
       const allowed = await gateway.isAdmin(accountId, signal);
       if (!isCurrent()) return;
-      const state: AdminAccess = allowed ? await getAdminMfaState(accountId) : { status: 'denied' };
+      const state: AdminAccess = allowed ? await getAdminMfaState(accountId, signal) : { status: 'denied' };
       if (isCurrent()) {
+        if (state.status === 'denied') cancelMfaActions();
         setError('');
         setAccess({ accountId, revision, state, signal });
       }
@@ -352,7 +366,7 @@ export function AdminPage() {
       if (accessRequest.current === controller) accessRequest.current = null;
       controller.abort();
     };
-  }, [accountId, attempt, lostAccess, revision]);
+  }, [attempt, cancelMfaActions, lostAccess, revision, scope]);
 
   // Returning from an authenticator app can re-emit the current session.
   const completingMfa = sameAccount?.state.status === 'challenge' || sameAccount?.state.status === 'missing';
@@ -371,16 +385,16 @@ export function AdminPage() {
 
   function retryAccess() {
     cancelAdminRequests();
+    cancelMfaActions();
     setError('');
     setAccess(undefined);
     setAttempt(value => value + 1);
   }
 
   async function verify(factorId: string, code: string) {
-    const scope = accountScope.current;
-    if (!scope || scope.accountId !== accountId) throw new Error('Yönetim erişimini yeniden doğrula.');
-    await verifyAdminTotp(scope.accountId, factorId, code);
-    if (accountScope.current === scope) {
+    if (!scope || accountScope.current !== scope || !mfaSignal) throw new Error('Yönetim erişimini yeniden doğrula.');
+    await verifyAdminTotp(scope.accountId, factorId, code, mfaSignal);
+    if (accountScope.current === scope && !mfaSignal.aborted) {
       cancelAdminRequests();
       setRevision(value => value + 1);
     }
@@ -399,14 +413,14 @@ export function AdminPage() {
           </Card>
         ) : accountId && accessSignal && current?.status === 'verified' ? (
           <AdminDashboard key={`${accountId}:${revision}`} accountId={accountId} accessSignal={accessSignal} onAccessDenied={onAccessDenied} />
-        ) : accountId && (current?.status === 'challenge' || current?.status === 'missing') ? (
+        ) : accountId && mfaSignal && !mfaSignal.aborted && (current?.status === 'challenge' || current?.status === 'missing') ? (
           <AdminMfaPanel
-            key={accountId}
+            key={`${accountId}:${session.revision}`}
             factorId={current.status === 'challenge' ? current.factorId : undefined}
             pendingFactorId={current.status === 'missing' ? current.pendingFactorId : undefined}
-            onEnroll={pendingFactorId => enrollAdminTotp(accountId, pendingFactorId)}
+            onEnroll={pendingFactorId => enrollAdminTotp(accountId, pendingFactorId, mfaSignal)}
             onVerify={verify}
-            onCancel={factorId => cancelAdminTotp(accountId, factorId)}
+            onCancel={factorId => cancelAdminTotp(accountId, factorId, mfaSignal)}
           />
         ) : account === null || current?.status === 'denied' ? (
           <Card className="admin-access-card">

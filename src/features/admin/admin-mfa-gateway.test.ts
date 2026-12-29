@@ -52,7 +52,10 @@ beforeEach(() => {
   sdk.mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({ data: { currentLevel: 'aal1' }, error: null });
 });
 
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 describe('Administrator authenticator state', () => {
   it('requires an authenticator verification at AAL1 even with a registered factor', async () => {
@@ -66,6 +69,7 @@ describe('Administrator authenticator state', () => {
     }));
     expect(sdk.getUser).toHaveBeenCalledExactlyOnceWith(session.access_token);
     expect(sdk.mfa.getAuthenticatorAssuranceLevel).toHaveBeenCalledExactlyOnceWith(session.access_token);
+    expect(sdk.createAuthClient.mock.calls[0][0]).not.toHaveProperty('fetch');
     expect(sdk.mfa.enroll).not.toHaveBeenCalled();
     expect(sdk.dispose).toHaveBeenCalledOnce();
   });
@@ -116,6 +120,52 @@ describe('Administrator authenticator state', () => {
     expect(sdk.createAuthClient).not.toHaveBeenCalled();
     expect(sdk.getUser).not.toHaveBeenCalled();
     for (const operation of Object.values(sdk.mfa)) expect(operation).not.toHaveBeenCalled();
+  });
+
+  it('starts no auth preflight for an already aborted operation', async () => {
+    await expect(getAdminMfaState(accountId, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sdk.getSession).not.toHaveBeenCalled();
+    expect(sdk.createAuthClient).not.toHaveBeenCalled();
+  });
+
+  it('starts no isolated operation after a pending auth preflight is aborted', async () => {
+    const controller = new AbortController();
+    const preflight = Promise.withResolvers<unknown>();
+    sdk.getSession.mockReturnValueOnce(preflight.promise);
+
+    const outcome = getAdminMfaState(accountId, controller.signal);
+    controller.abort();
+    preflight.resolve({ data: { session }, error: null });
+
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sdk.createAuthClient).not.toHaveBeenCalled();
+  });
+
+  it('forwards the MFA operation signal to fetch and stops before factor lookup when aborted', async () => {
+    const controller = new AbortController();
+    const providerRequest = Promise.withResolvers<Response>();
+    const fetching = Promise.withResolvers<void>();
+    const fetchMock = vi.fn(() => {
+      fetching.resolve();
+      return providerRequest.promise;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const url = `${supabaseUrl}/auth/v1/user`;
+    sdk.mfa.getAuthenticatorAssuranceLevel.mockImplementation(async () => {
+      const options = sdk.createAuthClient.mock.calls[0][0];
+      await options.fetch(url, { method: 'GET' });
+      return { data: { currentLevel: 'aal1' }, error: null };
+    });
+
+    const outcome = getAdminMfaState(accountId, controller.signal);
+    await fetching.promise;
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(url, { method: 'GET', signal: controller.signal });
+    controller.abort();
+    providerRequest.resolve(new Response());
+
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sdk.getUser).not.toHaveBeenCalled();
+    expect(sdk.dispose).toHaveBeenCalledOnce();
   });
 
   it('discards factors when the provider user differs from the expected account', async () => {
@@ -172,6 +222,24 @@ describe('Administrator authenticator enrollment and verification', () => {
     await expect(enrollment).rejects.toThrow(missingSession);
   });
 
+  it('discards enrollment data that completes after an operation is aborted', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const completion = Promise.withResolvers<unknown>();
+    sdk.mfa.enroll.mockImplementationOnce(() => {
+      started.resolve();
+      return completion.promise;
+    });
+
+    const enrollment = enrollAdminTotp(accountId, undefined, controller.signal);
+    await started.promise;
+    controller.abort();
+    completion.resolve({ data: { id: pending.id, totp: { secret: 'TESTSETUP' } }, error: null });
+
+    await expect(enrollment).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sdk.dispose).toHaveBeenCalledOnce();
+  });
+
   it('replaces a still-pending ETÜT factor before enrolling its replacement', async () => {
     sdk.getUser.mockResolvedValue(userFactors([unnamed, unrelated, pending]));
     sdk.mfa.unenroll.mockResolvedValue({ data: { id: pending.id }, error: null });
@@ -180,6 +248,25 @@ describe('Administrator authenticator enrollment and verification', () => {
     await expect(enrollAdminTotp(accountId, pending.id)).resolves.toMatchObject({ factorId: 'new-factor', secret: 'NEWSETUP' });
     expect(sdk.mfa.unenroll).toHaveBeenCalledExactlyOnceWith({ factorId: pending.id });
     expect(sdk.mfa.unenroll.mock.invocationCallOrder[0]).toBeLessThan(sdk.mfa.enroll.mock.invocationCallOrder[0]);
+  });
+
+  it('does not create a replacement when a pending restart is aborted during factor removal', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const removal = Promise.withResolvers<unknown>();
+    sdk.mfa.unenroll.mockImplementationOnce(() => {
+      started.resolve();
+      return removal.promise;
+    });
+
+    const enrollment = enrollAdminTotp(accountId, pending.id, controller.signal);
+    await started.promise;
+    controller.abort();
+    removal.resolve({ data: { id: pending.id }, error: null });
+
+    await expect(enrollment).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sdk.mfa.enroll).not.toHaveBeenCalled();
+    expect(sdk.dispose).toHaveBeenCalledOnce();
   });
 
   it.each([verified, unnamed, unrelated])('does not replace $id', async factor => {
@@ -230,6 +317,25 @@ describe('Administrator authenticator enrollment and verification', () => {
     await expect(verifyAdminTotp(accountId, verified.id, '012345')).rejects.toThrow(missingSession);
     expect(sdk.mfa.challenge).toHaveBeenCalledExactlyOnceWith({ factorId: verified.id });
     expect(sdk.mfa.verify).not.toHaveBeenCalled();
+  });
+
+  it('never submits the code after its pending challenge is aborted', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const completion = Promise.withResolvers<typeof challenge>();
+    sdk.mfa.challenge.mockImplementationOnce(() => {
+      started.resolve();
+      return completion.promise;
+    });
+
+    const verification = verifyAdminTotp(accountId, verified.id, '012345', controller.signal);
+    await started.promise;
+    controller.abort();
+    completion.resolve(challenge);
+
+    await expect(verification).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sdk.mfa.verify).not.toHaveBeenCalled();
+    expect(sdk.dispose).toHaveBeenCalledOnce();
   });
 
   it.each(['12345', '1234567', '123abc'])('does not submit an invalid code %s', async code => {
