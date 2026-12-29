@@ -45,12 +45,12 @@ export type RoomsGateway = {
   getProfile(expectedAccountId: string, signal?: AbortSignal): Promise<AccountProfile | null>;
   completeProfile(expectedAccountId: string, profile: ProfileInput, signal?: AbortSignal): Promise<AccountProfile>;
   isAdmin(expectedAccountId: string, signal?: AbortSignal): Promise<boolean>;
-  getAdminSummary(expectedAccountId: string): Promise<AdminSummary>;
-  getAdminMembers(expectedAccountId: string, search: string, offset: number): Promise<AdminMembers>;
-  setMemberBan(expectedAccountId: string, userId: string, banned: boolean): Promise<void>;
-  getModerationLog(expectedAccountId: string): Promise<ModerationEvent[]>;
-  listAdminChatReports(expectedAccountId: string, status: ChatReportStatus, cursor?: ChatReportCursor | null): Promise<ChatReports>;
-  reviewAdminChatReport(expectedAccountId: string, messageId: string, decision: ChatReportDecision): Promise<ChatReportReview>;
+  getAdminSummary(expectedAccountId: string, signal?: AbortSignal): Promise<AdminSummary>;
+  getAdminMembers(expectedAccountId: string, search: string, offset: number, signal?: AbortSignal): Promise<AdminMembers>;
+  setMemberBan(expectedAccountId: string, userId: string, banned: boolean, signal?: AbortSignal): Promise<void>;
+  getModerationLog(expectedAccountId: string, signal?: AbortSignal): Promise<ModerationEvent[]>;
+  listAdminChatReports(expectedAccountId: string, status: ChatReportStatus, cursor?: ChatReportCursor | null, signal?: AbortSignal): Promise<ChatReports>;
+  reviewAdminChatReport(expectedAccountId: string, messageId: string, decision: ChatReportDecision, signal?: AbortSignal): Promise<ChatReportReview>;
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
   subscribeRecovery(listener: (accountId: string) => void): () => void;
   updatePassword(expectedAccountId: string, password: string): Promise<void>;
@@ -279,13 +279,17 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     return result;
   }
 
-  async function adminRpc<Action extends AdminAction>(action: Action, accountId: string, args: RpcArguments<Action>) {
-    const result = await scopedRpc(action, accountId, args).catch((error: unknown) => {
+  async function adminRpc<Action extends AdminAction>(
+    action: Action, accountId: string, args: RpcArguments<Action>, signal?: AbortSignal,
+  ) {
+    const result = await scopedRpc(action, accountId, args, signal).catch((error: unknown) => {
+      signal?.throwIfAborted();
       if (error instanceof AccountAccessDeniedError) {
         throw new AdminAccessDeniedError('etut_auth_required', error.message);
       }
       throw error;
     });
+    signal?.throwIfAborted();
     if (result.error && isAdminAccessDeniedCode(result.error.message)) {
       const code = result.error.message;
       throw new AdminAccessDeniedError(code, roomErrors[code]);
@@ -374,40 +378,40 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return requireResult(data, error, 'Yönetici yetkisi kontrol edilemedi.');
     },
 
-    async getAdminSummary(expectedAccountId) {
-      const { data, error } = await adminRpc('etut_admin_summary', expectedAccountId, []);
+    async getAdminSummary(expectedAccountId, signal) {
+      const { data, error } = await adminRpc('etut_admin_summary', expectedAccountId, [], signal);
       return requireResult(data, error, 'Site istatistikleri yüklenemedi.');
     },
 
-    async getAdminMembers(expectedAccountId, search, offset) {
-      const { data, error } = await adminRpc('etut_admin_members', expectedAccountId, [{ p_search: search, p_offset: offset }]);
+    async getAdminMembers(expectedAccountId, search, offset, signal) {
+      const { data, error } = await adminRpc('etut_admin_members', expectedAccountId, [{ p_search: search, p_offset: offset }], signal);
       return requireResult(data, error, 'Üyeler yüklenemedi.');
     },
 
-    async setMemberBan(expectedAccountId, userId, banned) {
-      const { error } = await adminRpc('etut_admin_set_ban', expectedAccountId, [{ p_user_id: userId, p_banned: banned }]);
+    async setMemberBan(expectedAccountId, userId, banned, signal) {
+      const { error } = await adminRpc('etut_admin_set_ban', expectedAccountId, [{ p_user_id: userId, p_banned: banned }], signal);
       checkRoomError(error, 'Üyenin erişimi güncellenemedi.');
     },
 
-    async getModerationLog(expectedAccountId) {
-      const { data, error } = await adminRpc('etut_admin_log', expectedAccountId, []);
+    async getModerationLog(expectedAccountId, signal) {
+      const { data, error } = await adminRpc('etut_admin_log', expectedAccountId, [], signal);
       return requireResult(data, error, 'İşlem geçmişi yüklenemedi.');
     },
 
-    async listAdminChatReports(expectedAccountId, status, cursor = null) {
+    async listAdminChatReports(expectedAccountId, status, cursor = null, signal) {
       const { data, error } = await adminRpc('etut_admin_list_chat_reports', expectedAccountId, [{
         p_status: status,
         p_before_created_at: cursor?.createdAt ?? null,
         p_before_id: cursor?.id ?? null,
-      }]);
+      }], signal);
       return requireResult(data, error, 'Sohbet bildirimleri yüklenemedi. Tekrar dene.');
     },
 
-    async reviewAdminChatReport(expectedAccountId, messageId, decision) {
+    async reviewAdminChatReport(expectedAccountId, messageId, decision, signal) {
       const { data, error } = await adminRpc('etut_admin_review_chat_report', expectedAccountId, [{
         p_message_id: messageId,
         p_decision: decision,
-      }]);
+      }], signal);
       return requireResult(data, error, 'Bildirim kararı kaydedilemedi. Tekrar dene.');
     },
 

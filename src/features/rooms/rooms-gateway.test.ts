@@ -743,6 +743,55 @@ describe('Supabase room gateway', () => {
     const messageId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
     const sentAt = '2026-12-08T12:00:00.123456+03:00';
     const reviewedAt = '2026-12-08T12:01:00.654321+03:00';
+    const operations: Array<{
+      action: string;
+      invoke: (gateway: RoomsGateway, signal: AbortSignal) => Promise<unknown>;
+    }> = [
+      { action: 'admin-summary', invoke: (gateway, signal) => gateway.getAdminSummary(accountId, signal) },
+      { action: 'admin-members', invoke: (gateway, signal) => gateway.getAdminMembers(accountId, '', 0, signal) },
+      { action: 'admin-set-ban', invoke: (gateway, signal) => gateway.setMemberBan(accountId, messageId, true, signal) },
+      { action: 'admin-log', invoke: (gateway, signal) => gateway.getModerationLog(accountId, signal) },
+      { action: 'admin-list-chat-reports', invoke: (gateway, signal) => gateway.listAdminChatReports(accountId, 'pending', null, signal) },
+      { action: 'admin-review-chat-report', invoke: (gateway, signal) => gateway.reviewAdminChatReport(accountId, messageId, 'violation', signal) },
+    ];
+
+    it.each(operations)('cancels $action before sending it if the session ends during verification', async ({ invoke }) => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const session = Promise.withResolvers<{ data: { session: null }; error: null }>();
+      const fetchAdmin = vi.fn();
+      supabase.client.auth.getSession.mockReturnValueOnce(session.promise);
+      vi.stubGlobal('fetch', fetchAdmin);
+
+      const request = invoke(gateway, controller.signal);
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+      controller.abort();
+      session.resolve({ data: { session: null }, error: null });
+
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchAdmin).not.toHaveBeenCalled();
+    });
+
+    it.each(operations)('forwards the signal and ignores a late $action denial after cancellation', async ({ action, invoke }) => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchAdmin = vi.fn(() => {
+        started.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal('fetch', fetchAdmin);
+
+      const request = invoke(gateway, controller.signal);
+      await started.promise;
+      expect(fetchAdmin).toHaveBeenCalledExactlyOnceWith(`/api/etut/${action}`, expect.objectContaining({ signal: controller.signal }));
+      controller.abort();
+      response.resolve(Response.json({ data: null, error: { message: 'etut_admin_mfa_required' } }));
+
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    });
 
     it('preserves the full cursor from the report list when requesting the next page', async () => {
       const gateway = await browserGateway();
@@ -812,7 +861,7 @@ describe('Supabase room gateway', () => {
       const { AdminAccessDeniedError } = await import('./access-error');
       supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
 
-      const result = gateway.reviewAdminChatReport(accountId, messageId, 'violation');
+      const result = gateway.reviewAdminChatReport(accountId, messageId, 'violation', new AbortController().signal);
       await expect(result).rejects.toBeInstanceOf(AdminAccessDeniedError);
       await expect(result).rejects.toMatchObject({ code, message });
     });

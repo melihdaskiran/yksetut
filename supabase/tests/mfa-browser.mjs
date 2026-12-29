@@ -88,7 +88,43 @@ async function stopApp(app) {
 async function verifyRestoredAdminDashboard(page, appOrigin, learnerEmail) {
   const member = page.getByRole('region', { name: 'Üye tablosu' }).getByText(learnerEmail, { exact: true });
   await member.waitFor();
-  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+
+  const membersUrl = `${appOrigin}/api/etut/admin-members`;
+  const membersCaptured = Promise.withResolvers();
+  const releaseMembers = Promise.withResolvers();
+  await page.route(membersUrl, async route => {
+    try {
+      const response = await route.fetch({ timeout: 5_000, maxRedirects: 0 });
+      membersCaptured.resolve({ request: route.request(), response });
+      await releaseMembers.promise;
+    } catch (error) {
+      membersCaptured.reject(error);
+    } finally {
+      await route.abort().catch(() => {});
+    }
+  }, { times: 1 });
+
+  try {
+    const [{ request, response }] = await Promise.all([
+      Promise.race([membersCaptured.promise, delay(10_000, undefined, { ref: false }).then(() => {
+        throw new Error('The pending administrator member request was not captured.');
+      })]),
+      page.getByRole('button', { name: 'Yenile', exact: true }).click(),
+    ]);
+    assert.equal(request.method(), 'POST', 'The member list is requested through the administrator API');
+    assert.ok(response.ok(), 'An authorized member list response is in flight');
+    assert.ok((await response.json()).data?.members?.some(row => row.email === learnerEmail),
+      'The held response contains the private fixture member');
+
+    const [failed] = await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === request }),
+      page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))),
+    ]);
+    assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Caching the page aborts the pending member list request');
+  } finally {
+    releaseMembers.resolve();
+  }
+
   await member.waitFor({ state: 'detached' });
 
   const roleUrl = `${appOrigin}/api/etut/is-admin`;
@@ -114,7 +150,7 @@ async function verifyRestoredAdminDashboard(page, appOrigin, learnerEmail) {
     resumeRole.resolve();
     await page.unroute(roleUrl, holdRole);
   }
-  console.log('Verified administrator dashboard cleanup and fresh authorization on cached page events in Chromium.');
+  console.log('Verified pending administrator member request cancellation, dashboard cleanup and fresh authorization on cached page events in Chromium.');
 }
 
 async function verifyAdminOutageRetry(page, appOrigin, learnerEmail) {
