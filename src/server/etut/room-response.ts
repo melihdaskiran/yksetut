@@ -35,9 +35,10 @@ const roomResponse = z.object({
 )) satisfies z.ZodType<ConnectedRoom>;
 
 const legacyRoomsResponse = z.array(roomResponse);
+const pageSize = 24;
 
 const roomPageResponse = z.object({
-  rooms: z.array(roomResponse).max(24),
+  rooms: z.array(roomResponse).max(pageSize),
   nextCursor: z.object({ createdAt: z.iso.datetime({ offset: true }).max(40), id: z.guid() }).nullable(),
 });
 
@@ -65,6 +66,24 @@ export function readLegacyRooms(data: unknown, viewerId: string | undefined): Co
   if (!parsed.success) return null;
   if (parsed.data.some(room => room.visibility === 'private' && room.ownerId !== viewerId && room.mySeat === null)) return null;
   return parsed.data.map(room => redactInviteToken(room, viewerId));
+}
+
+// Older databases return a single list without creation timestamps. Never invent
+// a cursor or silently truncate it. A guest seat can sit outside both pages.
+export function readLegacyDirectory(data: unknown, viewerId: string): RoomDirectory | null {
+  if (!Array.isArray(data) || data.length > pageSize * 2 + 1) return null;
+  const rooms = readLegacyRooms(data, viewerId);
+  if (!rooms || new Set(rooms.map(room => room.id.toLowerCase())).size !== rooms.length) return null;
+
+  const active = rooms.filter(room => room.mySeat !== null);
+  const publicRooms = rooms.filter(room => room.visibility === 'public');
+  const ownedRooms = rooms.filter(room => room.visibility === 'private' && room.ownerId === viewerId);
+  if (active.length > 1 || publicRooms.length > pageSize || ownedRooms.length > pageSize) return null;
+  return {
+    publicPage: { rooms: publicRooms, nextCursor: null },
+    privatePage: { rooms: ownedRooms, nextCursor: null },
+    activeRoom: active[0] ?? null,
+  };
 }
 
 export function readRoomDirectory(data: unknown, viewerId: string | undefined): RoomDirectory | null {

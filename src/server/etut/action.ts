@@ -12,7 +12,9 @@ import {
 import { RequestBodyError, readJson } from './body';
 import { chatFeedResponse } from './chat-response';
 import { progressSummaryResponse, roundProgressResponse } from './progress-response';
-import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse, roomInviteTokenResponse } from './room-response';
+import {
+  readLegacyDirectory, readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse, roomInviteTokenResponse,
+} from './room-response';
 import { roomPlaylistResponse, sharedRoundResponse, startedRoundResponse } from './session-response';
 import { getAction, validators } from './validation';
 
@@ -117,6 +119,16 @@ function reply(data: unknown, message: string | null = null, status = 200) {
   return Response.json({ data, error: message ? { message } : null }, { status, headers: securityHeaders });
 }
 
+function replyToRpcError(error: { message: string; code?: string }, status: number) {
+  if (status === 0 || status === 408 || status === 429 || status >= 500 || error.code === 'PGRST202') {
+    return reply(null, 'etut_api_unavailable', 503);
+  }
+  const errorStatus = rpcErrorStatuses.get(error.message);
+  return errorStatus === undefined
+    ? reply(null, 'etut_request_failed', 400)
+    : reply(null, error.message, errorStatus);
+}
+
 function matchesRoomRequest(room: ConnectedRoom, args: ActionArguments, viewerId: string | undefined) {
   if ('p_visibility' in args) return room.ownerId === viewerId && room.visibility === args.p_visibility;
   if (!('p_invite_token' in args)) return false;
@@ -213,17 +225,18 @@ export async function runAction(request: Request, segment: string): Promise<Resp
 
     const args = parsed.data as ActionArguments;
     const { data, error, status } = await db.rpc(action, args);
-    if (!error) {
-      const viewerId = 'user' in auth.data ? auth.data.user?.id : undefined;
-      return replyToSuccess(action, data, viewerId, args);
+    const viewerId = 'user' in auth.data ? auth.data.user?.id : undefined;
+    if (!error) return replyToSuccess(action, data, viewerId, args);
+
+    // Only a missing RPC on the initial page can use the older, viewer-scoped list.
+    if (action === 'etut_list_room_directory' && viewerId && status === 404 && error.code === 'PGRST202'
+      && Object.values(args).every(value => value === null)) {
+      const legacy = await db.rpc('etut_list_rooms');
+      if (legacy.error) return replyToRpcError(legacy.error, legacy.status);
+      const directory = readLegacyDirectory(legacy.data, viewerId);
+      return directory ? reply(directory) : reply(null, 'etut_api_unavailable', 503);
     }
-    if (status === 0 || status === 408 || status === 429 || status >= 500) {
-      return reply(null, 'etut_api_unavailable', 503);
-    }
-    const errorStatus = rpcErrorStatuses.get(error.message);
-    return errorStatus === undefined
-      ? reply(null, 'etut_request_failed', 400)
-      : reply(null, error.message, errorStatus);
+    return replyToRpcError(error, status);
   } catch (error) {
     return authFailure(error);
   }

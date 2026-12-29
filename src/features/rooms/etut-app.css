@@ -210,6 +210,44 @@
   gap: 15px;
 }
 
+.etut-map-section:only-child { grid-column: 1 / -1; }
+
+.etut-directory-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 1rem;
+  gap: .8rem;
+  font-size: 14px;
+  color: var(--et-text);
+}
+
+.etut-directory-error > svg { color: var(--et-accent); }
+.etut-directory-error p { margin: 0; overflow-wrap: anywhere; }
+.etut-directory-error button {
+  min-height: 44px;
+  border-color: var(--et-line);
+  color: var(--et-accent);
+  background: var(--et-bg);
+  cursor: pointer;
+}
+
+.etut-directory-error button:hover:not(:disabled) { border-color: var(--et-accent); }
+.etut-shell > .etut-directory-error {
+  width: min(calc(100% - 2rem), 74rem);
+  margin: 1rem auto;
+  border-inline-start: 3px solid var(--et-accent);
+  background: var(--et-panel);
+}
+
+.etut-map-section > .etut-directory-error {
+  flex-direction: column;
+  min-height: 216px;
+  text-align: center;
+  background: radial-gradient(circle, #c2b7ef25 .75px, transparent .9px) 0 0 / 15px 15px, var(--et-plan);
+}
+
 .etut-map-section, .etut-room-detail {
   display: block;
   min-width: 0;
