@@ -122,6 +122,37 @@ describe('AuthPage', () => {
     await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith('/salon'));
   });
 
+  it('allows a fresh sign-in after a failed session check and only redirects after authentication', async () => {
+    const { gateway } = makeGateway();
+    mocks.query = `davet=${invite}`;
+    gateway.getAccount.mockRejectedValue(new Error('Oturum kontrol edilemedi.'));
+    gateway.authenticate.mockRejectedValueOnce(new Error('E-posta adresi veya şifre yanlış.'));
+    render(<AuthPage mode="sign-in" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'E-posta ve şifreyle giriş yap' }));
+    expect(gateway.authenticate).not.toHaveBeenCalled();
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('E-posta'), { target: { value: account.email } });
+    fireEvent.change(screen.getByLabelText('Şifre'), { target: { value: 'yanlış-şifre' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş yap' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('E-posta adresi veya şifre yanlış.');
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Şifre'), { target: { value: 'gece-odasi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş yap' }));
+    expect(gateway.authenticate).toHaveBeenLastCalledWith('sign-in', account.email, 'gece-odasi', invite);
+    await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith(`/salon?davet=${invite}`));
+  });
+
+  it.each(['reset', 'forgot', 'sign-up'] as const)('keeps a failed %s check closed', async mode => {
+    const { gateway } = makeGateway();
+    gateway.getAccount.mockRejectedValueOnce(new Error('Oturum kontrol edilemedi.'));
+    render(<AuthPage mode={mode} />);
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: 'E-posta ve şifreyle giriş yap' })).toBeNull();
+    expect(screen.queryByLabelText('Yeni şifre')).toBeNull();
+  });
+
   it('shows signup confirmation and preserves the signed-up invite', async () => {
     const { gateway } = makeGateway();
     gateway.authenticate.mockResolvedValue('confirm-email');

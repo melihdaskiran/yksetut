@@ -1049,6 +1049,22 @@ describe('Supabase room gateway', () => {
     expect(supabase.client.auth.signOut).not.toHaveBeenCalled();
   });
 
+  it('distinguishes a login outage from an unconfirmed email and requires a session on success', async () => {
+    const gateway = await browserGateway();
+    const { auth } = supabase.client;
+    auth.signInWithPassword
+      .mockResolvedValueOnce({ error: new AuthRetryableFetchError('Internal details', 503) })
+      .mockResolvedValueOnce({ error: new AuthApiError('Internal details', 400, 'email_not_confirmed') })
+      .mockResolvedValueOnce({ data: { session: null }, error: null })
+      .mockResolvedValueOnce({ data: { session: studentSession }, error: null });
+    const login = () => gateway.authenticate('sign-in', 'okul@example.test', 'gece-odasi');
+
+    await expect(login()).rejects.toThrow('Giriş hizmetine ulaşılamadı. Bağlantını kontrol edip biraz sonra tekrar dene.');
+    await expect(login()).rejects.toThrow('Giriş yapmadan önce e-posta adresini doğrula.');
+    await expect(login()).rejects.toThrow('Oturum açılamadı. Tekrar dene.');
+    await expect(login()).resolves.toBe('signed-in');
+  });
+
   it('awaits account confirmation and maps sign-in errors', async () => {
     const gateway = await browserGateway();
     const { auth } = supabase.client;

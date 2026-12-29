@@ -329,6 +329,19 @@ export function AuthPage({ mode }: AuthPageProps) {
                 >
                   Tekrar dene <ArrowRight size={17} aria-hidden="true" />
                 </Button>
+                {mode === 'sign-in' && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setReveal(false);
+                      setError(null);
+                      setGate({ status: 'ready' });
+                    }}
+                  >
+                    E-posta ve şifreyle giriş yap
+                  </Button>
+                )}
               </>
             )}
             {gate.status === 'invalid-recovery' && !confirmation && (

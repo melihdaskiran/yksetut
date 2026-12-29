@@ -1,4 +1,4 @@
-import { createClient, isAuthError } from '@supabase/supabase-js';
+import { createClient, isAuthError, isAuthRetryableFetchError } from '@supabase/supabase-js';
 import type { AuthError, Session, SupabaseClient, User } from '@supabase/supabase-js';
 
 import { accountPath, salonPath } from '../auth/auth-navigation';
@@ -337,8 +337,12 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
     async authenticate(mode, email, password, inviteToken, profile) {
       const credentials = { email: email.trim(), password };
       if (mode === 'sign-in') {
-        const { error } = await client.auth.signInWithPassword(credentials);
+        const { data, error } = await client.auth.signInWithPassword(credentials);
+        if (isAuthRetryableFetchError(error)) {
+          throw new Error('Giriş hizmetine ulaşılamadı. Bağlantını kontrol edip biraz sonra tekrar dene.');
+        }
         if (error) throw toAuthError(error, 'Giriş yapılamadı. Tekrar dene.');
+        if (!data.session) throw new Error('Oturum açılamadı. Tekrar dene.');
         return 'signed-in';
       }
 
