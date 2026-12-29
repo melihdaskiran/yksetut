@@ -97,6 +97,11 @@ function directoryFor(rooms: ConnectedRoom[]): RoomDirectory {
   };
 }
 
+function expectDirectoryCounts(rooms: number, seats: number) {
+  expect(screen.getByText('açık oda').textContent?.trim()).toBe(`${rooms} açık oda`);
+  expect(screen.getByText('boş sandalye').textContent?.trim()).toBe(`${seats} boş sandalye`);
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   window.history.replaceState({}, '', '/salon');
@@ -358,6 +363,70 @@ it('keeps the room invitation on the link to sign in', async () => {
   const signIn = await screen.findByRole('link', { name: 'Giriş yap' });
   expect(signIn.getAttribute('href')).toBe(`/giris?davet=${token}`);
   expect(gateway.getInvite).not.toHaveBeenCalled();
+});
+
+it('replaces the initial directory loader with one retry alert in both views and restores the room counts', async () => {
+  const initial = Promise.withResolvers<RoomDirectory>();
+  const retry = Promise.withResolvers<RoomDirectory>();
+  const message = 'Odalar geçici olarak yüklenemedi.';
+  gateway.listRoomDirectory.mockReturnValueOnce(initial.promise).mockReturnValueOnce(retry.promise);
+  render(<EtutApp />);
+  await screen.findByText('Odalar yükleniyor…');
+  await act(async () => initial.reject(new Error(message)));
+
+  const discovery = within(screen.getByRole('region', { name: 'Etüt odalarını bul' }));
+  for (const view of ['Plan', 'Liste']) {
+    fireEvent.click(discovery.getByRole('button', { name: view }));
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain(message);
+    expect(screen.queryByText(/Odalar yükleniyor|Henüz herkese açık oda yok|Bu sayfada açık oda yok/)).toBeNull();
+    expect(screen.getByRole('main').textContent).not.toMatch(/\d+\s+(açık oda|boş sandalye)/);
+    expect(discovery.getByRole('alert')).toBe(alert);
+  }
+
+  const button = within(screen.getByRole('alert')).getByRole<HTMLButtonElement>('button', { name: 'Tekrar dene' });
+  fireEvent.click(button);
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(2);
+
+  await act(async () => retry.resolve(directoryFor(database)));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(discovery.getByRole('button', { name: /Matematik etüdü/ })).toBeTruthy();
+  expectDirectoryCounts(1, 3);
+});
+
+it('shows zero counts and the empty state when the directory confirms there are no public rooms', async () => {
+  database = [];
+  render(<EtutApp />);
+  await screen.findByText(/Henüz herkese açık oda yok/);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expectDirectoryCounts(0, 0);
+});
+
+it('localizes a network interruption and recovers when the browser comes online', async () => {
+  gateway.listRoomDirectory.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  render(<EtutApp />);
+
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('İnternet bağlantını kontrol et.');
+  expect(alert.textContent).not.toContain('Failed to fetch');
+  act(() => { window.dispatchEvent(new Event('online')); });
+  await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('keeps the last room counts and seat selection usable when a directory refresh fails', async () => {
+  render(<EtutApp />);
+  await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
+  const message = 'Oda listesi güncellenemedi.';
+  gateway.listRoomDirectory.mockRejectedValueOnce(new Error(message));
+  act(() => roomUpdate());
+
+  expect((await screen.findByRole('alert')).textContent).toContain(message);
+  expectDirectoryCounts(1, 3);
+  fireEvent.click(screen.getByRole('button', { name: /Matematik etüdü, A3 sandalyesi/ }));
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'A3 sandalyesine otur' }).disabled).toBe(false);
 });
 
 it('navigates public and private pages independently and refreshes the selected pages', async () => {

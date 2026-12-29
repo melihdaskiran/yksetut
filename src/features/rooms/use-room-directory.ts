@@ -138,7 +138,10 @@ export function useRoomDirectory(inviteToken: string | null) {
       if (isAccountAccessDenied(error)) {
         denyAccess(scope, error);
       } else if (!scope.denied) {
-        setDirectoryError({ accountId: roomAccountId, history, message: errorMessage(error, "Odalar yüklenemedi."), denied: false });
+        const message = error instanceof TypeError
+          ? "Oda listesine bağlanılamadı. İnternet bağlantını kontrol et."
+          : errorMessage(error, "Odalar yüklenemedi.");
+        setDirectoryError({ accountId: roomAccountId, history, message, denied: false });
       }
     } finally {
       if (directoryRead.current === read) directoryRead.current = null;

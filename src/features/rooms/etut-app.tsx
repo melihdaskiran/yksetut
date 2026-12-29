@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Clock3,
   Coffee,
   Compass,
@@ -142,6 +143,30 @@ function emptyMessage(accountPending: boolean, connected: boolean, hasAccount: b
   return "Henüz herkese açık oda yok. İlk çalışma odasını oluşturabilirsin.";
 }
 
+function DirectoryFailure({ message, retry }: { message: string; retry: () => Promise<void> }) {
+  const [retrying, setRetrying] = useState(false);
+
+  async function retryLoad() {
+    setRetrying(true);
+    try {
+      await retry();
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  return (
+    <div className="etut-directory-error" role="alert">
+      <CircleAlert aria-hidden="true" size={22} />
+      <p>{message}</p>
+      <Button type="button" variant="outline" disabled={retrying} onClick={retryLoad}>
+        <RefreshCw aria-hidden="true" size={16} />
+        {retrying ? "Yeniden deneniyor…" : "Tekrar dene"}
+      </Button>
+    </div>
+  );
+}
+
 function RoomPagination({ label, navigation }: { label: string; navigation: RoomPageNavigation }) {
   const { hasPrevious, hasNext, pending, previous, next } = navigation;
 
@@ -210,6 +235,11 @@ export default function EtutApp() {
   const selectedDesk = publicRooms.findIndex((room) => room.id === selectedRoom?.id);
   const joinedDesk = publicRooms.findIndex((room) => room.id === joinedRoom?.id);
   const accessPending = directory.configured && directory.account === undefined;
+  const hasRoomData = !directory.configured || directory.ready;
+  const directoryFailure = directory.error && !directory.accessDenied
+    ? <DirectoryFailure key={directory.accountRevision} message={directory.error} retry={directory.refresh} />
+    : null;
+  const initialFailure = !hasRoomData && directoryFailure;
   const publicEmptyMessage = publicPages
     ? "Bu sayfada açık oda yok."
     : emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready);
@@ -367,12 +397,7 @@ export default function EtutApp() {
       {(actionError || directory.authError) && (
         <div className="etut-notice" role="alert">{actionError || directory.authError}</div>
       )}
-      {directory.error && !directory.accessDenied && (
-        <div className="etut-notice" role="alert">
-          {directory.error}
-          <button type="button" onClick={() => { void directory.refresh(); }}>Tekrar dene</button>
-        </div>
-      )}
+      {hasRoomData && directoryFailure}
       {directory.roomAccessNotice && !joinedRoom && !visibleProgressAccount && (
         <p className="etut-notice" role="status">{directory.roomAccessNotice}</p>
       )}
@@ -457,11 +482,13 @@ export default function EtutApp() {
               <h1>Etüt salonu<span aria-hidden="true">.</span></h1>
               <p>Bir sandalye seç ve etüde katıl.</p>
             </div>
-            <div className="etut-overview">
-              {publicPages && <span className="etut-overview-scope">Bu sayfada</span>}
-              <Badge variant="outline" className="etut-overview-metric"><span className="etut-status-dot" aria-hidden="true" /> <strong>{publicRooms.length}</strong> açık oda</Badge>
-              <Badge variant="outline" className="etut-overview-metric"><Armchair size={15} aria-hidden="true" /> <strong>{openSeats}</strong> boş sandalye</Badge>
-            </div>
+            {hasRoomData && (
+              <div className="etut-overview">
+                {publicPages && <span className="etut-overview-scope">Bu sayfada</span>}
+                <Badge variant="outline" className="etut-overview-metric"><span className="etut-status-dot" aria-hidden="true" /> <strong>{publicRooms.length}</strong> açık oda</Badge>
+                <Badge variant="outline" className="etut-overview-metric"><Armchair size={15} aria-hidden="true" /> <strong>{openSeats}</strong> boş sandalye</Badge>
+              </div>
+            )}
           </header>
 
           <section className="etut-workspace" aria-label="Etüt odalarını bul">
@@ -473,7 +500,8 @@ export default function EtutApp() {
                   <Button type="button" variant="ghost" size="sm" onClick={() => setManualView("list")} aria-pressed={view === "list"}><List size={15} aria-hidden="true" /> Liste</Button>
                 </div>
               </div>
-              {view === "map" ? (
+              {initialFailure}
+              {!initialFailure && view === "map" && (
                 <div className="etut-plan">
                   <div className="etut-plan-meta" aria-hidden="true">
                     <span>ANA SALON</span>
@@ -499,7 +527,8 @@ export default function EtutApp() {
                     <div className="etut-floor-entrance" aria-hidden="true"><ArrowDownToLine size={14} /> GİRİŞ</div>
                   </div>
                 </div>
-              ) : (
+              )}
+              {!initialFailure && view === "list" && (
                 <div className="etut-room-list">
                   {publicRooms.length === 0 && (
                     <p className="etut-empty" role="status">
@@ -522,7 +551,7 @@ export default function EtutApp() {
                   ))}
                 </div>
               )}
-              <div className="etut-map-footer">
+              {!initialFailure && <div className="etut-map-footer">
                 {view === "map" ? (
                   <div className="etut-legend" aria-label="Sandalye durumları">
                     <span><i className="etut-key-empty" aria-hidden="true" /> Boş</span>
@@ -531,26 +560,24 @@ export default function EtutApp() {
                   </div>
                 ) : <span />}
                 <span className="etut-sample-note">{directory.configured ? "Ortak odalar" : "Prototip · Örnek odalar"}</span>
-              </div>
+              </div>}
               {publicPages && <RoomPagination label="Açık oda sayfaları" navigation={publicNavigation} />}
             </Card>
 
-            <aside className="etut-selection" aria-label="Seçilen oda">
+            {selectedRoom && <aside className="etut-selection" aria-label="Seçilen oda">
               <AnimatePresence mode="wait" initial={false}>
-                {selectedRoom && (
-                  <RoomDetails
-                    key={selectedRoom.id}
-                    room={selectedRoom}
-                    deskLabel={selectedDesk >= 0 ? getDeskLabel(selectedDesk) : null}
-                    seat={selectedSeat}
-                    showSeatPicker={view === "list"}
-                    pending={pending}
-                    onSelectSeat={(seat) => selectRoom(selectedRoom, seat)}
-                    onJoin={() => enterRoom(selectedRoom, selectedSeat)}
-                  />
-                )}
+                <RoomDetails
+                  key={selectedRoom.id}
+                  room={selectedRoom}
+                  deskLabel={selectedDesk >= 0 ? getDeskLabel(selectedDesk) : null}
+                  seat={selectedSeat}
+                  showSeatPicker={view === "list"}
+                  pending={pending}
+                  onSelectSeat={(seat) => selectRoom(selectedRoom, seat)}
+                  onJoin={() => enterRoom(selectedRoom, selectedSeat)}
+                />
               </AnimatePresence>
-            </aside>
+            </aside>}
           </section>
 
           {(privateRooms.length > 0 || privatePages) && (

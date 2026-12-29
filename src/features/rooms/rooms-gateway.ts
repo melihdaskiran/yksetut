@@ -485,7 +485,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
         p_private_created_at: privateCursor?.createdAt ?? null,
         p_private_id: privateCursor?.id ?? null,
       }], signal);
-      return requireResult(data, error, 'Odalar yüklenemedi. Tekrar dene.');
+      return requireResult(data, error, 'Oda listesine şu anda ulaşılamıyor.');
     },
 
     async createRoom(expectedAccountId, input, signal) {

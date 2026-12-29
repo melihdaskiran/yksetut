@@ -274,6 +274,87 @@ it('accepts a full directory cursor at database precision and rejects an incompl
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_list_room_directory', cursor);
 });
 
+const missingDirectory = {
+  status: 404, error: { code: 'PGRST202', message: 'Missing database function details' }, data: null,
+};
+
+function requestDirectory(input: object = directoryInput) {
+  const action = 'list-room-directory';
+  return runAction(request(JSON.stringify(input), undefined, action), action);
+}
+
+it('uses the verified account’s existing list when the first page RPC is missing', async () => {
+  db.rpc.mockResolvedValueOnce(missingDirectory).mockResolvedValueOnce({
+    data: [
+      { ...publicRoom, inviteToken: 'c'.repeat(48), ownerEmail: 'redact@example.test' },
+      { ...ownRoom, passwordHash: 'private' },
+      { ...guestRoom, inviteToken: 'd'.repeat(48) },
+    ],
+    error: null,
+  });
+  const response = await requestDirectory();
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('vary')).toBe('Authorization');
+  expect(await response.json()).toEqual({
+    data: { ...roomDirectory, publicPage: { rooms: [publicRoom], nextCursor: null } }, error: null,
+  });
+  expect(db.rpc.mock.calls).toEqual([['etut_list_room_directory', directoryInput], ['etut_list_rooms']]);
+});
+
+it.each([
+  { name: 'empty list', rooms: [], activeRoom: null },
+  { name: 'seat in an owned room', rooms: [seatedOwnRoom], activeRoom: seatedOwnRoom },
+])('handles a legacy $name without losing membership', async ({ rooms, activeRoom }) => {
+  db.rpc.mockResolvedValueOnce(missingDirectory).mockResolvedValueOnce({ data: rooms, error: null });
+  expect(await (await requestDirectory()).json()).toEqual({
+    data: { publicPage: emptyPage, privatePage: { rooms, nextCursor: null }, activeRoom }, error: null,
+  });
+});
+
+it.each([
+  { status: 403, code: 'P0001', message: 'etut_member_banned', expected: 403 },
+  { status: 404, code: 'PGRST205', message: 'Other database object', expected: 400 },
+  { status: 503, code: 'PGRST202', message: 'Temporary interruption', expected: 503 },
+])('does not try another room query on $status / $code', async ({ status, code, message, expected }) => {
+  db.rpc.mockResolvedValueOnce({ data: null, status, error: { code, message } });
+  expect((await requestDirectory()).status).toBe(expected);
+  expect(db.rpc).toHaveBeenCalledTimes(1);
+});
+
+it.each(['public', 'private'])('never resets a %s cursor when the directory is missing', async scope => {
+  db.rpc.mockResolvedValueOnce(missingDirectory);
+  const response = await requestDirectory({
+    ...directoryInput, [`p_${scope}_created_at`]: directoryCursor.createdAt, [`p_${scope}_id`]: directoryCursor.id,
+  });
+  expect(response.status).toBe(503);
+  expect(db.rpc).toHaveBeenCalledTimes(1);
+});
+
+it('respects an access denial from the legacy list', async () => {
+  db.rpc.mockResolvedValueOnce(missingDirectory)
+    .mockResolvedValueOnce({ data: null, status: 400, error: { message: 'etut_member_banned' } });
+  const response = await requestDirectory();
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_member_banned' } });
+});
+
+it.each([
+  { name: 'a nonmember private room', data: [{ ...guestRoom, mySeat: null }] },
+  { name: 'a duplicate room', data: [publicRoom, publicRoom] },
+  { name: 'two active rooms', data: [seatedOwnRoom, guestRoom] },
+  { name: 'malformed data', data: {} },
+  { name: 'too many entries', data: Array(50).fill(publicRoom) },
+  { name: 'more than one public page', data: Array.from({ length: 25 }, (_, i) => ({
+    ...publicRoom, id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+  })) },
+])('withholds a legacy directory containing $name', async ({ data }) => {
+  db.rpc.mockResolvedValueOnce(missingDirectory).mockResolvedValueOnce({ data, error: null });
+  const response = await requestDirectory();
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
 it('projects the verified viewer’s room directory and withholds tokens outside owned private rooms', async () => {
   const action = 'list-room-directory';
   db.rpc.mockResolvedValueOnce({
