@@ -207,6 +207,20 @@ async function verifyAdminOutageRetry(page, appOrigin, learnerEmail) {
   console.log('Verified that a temporary admin request outage hides members and allows a successful authorized retry.');
 }
 
+async function signOutOfSalon(page) {
+  // Local sign-out is broadcast before GoTrue finishes revoking the session.
+  const [response] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/auth/v1/logout' && url.searchParams.get('scope') === 'local' &&
+        response.request().method() === 'POST';
+    }),
+    page.getByRole('button', { name: 'Çıkış yap', exact: true }).click(),
+    page.getByRole('banner').getByRole('link', { name: 'Giriş yap', exact: true }).waitFor(),
+  ]);
+  assert.ok(response.ok(), 'GoTrue confirms the local sign-out before the next login');
+}
+
 async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEmail, learnerEmail) {
   const context = await browser.newContext({ acceptDownloads: true });
   try {
@@ -215,7 +229,6 @@ async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEm
     for (const page of [sessionPage, exportPage]) page.setDefaultTimeout(10_000);
 
     await signedIn(sessionPage, adminEmail);
-    await sessionPage.goto(`${appOrigin}/salon`);
     await exportPage.goto(`${appOrigin}/gizlilik#hesap-verileri`);
     const section = exportPage.getByRole('region', { name: 'Hesap verisi özeti' });
     const downloadButton = section.getByRole('button', { name: 'Verilerimi indir' });
@@ -250,7 +263,7 @@ async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEm
 
       const [failed] = await Promise.all([
         exportPage.waitForEvent('requestfailed', { predicate: request => request.url() === accountDataUrl }),
-        sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).click(),
+        signOutOfSalon(sessionPage),
         section.getByRole('link', { name: 'Giriş yap', exact: true }).waitFor(),
       ]);
       assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending export');
@@ -288,18 +301,23 @@ async function verifyCrossTabProgress(browser, appOrigin, signedIn, adminEmail, 
     const progress = progressPage.getByRole('main', { name: 'İlerleme', exact: true });
     const goal = progress.getByRole('spinbutton', { name: 'Günlük hedef (dk)', exact: true });
 
-    async function signIn(email) {
-      await signedIn(sessionPage, email);
-      await sessionPage.goto(`${appOrigin}/salon`);
+    async function signBackIn(email, username) {
+      const [profile] = await Promise.all([
+        progressPage.waitForResponse(`${appOrigin}/api/etut/get-profile`),
+        signedIn(sessionPage, email),
+      ]);
+      assert.ok(profile.ok(), 'The existing tab refreshes its profile after sign-in');
+      assert.equal((await profile.json()).data?.username, username, 'The existing tab loads the new session profile');
+      await openProgress.waitFor();
     }
 
     async function signOut() {
-      await sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).click();
-      await progressPage.getByRole('link', { name: 'Giriş yap', exact: true }).waitFor();
+      await signOutOfSalon(sessionPage);
+      await progressPage.getByRole('banner').getByRole('link', { name: 'Giriş yap', exact: true }).waitFor();
       assert.equal(await progress.count(), 0, 'Cross-tab sign-out removes the progress view and its goal form');
     }
 
-    await signIn(adminEmail);
+    await signedIn(sessionPage, adminEmail);
     checkEnforcedCsp(await progressPage.goto(`${appOrigin}/salon`), '/salon');
     await openProgress.click();
     await goal.fill('83');
@@ -343,15 +361,14 @@ async function verifyCrossTabProgress(browser, appOrigin, signedIn, adminEmail, 
       releaseProgress.resolve();
     }
 
-    await signIn(adminEmail);
-    await openProgress.waitFor();
+    await signBackIn(adminEmail, 'mfa_admin');
     assert.equal(await progress.count(), 0, 'Signing back into the same account leaves the previous progress view closed');
     await openProgress.click();
     await goal.waitFor();
     assert.equal(await goal.inputValue(), '83', 'Explicitly reopening progress shows the saved goal without the old draft');
 
     await signOut();
-    await signIn(learnerEmail);
+    await signBackIn(learnerEmail, 'mfa_learner');
     await openProgress.click();
     await goal.waitFor();
     assert.equal(await goal.inputValue(), '60', 'The second account sees its own default goal');
@@ -495,8 +512,14 @@ async function verifyMfa() {
     assert.ok(user?.email === email, 'The fixture signed in to the intended account');
     assert.equal(assurance(token), 'aal1');
     await page.waitForURL(`${appOrigin}/salon`);
-    checkEnforcedCsp(await page.goto(`${appOrigin}/yonetim`), '/yonetim');
+    await page.getByRole('button', { name: 'Çıkış yap', exact: true }).waitFor();
     return { token, userId: user.id };
+  }
+
+  async function openAdminPanel(page, email) {
+    const session = await signedIn(page, email);
+    checkEnforcedCsp(await page.goto(`${appOrigin}/yonetim`), '/yonetim');
+    return session;
   }
 
   async function checkAccountSummary(email, token) {
@@ -519,7 +542,7 @@ async function verifyMfa() {
 
     const learner = await browser.newPage();
     learner.setDefaultTimeout(10_000);
-    const { token: learnerToken, userId: learnerId } = await signedIn(learner, learnerEmail);
+    const { token: learnerToken, userId: learnerId } = await openAdminPanel(learner, learnerEmail);
     assert.ok(typeof learnerId === 'string' && learnerId.length === 36, 'Expected the fixture learner ID');
     await checkAccountSummary(learnerEmail, learnerToken);
     const protectedActions = [
@@ -540,7 +563,7 @@ async function verifyMfa() {
     const adminContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const admin = await adminContext.newPage();
     admin.setDefaultTimeout(10_000);
-    const { token: initialToken } = await signedIn(admin, adminEmail);
+    const { token: initialToken } = await openAdminPanel(admin, adminEmail);
     await checkAccountSummary(adminEmail, initialToken);
     await admin.getByRole('heading', { name: 'İki adımlı doğrulama' }).waitFor();
     await expectDenied(initialToken, 'etut_admin_mfa_required');
@@ -633,7 +656,7 @@ async function verifyMfa() {
     const freshContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const returningAdmin = await freshContext.newPage();
     returningAdmin.setDefaultTimeout(10_000);
-    const { token: freshToken } = await signedIn(returningAdmin, adminEmail);
+    const { token: freshToken } = await openAdminPanel(returningAdmin, adminEmail);
     await returningAdmin.getByLabel('Altı haneli doğrulama kodu').waitFor();
     assert.equal(await returningAdmin.getByRole('region', { name: 'Site istatistikleri' }).count(), 0);
     assert.equal(await returningAdmin.getByText('Kurulum anahtarını göster').count(), 0);
