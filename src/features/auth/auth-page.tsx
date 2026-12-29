@@ -10,6 +10,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, ArrowRight, Eye, EyeOff, Layers3, MailCheck } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { accessError } from '../rooms/access-error';
 import { getRoomsGateway } from '../rooms/rooms-gateway';
 import type { RoomsGateway } from '../rooms/rooms-gateway';
@@ -20,7 +21,7 @@ import './auth-page.css';
 
 type AuthMode = 'sign-in' | 'sign-up' | 'forgot' | 'reset';
 type AuthPageProps = { mode: AuthMode };
-type Recovery = { accountId: string };
+type Recovery = { accountId: string; revision: number; lifetime: AbortController };
 type Gate =
   | { status: 'checking' | 'unconfigured' | 'redirecting' }
   | { status: 'ready'; recovery?: Recovery }
@@ -86,12 +87,13 @@ export function AuthPage({ mode }: AuthPageProps) {
   const passwordId = useId();
   const passwordHintId = useId();
   const gatewayRef = useRef<RoomsGateway | null>(null);
+  const recheckAccount = useRef<(() => void) | null>(null);
   const recoveryCallback = useRef(false);
+  const recoveryRevision = useRef(0);
   const recoveryScope = useRef<Recovery | null>(null);
   const recoverySubmission = useRef<Recovery | null>(null);
   const redirected = useRef(false);
   const [gate, setGate] = useState<Gate>({ status: 'checking' });
-  const [checkAttempt, setCheckAttempt] = useState(0);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
@@ -106,6 +108,7 @@ export function AuthPage({ mode }: AuthPageProps) {
 
   useEffect(() => {
     let active = true;
+    let suspended = false;
     let requestVersion = 0;
     let scheduled: number | undefined;
 
@@ -119,9 +122,16 @@ export function AuthPage({ mode }: AuthPageProps) {
     const gateway = getRoomsGateway();
     gatewayRef.current = gateway;
 
-    function resetRecoveryForm(recovery: Recovery | null) {
-      recoveryScope.current = recovery;
+    function closeRecoveryScope() {
+      const recovery = recoveryScope.current;
+      recoveryScope.current = null;
       recoverySubmission.current = null;
+      recovery?.lifetime.abort();
+    }
+
+    function resetRecoveryForm(recovery: Recovery | null) {
+      closeRecoveryScope();
+      recoveryScope.current = recovery;
       setBusy(false);
       setReveal(false);
       setError(null);
@@ -129,12 +139,12 @@ export function AuthPage({ mode }: AuthPageProps) {
     }
 
     async function checkAccount() {
-      if (!active) return;
+      if (!active || suspended) return;
       const version = ++requestVersion;
       const recovery = recoveryScope.current;
       try {
         const account = await (gateway ? gateway.getAccount() : Promise.resolve(null));
-        if (!active || version !== requestVersion) return;
+        if (!active || suspended || version !== requestVersion) return;
 
         if (!gateway) {
           setGate({ status: 'unconfigured' });
@@ -150,13 +160,13 @@ export function AuthPage({ mode }: AuthPageProps) {
           setGate({ status: 'ready' });
         }
       } catch (error) {
-        if (!active || version !== requestVersion || redirected.current) return;
+        if (!active || suspended || version !== requestVersion || redirected.current) return;
         setGate({ status: 'failed', message: accessError(error, 'Oturum kontrol edilemedi. Tekrar dene.') });
       }
     }
 
     function scheduleCheck() {
-      if (!active) return;
+      if (!active || suspended) return;
       // Supabase notifies listeners inside its auth lock; verify after it releases.
       requestVersion += 1;
       if (scheduled !== undefined) return;
@@ -165,32 +175,63 @@ export function AuthPage({ mode }: AuthPageProps) {
         void checkAccount();
       }, 0);
     }
+    recheckAccount.current = scheduleCheck;
 
     const unsubscribeRecovery = resetting ? gateway?.subscribeRecovery(accountId => {
-      if (!active) return;
+      if (!active || suspended) return;
       recoveryCallback.current = true;
       setConfirmation(null);
-      resetRecoveryForm({ accountId });
+      resetRecoveryForm({ accountId, revision: ++recoveryRevision.current, lifetime: new AbortController() });
       scheduleCheck();
     }) : undefined;
     const unsubscribeAccount = gateway?.subscribeAccount(account => {
-      if (!active) return;
+      if (!active || suspended) return;
       if (resetting) {
         if (recoveryScope.current && recoveryScope.current.accountId !== account?.id) resetRecoveryForm(null);
         setConfirmation(previous => previous?.kind === 'reset' && previous.accountId !== account?.id ? null : previous);
       }
       scheduleCheck();
     });
+
+    function clearRecoveryPage() {
+      requestVersion++;
+      if (scheduled !== undefined) window.clearTimeout(scheduled);
+      scheduled = undefined;
+      setConfirmation(null);
+      resetRecoveryForm(null);
+    }
+
+    function onPageHide(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      suspended = true;
+      // Drop the form, including any revealed password, before the history entry freezes.
+      flushSync(clearRecoveryPage);
+    }
+
+    function onPageShow(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      suspended = false;
+      clearRecoveryPage();
+    }
+
+    if (resetting) {
+      window.addEventListener('pagehide', onPageHide);
+      window.addEventListener('pageshow', onPageShow);
+    }
     void checkAccount();
 
     return () => {
       active = false;
+      closeRecoveryScope();
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
       if (scheduled !== undefined) window.clearTimeout(scheduled);
       unsubscribeRecovery?.();
       unsubscribeAccount?.();
       gatewayRef.current = null;
+      recheckAccount.current = null;
     };
-  }, [checkAttempt, goToSalon, resetting]);
+  }, [goToSalon, resetting]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -217,8 +258,9 @@ export function AuthPage({ mode }: AuthPageProps) {
         setConfirmation({ kind: 'forgot' });
       } else if (mode === 'reset') {
         if (!recovery) return;
-        await gateway.updatePassword(recovery.accountId, password);
-        if (recoveryScope.current !== recovery) return;
+        const signal = recovery.lifetime.signal;
+        await gateway.updatePassword(recovery.accountId, password, signal);
+        if (signal.aborted || recoveryScope.current !== recovery) return;
         recoveryScope.current = null;
         setConfirmation({ kind: 'reset', accountId: recovery.accountId });
       } else {
@@ -282,7 +324,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                   className="auth-submit"
                   onClick={() => {
                     setGate({ status: 'checking' });
-                    setCheckAttempt(previous => previous + 1);
+                    recheckAccount.current?.();
                   }}
                 >
                   Tekrar dene <ArrowRight size={17} aria-hidden="true" />
@@ -301,7 +343,10 @@ export function AuthPage({ mode }: AuthPageProps) {
             )}
 
             {showForm && (
-              <form className="auth-form" onSubmit={submit} aria-busy={busy} onChange={() => setError(null)}>
+              <form
+                key={gate.status === 'ready' ? gate.recovery?.revision : undefined}
+                className="auth-form" onSubmit={submit} aria-busy={busy} onChange={() => setError(null)}
+              >
                 {!resetting && (
                   <label className="auth-field">
                     <span>E-posta</span>

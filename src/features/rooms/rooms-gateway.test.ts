@@ -1146,6 +1146,62 @@ describe('Supabase room gateway', () => {
     expect(supabase.client.auth.updateUser).not.toHaveBeenCalled();
   });
 
+  it('does not open the isolated Auth client after the active session check is canceled', async () => {
+    const gateway = await browserGateway();
+    const controller = new AbortController();
+    const pending = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+    supabase.client.auth.getSession.mockReturnValueOnce(pending.promise);
+
+    const outcome = gateway.updatePassword(studentSession.user.id, 'YeniSifre1', controller.signal);
+    expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    controller.abort();
+    pending.resolve({ data: { session: studentSession }, error: null });
+
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' });
+    expect(supabase.createAuthClient).not.toHaveBeenCalled();
+  });
+
+  it('does not update the password after pending isolated session validation is canceled', async () => {
+    const gateway = await browserGateway();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+    supabase.detachedAuth.setSession.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+
+    const outcome = gateway.updatePassword(studentSession.user.id, 'YeniSifre1', controller.signal);
+    await started.promise;
+    expect(supabase.createAuthClient).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fetch: expect.any(Function) }));
+    controller.abort();
+    pending.resolve({ data: { session: studentSession }, error: null });
+
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' });
+    expect(supabase.detachedAuth.updateUser).not.toHaveBeenCalled();
+    expect(supabase.detachedAuth.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('discards a password update result that arrives after cancellation', async () => {
+    const gateway = await browserGateway();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<{ data: { user: typeof studentSession.user }; error: null }>();
+    supabase.detachedAuth.updateUser.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+
+    const outcome = gateway.updatePassword(studentSession.user.id, 'YeniSifre1', controller.signal);
+    await started.promise;
+    controller.abort();
+    pending.resolve({ data: { user: studentSession.user }, error: null });
+
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' });
+    expect(supabase.detachedAuth.dispose).toHaveBeenCalledOnce();
+    expect(supabase.client.auth.updateUser).not.toHaveBeenCalled();
+  });
+
   it('does not update the password if the account changes during isolated session validation', async () => {
     const gateway = await browserGateway();
     supabase.detachedAuth.setSession.mockImplementationOnce(async () => {

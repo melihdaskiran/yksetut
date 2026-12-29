@@ -53,7 +53,7 @@ export type RoomsGateway = {
   reviewAdminChatReport(expectedAccountId: string, messageId: string, decision: ChatReportDecision, signal?: AbortSignal): Promise<ChatReportReview>;
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
   subscribeRecovery(listener: (accountId: string) => void): () => void;
-  updatePassword(expectedAccountId: string, password: string): Promise<void>;
+  updatePassword(expectedAccountId: string, password: string, signal?: AbortSignal): Promise<void>;
   signOut(expectedAccountId: string, signal: AbortSignal): Promise<boolean>;
   listRooms(): Promise<ConnectedRoom[]>;
   listRoomDirectory(expectedAccountId: string, cursors: RoomDirectoryCursors, signal?: AbortSignal): Promise<RoomDirectory>;
@@ -428,29 +428,36 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
       return () => data.subscription.unsubscribe();
     },
 
-    async updatePassword(expectedAccountId, password) {
+    async updatePassword(expectedAccountId, password, signal) {
       async function recoverySession() {
+        signal?.throwIfAborted();
         const session = await currentSession();
+        signal?.throwIfAborted();
         if (session?.user.id !== expectedAccountId) throw new Error(recoveryExpired);
         return session;
       }
 
       const session = await recoverySession();
+      signal?.throwIfAborted();
       const config = readConfiguration();
       if (!config) throw new Error(recoveryExpired);
       // Auth updates its stored session on success. Keep that write out of the shared browser session.
-      const auth = createIsolatedSupabaseAuth(config, session.access_token);
+      const auth = createIsolatedSupabaseAuth(config, session.access_token, signal);
       try {
         const { data, error } = await auth.setSession({ access_token: session.access_token, refresh_token: session.refresh_token });
+        signal?.throwIfAborted();
         checkRecoveryError(error);
         if (data.session?.user.id !== expectedAccountId) throw new Error(recoveryExpired);
         await recoverySession();
+        signal?.throwIfAborted();
         const update = await auth.updateUser({ password });
+        signal?.throwIfAborted();
         checkRecoveryError(update.error);
       } finally {
         await auth.dispose();
       }
       await recoverySession();
+      signal?.throwIfAborted();
     },
 
     async signOut(expectedAccountId, signal) {
