@@ -17,7 +17,8 @@ type ScopedMessage = { accountId: string; message: string };
 type DirectoryError = ScopedMessage & ({ denied: true; code: AccountAccessDeniedCode } | { denied: false; history: PageHistory });
 type InviteSnapshot = { accountId: string; token: string; invite: RoomInvite | null; error?: string };
 type InviteSync = { refresh: () => void; expire: (token: string) => void; invalidate: () => void };
-type AccessScope = { accountId: string; denied: boolean };
+type AccessScope = { accountId: string; denied: boolean; sessionLifetime: AbortController };
+type AccountSession = { account: Account | null; revision: number; signal: AbortSignal | undefined };
 
 const firstPage: PageHistory = { public: [null], private: [null] };
 const emptyPage: RoomPage = { rooms: [], nextCursor: null };
@@ -25,8 +26,7 @@ const emptyDirectory: RoomDirectory = { publicPage: emptyPage, privatePage: empt
 
 export function useRoomDirectory(inviteToken: string | null) {
   const configured = isRoomsGatewayConfigured();
-  const [account, setAccount] = useState<Account | null>();
-  const [accountRevision, setAccountRevision] = useState(0);
+  const [session, setSession] = useState<AccountSession>();
   const [authError, setAuthError] = useState("");
   const [snapshot, setSnapshot] = useState<RoomSnapshot>();
   const [pageRequest, setPageRequest] = useState<RoomRequest>();
@@ -34,27 +34,35 @@ export function useRoomDirectory(inviteToken: string | null) {
   const [roomAccessNotice, setRoomAccessNotice] = useState<ScopedMessage>();
   const [inviteSnapshot, setInviteSnapshot] = useState<InviteSnapshot>();
   const inviteSync = useRef<InviteSync | null>(null);
-  const readVersion = useRef(0);
+  const directoryRead = useRef<AbortController | null>(null);
   const mutationVersion = useRef(0);
   const historySuspended = useRef(false);
   const currentScope = useRef<AccessScope | null>(null);
   // Realtime refreshes use the latest cursors without replacing the subscription.
   const requestedPage = useRef<RoomRequest | undefined>(undefined);
+  const account = session?.account;
   const accountId = account?.id;
-  const accountProfile = useAccountProfile(accountId);
+  const accountRevision = session?.revision ?? 0;
+  const accountSignal = session?.signal;
+  const accountProfile = useAccountProfile(accountId, accountRevision, accountSignal);
   const roomAccountId = accountProfile.state.status === "ready" ? accountId : undefined;
   const history = pageRequest?.accountId === roomAccountId ? pageRequest?.history ?? firstPage : firstPage;
   const currentError = directoryError?.accountId === roomAccountId ? directoryError : undefined;
   const accessDenied = currentError?.denied === true;
-  const invalidateReads = useCallback(() => { readVersion.current++; }, []);
+  const cancelDirectoryRead = useCallback(() => {
+    const read = directoryRead.current;
+    directoryRead.current = null;
+    read?.abort();
+  }, []);
   const clearDirectory = useCallback(() => {
     requestedPage.current = undefined;
-    invalidateReads();
+    cancelDirectoryRead();
+    inviteSync.current?.invalidate();
     setPageRequest(undefined);
     setSnapshot(undefined);
     setInviteSnapshot(undefined);
     setRoomAccessNotice(undefined);
-  }, [invalidateReads]);
+  }, [cancelDirectoryRead]);
   const denyAccess = useCallback((scope: AccessScope, error: RoomAccessDeniedError & { code: AccountAccessDeniedCode }) => {
     if (currentScope.current !== scope) return;
     if (!scope.denied) {
@@ -71,13 +79,15 @@ export function useRoomDirectory(inviteToken: string | null) {
     let active = true;
     let authChanged = false;
     function showAccount(next: Account | null) {
-      if (currentScope.current?.accountId !== next?.id) {
-        currentScope.current = next ? { accountId: next.id, denied: false } : null;
-        setAccountRevision(revision => revision + 1);
+      const changed = currentScope.current?.accountId !== next?.id;
+      if (changed) {
+        currentScope.current?.sessionLifetime.abort();
+        currentScope.current = next ? { accountId: next.id, denied: false, sessionLifetime: new AbortController() } : null;
         clearDirectory();
         setDirectoryError(undefined);
       }
-      setAccount(next);
+      const signal = currentScope.current?.sessionLifetime.signal;
+      setSession(previous => ({ account: next, revision: (previous?.revision ?? 0) + Number(changed), signal }));
     }
     const unsubscribe = gateway.subscribeAccount((next) => {
       authChanged = true;
@@ -97,6 +107,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     });
     return () => {
       active = false;
+      currentScope.current?.sessionLifetime.abort();
       currentScope.current = null;
       unsubscribe();
     };
@@ -105,17 +116,19 @@ export function useRoomDirectory(inviteToken: string | null) {
   const refresh = useCallback(async () => {
     const gateway = getRoomsGateway();
     const scope = currentScope.current;
-    if (historySuspended.current || !scope || scope.accountId !== roomAccountId || !gateway) return;
+    if (historySuspended.current || !scope || scope.sessionLifetime.signal !== accountSignal || scope.accountId !== roomAccountId || !gateway) return;
 
     const request = requestedPage.current;
     const history = request?.accountId === roomAccountId ? request.history : firstPage;
-    const version = ++readVersion.current;
-    const isLatest = () => currentScope.current === scope && version === readVersion.current;
+    cancelDirectoryRead();
+    const read = new AbortController();
+    directoryRead.current = read;
+    const isLatest = () => currentScope.current === scope && directoryRead.current === read;
     try {
       const directory = await gateway.listRoomDirectory(roomAccountId, {
         publicCursor: history.public.at(-1) ?? null,
         privateCursor: history.private.at(-1) ?? null,
-      });
+      }, read.signal);
       if (!isLatest()) return;
       if (scope.denied) currentScope.current = { ...scope, denied: false };
       setSnapshot({ accountId: roomAccountId, history, directory });
@@ -127,8 +140,10 @@ export function useRoomDirectory(inviteToken: string | null) {
       } else if (!scope.denied) {
         setDirectoryError({ accountId: roomAccountId, history, message: errorMessage(error, "Odalar yüklenemedi."), denied: false });
       }
+    } finally {
+      if (directoryRead.current === read) directoryRead.current = null;
     }
-  }, [denyAccess, roomAccountId]);
+  }, [accountSignal, cancelDirectoryRead, denyAccess, roomAccountId]);
 
   const revalidate = useCallback(() => {
     void refresh();
@@ -139,7 +154,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     if (!configured) return;
 
     function discardCachedDirectory() {
-      invalidateReads();
+      cancelDirectoryRead();
       mutationVersion.current++;
       inviteSync.current?.invalidate();
       setSnapshot(undefined);
@@ -167,7 +182,7 @@ export function useRoomDirectory(inviteToken: string | null) {
       window.removeEventListener("pagehide", suspend);
       window.removeEventListener("pageshow", restore);
     };
-  }, [configured, invalidateReads, revalidate]);
+  }, [configured, cancelDirectoryRead, revalidate]);
 
   useEffect(() => {
     const gateway = getRoomsGateway();
@@ -180,46 +195,56 @@ export function useRoomDirectory(inviteToken: string | null) {
     window.addEventListener("focus", revalidate);
     window.addEventListener("online", revalidate);
     return () => {
-      invalidateReads();
+      cancelDirectoryRead();
       unsubscribe();
       window.clearInterval(poll);
       window.removeEventListener("focus", revalidate);
       window.removeEventListener("online", revalidate);
     };
-  }, [roomAccountId, invalidateReads, refresh, revalidate]);
+  }, [roomAccountId, cancelDirectoryRead, refresh, revalidate]);
 
   useEffect(() => {
     const gateway = getRoomsGateway();
     const scope = currentScope.current;
-    if (!inviteToken || !scope || scope.accountId !== roomAccountId || accessDenied || !gateway) return;
+    if (!inviteToken || !scope || scope.sessionLifetime.signal !== accountSignal || scope.accountId !== roomAccountId || accessDenied || !gateway) return;
 
     const token = inviteToken;
     const inviteAccountId = scope.accountId;
     let active = true;
     let expired = false;
-    let inviteReadVersion = 0;
+    let inviteRead: AbortController | null = null;
+    const cancelInviteRead = () => {
+      const read = inviteRead;
+      inviteRead = null;
+      read?.abort();
+    };
     const isCurrent = () => active && !historySuspended.current && currentScope.current === scope;
     const expire: InviteSync["expire"] = (requestedToken) => {
       if (requestedToken !== token || !isCurrent() || expired) return;
       expired = true;
-      inviteReadVersion++;
+      cancelInviteRead();
       setInviteSnapshot({ accountId: inviteAccountId, token, invite: null });
     };
     const refreshInvite: InviteSync["refresh"] = () => {
       if (!isCurrent() || expired) return;
-      const version = ++inviteReadVersion;
-      void gateway.getInvite(inviteAccountId, token).then((invite) => {
-        if (!isCurrent() || version !== inviteReadVersion) return;
+      cancelInviteRead();
+      const read = new AbortController();
+      inviteRead = read;
+      const isLatest = () => isCurrent() && inviteRead === read;
+      void gateway.getInvite(inviteAccountId, token, read.signal).then((invite) => {
+        if (!isLatest()) return;
         if (invite) setInviteSnapshot({ accountId: inviteAccountId, token, invite });
         else expire(token);
       }).catch((error) => {
-        if (!isCurrent() || version !== inviteReadVersion) return;
+        if (!isLatest()) return;
         if (isAccountAccessDenied(error)) return denyAccess(scope, error);
         if (isRoomAccessDenied(error) && error.code === "etut_room_not_found") return expire(token);
         setInviteSnapshot((previous) => {
           if (previous?.accountId === inviteAccountId && previous.token === token && previous.invite) return previous;
           return { accountId: inviteAccountId, token, invite: null, error: errorMessage(error, "Davet yüklenemedi.") };
         });
+      }).finally(() => {
+        if (inviteRead === read) inviteRead = null;
       });
     };
     inviteSync.current = {
@@ -227,23 +252,24 @@ export function useRoomDirectory(inviteToken: string | null) {
       expire,
       invalidate: () => {
         expired = false;
-        inviteReadVersion++;
+        cancelInviteRead();
       },
     };
     refreshInvite();
     return () => {
       active = false;
+      cancelInviteRead();
       inviteSync.current = null;
     };
-  }, [accessDenied, denyAccess, roomAccountId, inviteToken]);
+  }, [accessDenied, accountSignal, denyAccess, roomAccountId, inviteToken]);
 
   const onRoomAccessLost = useCallback((roomId: string, error: RoomAccessDeniedError) => {
     const scope = currentScope.current;
-    if (!scope || scope.accountId !== roomAccountId || scope.denied) return;
+    if (!scope || scope.sessionLifetime.signal !== accountSignal || scope.accountId !== roomAccountId || scope.denied) return;
     if (isAccountAccessDenied(error)) return denyAccess(scope, error);
 
     mutationVersion.current++;
-    invalidateReads();
+    cancelDirectoryRead();
     setSnapshot((current) => {
       if (!current || current.accountId !== scope.accountId) return current;
       const { publicPage, privatePage, activeRoom } = current.directory;
@@ -258,7 +284,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     });
     setRoomAccessNotice({ accountId: scope.accountId, message: "Bu odaya erişimin sona erdi." });
     void refresh();
-  }, [denyAccess, invalidateReads, refresh, roomAccountId]);
+  }, [accountSignal, denyAccess, cancelDirectoryRead, refresh, roomAccountId]);
 
   const visibleSnapshot = !accessDenied && snapshot?.accountId === roomAccountId ? snapshot : undefined;
   const visibleError = currentError && (currentError.denied || currentError.history === history)
@@ -272,7 +298,7 @@ export function useRoomDirectory(inviteToken: string | null) {
 
   const navigate = useCallback((scope: RoomScope, direction: "next" | "previous") => {
     const access = currentScope.current;
-    if (historySuspended.current || !access || access.accountId !== roomAccountId || access.denied || pagePending) return;
+    if (historySuspended.current || !access || access.sessionLifetime.signal !== accountSignal || access.accountId !== roomAccountId || access.denied || pagePending) return;
     const previous = displayedHistory[scope];
     const page = scope === "public" ? displayedDirectory.publicPage : displayedDirectory.privatePage;
     if (direction === "next" && !page.nextCursor) return;
@@ -282,7 +308,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     requestedPage.current = request;
     setPageRequest(request);
     void refresh();
-  }, [roomAccountId, pagePending, displayedHistory, displayedDirectory, refresh]);
+  }, [accountSignal, roomAccountId, pagePending, displayedHistory, displayedDirectory, refresh]);
 
   function pagination(scope: RoomScope, page: RoomPage) {
     return {
@@ -296,7 +322,7 @@ export function useRoomDirectory(inviteToken: string | null) {
 
   function updateMembership(room: ConnectedRoom, activeRoom: ConnectedRoom | null) {
     if (!roomAccountId) return;
-    invalidateReads();
+    cancelDirectoryRead();
     if (activeRoom) setRoomAccessNotice(undefined);
     setSnapshot((current) => {
       const ownedSnapshot = current?.accountId === roomAccountId ? current : undefined;
@@ -317,16 +343,17 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   async function runMutation<T>(
-    mutate: (gateway: RoomsGateway, accountId: string) => Promise<T>,
+    mutate: (gateway: RoomsGateway, accountId: string, signal: AbortSignal) => Promise<T>,
     apply: (result: T) => void,
     onSettled?: () => void,
   ) {
     const scope = currentScope.current;
     const version = mutationVersion.current;
-    if (historySuspended.current || !scope || scope.denied || scope.accountId !== roomAccountId) return;
-    const isCurrent = () => currentScope.current === scope && version === mutationVersion.current;
+    if (historySuspended.current || !scope || scope.sessionLifetime.signal !== accountSignal || scope.denied || scope.accountId !== roomAccountId) return;
+    const signal = scope.sessionLifetime.signal;
+    const isCurrent = () => !signal.aborted && currentScope.current === scope && version === mutationVersion.current;
     try {
-      const result = await mutate(requireGateway(), scope.accountId);
+      const result = await mutate(requireGateway(), scope.accountId, signal);
       if (isCurrent()) apply(result);
     } catch (error) {
       if (!isCurrent()) return;
@@ -338,15 +365,15 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   function createRoom(input: RoomInput) {
-    return runMutation((gateway, accountId) => gateway.createRoom(accountId, input), room => updateMembership(room, room));
+    return runMutation((gateway, accountId, signal) => gateway.createRoom(accountId, input, signal), room => updateMembership(room, room));
   }
 
   function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[1]) {
     const version = mutationVersion.current;
-    return runMutation(async (gateway, accountId) => {
+    return runMutation(async (gateway, accountId, signal) => {
       const invite = inviteSync.current;
       try {
-        return await gateway.joinRoom(accountId, join);
+        return await gateway.joinRoom(accountId, join, signal);
       } catch (error) {
         if (mutationVersion.current === version && join.inviteToken && isRoomAccessDenied(error) && error.code === "etut_room_not_found") {
           invite?.expire(join.inviteToken);
@@ -357,7 +384,7 @@ export function useRoomDirectory(inviteToken: string | null) {
   }
 
   function leaveRoom(room: ConnectedRoom) {
-    return runMutation((gateway, accountId) => gateway.leaveRoom(accountId, room.id), () => {
+    return runMutation((gateway, accountId, signal) => gateway.leaveRoom(accountId, room.id, signal), () => {
       const occupiedSeats = room.occupiedSeats.filter((seat) => seat !== room.mySeat);
       updateMembership({ ...room, occupiedSeats, participants: occupiedSeats.length, mySeat: null }, null);
     });
@@ -370,9 +397,9 @@ export function useRoomDirectory(inviteToken: string | null) {
     }
 
     return runMutation(
-      (gateway, accountId) => gateway.rotateRoomInvite(accountId, room.id, previousToken),
+      (gateway, accountId, signal) => gateway.rotateRoomInvite(accountId, room.id, previousToken, signal),
       (inviteToken) => {
-        invalidateReads();
+        cancelDirectoryRead();
         setSnapshot((current) => {
           if (!current || current.accountId !== roomAccountId) return current;
           const { activeRoom, privatePage } = current.directory;
@@ -393,14 +420,35 @@ export function useRoomDirectory(inviteToken: string | null) {
     );
   }
 
-  async function signOut() {
-    await requireGateway().signOut();
+  async function signOut(room: ConnectedRoom | null) {
+    const scope = currentScope.current;
+    if (!scope || scope.sessionLifetime.signal !== accountSignal || scope.accountId !== accountId) return false;
+
+    const signal = scope.sessionLifetime.signal;
+    if (room) {
+      try {
+        await leaveRoom(room);
+      } catch (error) {
+        if (!signal.aborted && !isRoomAccessDenied(error)) throw error;
+      }
+    }
+    if (signal.aborted) return false;
+
+    try {
+      const signedOut = await requireGateway().signOut(scope.accountId, signal);
+      const current = currentScope.current;
+      return signedOut && (current === null || current.sessionLifetime === scope.sessionLifetime);
+    } catch (error) {
+      if (signal.aborted) return false;
+      throw error;
+    }
   }
 
   return {
     configured,
     account,
     accountRevision,
+    accountSignal,
     accountProfile,
     authError,
     accessDenied,

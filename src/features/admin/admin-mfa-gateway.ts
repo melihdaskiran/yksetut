@@ -40,8 +40,10 @@ function toMfaError(error: AuthError, fallback: string) {
 
 type SupabaseAuth = ReturnType<typeof createIsolatedSupabaseAuth>;
 
-async function requireAccountSession(auth: SupabaseAuth, accountId: string) {
+async function requireAccountSession(auth: SupabaseAuth, accountId: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const { data, error } = await auth.getSession();
+  signal?.throwIfAborted();
   if (error || !data.session || data.session.user.id !== accountId) throw new Error(loginRequired);
   return data.session;
 }
@@ -50,23 +52,33 @@ type MfaRequest = {
   provider: SupabaseAuth;
   token: string;
   ensureCurrent: () => Promise<Session>;
+  signal?: AbortSignal;
 };
 
-async function withMfaRequest<T>(accountId: string, run: (request: MfaRequest) => Promise<T>): Promise<T> {
+async function withMfaRequest<T>(
+  accountId: string,
+  signal: AbortSignal | undefined,
+  run: (request: MfaRequest) => Promise<T>,
+): Promise<T> {
+  signal?.throwIfAborted();
   const auth = browserAuth();
-  const ensureCurrent = () => requireAccountSession(auth, accountId);
+  const ensureCurrent = () => requireAccountSession(auth, accountId, signal);
   const { access_token: token } = await ensureCurrent();
+  signal?.throwIfAborted();
   const config = getSupabaseConfig(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
   if (!config) throw new Error('İki adımlı doğrulama bağlantısı kurulamadı.');
   // Bind these requests to this token without letting Auth change the browser's shared session.
-  const provider = createIsolatedSupabaseAuth(config, token);
-  const value = await run({ provider, token, ensureCurrent }).finally(() => provider.dispose());
+  const provider = createIsolatedSupabaseAuth(config, token, signal);
+  const value = await run({ provider, token, ensureCurrent, signal }).finally(() => provider.dispose());
   await ensureCurrent();
+  signal?.throwIfAborted();
   return value;
 }
 
-async function listFactors({ provider, token }: MfaRequest, accountId: string) {
+async function listFactors({ provider, token, signal }: MfaRequest, accountId: string) {
+  signal?.throwIfAborted();
   const { data, error } = await provider.getUser(token);
+  signal?.throwIfAborted();
   if (error) throw toMfaError(error, 'Doğrulama yöntemleri yüklenemedi. Tekrar dene.');
   if (data.user?.id !== accountId) throw new Error(loginRequired);
   return data.user.factors ?? [];
@@ -83,16 +95,19 @@ async function cancelPendingAdminTotp(request: MfaRequest, accountId: string, fa
   if (!isPendingAdminTotp(factor)) return false;
 
   await request.ensureCurrent();
+  request.signal?.throwIfAborted();
   const { error } = await request.provider.mfa.unenroll({ factorId });
+  request.signal?.throwIfAborted();
   if (error && error.code !== 'mfa_factor_not_found') {
     throw toMfaError(error, 'Doğrulama kurulumu iptal edilemedi. Tekrar dene.');
   }
   return true;
 }
 
-export async function getAdminMfaState(accountId: string): Promise<AdminMfaState> {
-  return withMfaRequest(accountId, async request => {
+export async function getAdminMfaState(accountId: string, signal?: AbortSignal): Promise<AdminMfaState> {
+  return withMfaRequest(accountId, signal, async request => {
     const { data: assurance, error } = await request.provider.mfa.getAuthenticatorAssuranceLevel(request.token);
+    signal?.throwIfAborted();
     if (error) throw toMfaError(error, 'Oturumun doğrulama düzeyi kontrol edilemedi. Tekrar dene.');
     const { currentLevel } = assurance;
     if (currentLevel !== 'aal1' && currentLevel !== 'aal2') throw new Error(loginRequired);
@@ -110,13 +125,19 @@ export async function getAdminMfaState(accountId: string): Promise<AdminMfaState
   });
 }
 
-export async function enrollAdminTotp(accountId: string, pendingFactorId?: string): Promise<AdminTotpEnrollment> {
-  return withMfaRequest(accountId, async request => {
+export async function enrollAdminTotp(
+  accountId: string,
+  pendingFactorId?: string,
+  signal?: AbortSignal,
+): Promise<AdminTotpEnrollment> {
+  return withMfaRequest(accountId, signal, async request => {
     if (pendingFactorId && !await cancelPendingAdminTotp(request, accountId, pendingFactorId)) {
       throw new Error(setupChanged);
     }
     await request.ensureCurrent();
+    signal?.throwIfAborted();
     const { data, error } = await request.provider.mfa.enroll({ factorType: 'totp', issuer: 'ETÜT', friendlyName: adminTotpName });
+    signal?.throwIfAborted();
     if (error) throw toMfaError(error, 'Doğrulama uygulaması kurulamadı. Tekrar dene.');
     const { qr_code: qrCode, secret } = data.totp;
     if (!secret) throw new Error('Doğrulama kurulum bilgileri alınamadı. Tekrar dene.');
@@ -125,22 +146,28 @@ export async function enrollAdminTotp(accountId: string, pendingFactorId?: strin
   });
 }
 
-export async function verifyAdminTotp(accountId: string, factorId: string, code: string): Promise<void> {
+export async function verifyAdminTotp(accountId: string, factorId: string, code: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   if (!/^[0-9]{6}$/.test(code)) throw new Error('Doğrulama uygulamasındaki altı haneli kodu gir.');
   const fallback = 'İki adımlı doğrulama tamamlanamadı. Tekrar dene.';
-  const challengeId = await withMfaRequest(accountId, async ({ provider }) => {
+  const challengeId = await withMfaRequest(accountId, signal, async ({ provider }) => {
     const { data, error } = await provider.mfa.challenge({ factorId });
+    signal?.throwIfAborted();
     if (error) throw toMfaError(error, fallback);
     return data.id;
   });
+  signal?.throwIfAborted();
   const auth = browserAuth();
-  await requireAccountSession(auth, accountId);
-  // The browser SDK installs the elevated session and notifies its subscribers.
+  await requireAccountSession(auth, accountId, signal);
+  signal?.throwIfAborted();
+  // The shared SDK installs the elevated session and does not accept a signal for verify.
   const { error } = await auth.mfa.verify({ factorId, challengeId, code });
-  await requireAccountSession(auth, accountId);
+  signal?.throwIfAborted();
+  await requireAccountSession(auth, accountId, signal);
+  signal?.throwIfAborted();
   if (error) throw toMfaError(error, fallback);
 }
 
-export async function cancelAdminTotp(accountId: string, factorId: string): Promise<void> {
-  await withMfaRequest(accountId, request => cancelPendingAdminTotp(request, accountId, factorId));
+export async function cancelAdminTotp(accountId: string, factorId: string, signal?: AbortSignal): Promise<void> {
+  await withMfaRequest(accountId, signal, request => cancelPendingAdminTotp(request, accountId, factorId));
 }

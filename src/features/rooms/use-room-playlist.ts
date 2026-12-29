@@ -37,10 +37,13 @@ export function useRoomPlaylist(
     return scope?.roomId === roomId && scope.accountId === accountId;
   }
 
-  const source = snapshot && belongsToCurrentAccount(snapshot.scope) ? snapshot : undefined;
+  const source = snapshot && !snapshot.scope.signal.aborted && belongsToCurrentAccount(snapshot.scope) ? snapshot : undefined;
   const playlist = roomId ? source?.playlist ?? null : local;
+  const error = readError && belongsToCurrentAccount(readError.scope) && (!readError.scope.signal.aborted || readError.scope.revoked)
+    ? readError.message : '';
 
   const invalidate = useCallback(() => { readVersion.current++; }, []);
+  const isCurrent = useCallback((scope: RoomSessionScope) => !scope.signal.aborted && getSessionScope() === scope, [getSessionScope]);
 
   const closeOnDenial = useCallback((scope: RoomSessionScope, error: unknown) => {
     if (!isRoomAccessDenied(error)) return false;
@@ -54,35 +57,35 @@ export function useRoomPlaylist(
   const refresh = useCallback(async () => {
     const scope = getSessionScope();
     const gateway = getRoomsGateway();
-    if (!scope || !gateway) return;
+    if (!scope || scope.signal.aborted || !gateway) return;
     const version = ++readVersion.current;
     const sentAt = performance.now();
 
     try {
-      const next = await gateway.getPlaylist(scope.accountId, scope.roomId);
-      if (version !== readVersion.current || getSessionScope() !== scope) return;
+      const next = await gateway.getPlaylist(scope.accountId, scope.roomId, scope.signal);
+      if (version !== readVersion.current || !isCurrent(scope)) return;
       const receivedAt = performance.now();
       setSnapshot({ scope, playlist: next, receivedAt, serverAtReceipt: next.serverNow + (receivedAt - sentAt) / 2 });
       setReadError(undefined);
     } catch (error) {
-      if (version !== readVersion.current || getSessionScope() !== scope) return;
+      if (version !== readVersion.current || !isCurrent(scope)) return;
       if (closeOnDenial(scope, error)) return;
       setReadError({ scope, message: accessError(error, 'Müzik kuyruğu yüklenemedi.') });
     }
-  }, [closeOnDenial, getSessionScope]);
+  }, [closeOnDenial, getSessionScope, isCurrent]);
 
   async function write(change: (gateway: RoomsGateway, scope: RoomSessionScope) => Promise<void>) {
     const scope = getSessionScope();
     const gateway = getRoomsGateway();
-    if (!scope || !gateway) throw new Error('Oda bağlantısı bulunamadı.');
+    if (!scope || scope.signal.aborted || !gateway) throw new Error('Oda bağlantısı bulunamadı.');
     if (writeInProgress.current === scope) throw new Error('Önceki müzik işlemi tamamlanıyor.');
     writeInProgress.current = scope;
     setPendingScope(scope);
     try {
       await change(gateway, scope);
-      if (getSessionScope() === scope) await refresh();
+      if (isCurrent(scope)) await refresh();
     } catch (error) {
-      if (getSessionScope() === scope) closeOnDenial(scope, error);
+      if (isCurrent(scope)) closeOnDenial(scope, error);
       throw error;
     } finally {
       if (writeInProgress.current === scope) {
@@ -94,7 +97,7 @@ export function useRoomPlaylist(
 
   async function addTrack(input: TrackInput) {
     if (roomId) {
-      await write((gateway, scope) => gateway.addTrack(scope.accountId, scope.roomId, input));
+      await write((gateway, scope) => gateway.addTrack(scope.accountId, scope.roomId, input, scope.signal));
       return;
     }
     const id = `${input.provider}:${input.mediaId}`;
@@ -105,7 +108,7 @@ export function useRoomPlaylist(
 
   async function selectTrack(trackId: string | null) {
     if (roomId) {
-      await write((gateway, scope) => gateway.selectTrack(scope.accountId, scope.roomId, trackId));
+      await write((gateway, scope) => gateway.selectTrack(scope.accountId, scope.roomId, trackId, scope.signal));
       return;
     }
     setLocal({ ...local, selectedId: trackId, startedAt: trackId ? Date.now() : null });
@@ -113,7 +116,7 @@ export function useRoomPlaylist(
 
   async function removeTrack(trackId: string) {
     if (roomId) {
-      await write((gateway, scope) => gateway.removeTrack(scope.accountId, scope.roomId, trackId));
+      await write((gateway, scope) => gateway.removeTrack(scope.accountId, scope.roomId, trackId, scope.signal));
       return;
     }
     const removingSelection = local.selectedId === trackId;
@@ -135,8 +138,8 @@ export function useRoomPlaylist(
 
   return {
     playlist,
-    error: readError && belongsToCurrentAccount(readError.scope) ? readError.message : '',
-    pending: belongsToCurrentAccount(pendingScope),
+    error,
+    pending: pendingScope?.signal.aborted === false && belongsToCurrentAccount(pendingScope),
     invalidate,
     refresh,
     addTrack,

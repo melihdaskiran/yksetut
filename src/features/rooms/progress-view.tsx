@@ -8,7 +8,9 @@ import { getRoomsGateway } from "./rooms-gateway";
 import type { ProgressSummary } from "./rooms-gateway";
 import { errorMessage } from "./use-room-directory";
 
-export function ProgressView({ accountId, onClose }: { accountId: string; onClose: () => void }) {
+type ProgressViewProps = { accountId: string; sessionSignal: AbortSignal; onClose: () => void };
+
+export function ProgressView({ accountId, sessionSignal, onClose }: ProgressViewProps) {
   const [summary, setSummary] = useState<ProgressSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [panelRevision, setPanelRevision] = useState(0);
@@ -34,6 +36,7 @@ export function ProgressView({ accountId, onClose }: { accountId: string; onClos
   }, [resetProgress]);
 
   const refresh = useCallback(() => {
+    if (sessionSignal.aborted) return;
     const gateway = getRoomsGateway();
     if (!gateway) return;
 
@@ -51,7 +54,7 @@ export function ProgressView({ accountId, onClose }: { accountId: string; onClos
     }).finally(() => {
       if (requests.current.read === request) requests.current.read = undefined;
     });
-  }, [accountId, denyAccess]);
+  }, [accountId, denyAccess, sessionSignal]);
 
   useEffect(() => {
     function onPageHide(event: PageTransitionEvent) {
@@ -64,17 +67,21 @@ export function ProgressView({ accountId, onClose }: { accountId: string; onClos
       refresh();
     }
 
+    // Auth notifications can arrive before React unmounts the progress view.
+    sessionSignal.addEventListener("abort", cancelRequests, { once: true });
     refresh();
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
     return () => {
+      sessionSignal.removeEventListener("abort", cancelRequests);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
       cancelRequests();
     };
-  }, [cancelRequests, refresh, resetProgress]);
+  }, [cancelRequests, refresh, resetProgress, sessionSignal]);
 
   async function saveGoal(targetMinutes: number) {
+    sessionSignal.throwIfAborted();
     const gateway = getRoomsGateway();
     if (!gateway) throw new Error("Hesap bağlantısı bulunamadı.");
     if (requests.current.write) throw new Error("Önceki hedef değişikliği kaydediliyor.");

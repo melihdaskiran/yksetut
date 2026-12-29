@@ -4,7 +4,7 @@ import type { getSupabaseConfig } from './supabase-config';
 type SupabaseConfig = NonNullable<ReturnType<typeof getSupabaseConfig>>;
 let requestNumber = 0;
 
-export function createIsolatedSupabaseAuth(config: SupabaseConfig, accessToken: string) {
+export function createIsolatedSupabaseAuth(config: SupabaseConfig, accessToken: string, signal?: AbortSignal) {
   return new AuthClient({
     url: `${config.url}/auth/v1`,
     headers: { apikey: config.key, Authorization: `Bearer ${accessToken}` },
@@ -12,5 +12,11 @@ export function createIsolatedSupabaseAuth(config: SupabaseConfig, accessToken: 
     persistSession: false,
     autoRefreshToken: false,
     detectSessionInUrl: false,
+    ...(signal && {
+      fetch: (input, init) => {
+        signal.throwIfAborted();
+        return fetch(input, { ...init, signal });
+      },
+    }),
   });
 }

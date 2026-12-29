@@ -53,12 +53,12 @@ async function mailboxRequest(mailbox, path) {
   return response.json();
 }
 
-async function emailLink(mailbox, provider, type, redirect) {
+async function emailLink(mailbox, provider, type, redirect, accountEmail = email) {
   const seen = new Set();
   for (let attempt = 0; attempt < 48; attempt++) {
     const { messages } = await mailboxRequest(mailbox, '/api/v1/messages');
     for (const message of messages ?? []) {
-      if (seen.has(message.ID) || consumedMessages.has(message.ID) || !message.To?.some(recipient => recipient.Address === email)) continue;
+      if (seen.has(message.ID) || consumedMessages.has(message.ID) || !message.To?.some(recipient => recipient.Address === accountEmail)) continue;
       seen.add(message.ID);
       const { HTML } = await mailboxRequest(mailbox, '/api/v1/message/' + encodeURIComponent(message.ID));
       for (const [, href] of (HTML ?? '').matchAll(/\bhref="([^"]+)"/gi)) {
@@ -95,6 +95,29 @@ async function fillSignIn(page, app, accountEmail, secret) {
   await page.getByLabel('Şifre', { exact: true }).fill(secret);
 }
 
+async function checkFreshSignIn(page, app, gateway) {
+  const userUrl = gateway + '/auth/v1/user';
+  const unavailable = route => route.fulfill({ status: 503, json: { message: 'Account lookup unavailable' } });
+  await page.route(userUrl, unavailable);
+  try {
+    await page.goto(app + '/giris');
+    await page.getByRole('button', { name: 'E-posta ve şifreyle giriş yap', exact: true }).click();
+    await page.getByLabel('E-posta', { exact: true }).fill(email);
+    await page.getByLabel('Şifre', { exact: true }).fill(password);
+  } finally {
+    await page.unroute(userUrl, unavailable);
+  }
+
+  const [login] = await Promise.all([
+    page.waitForResponse(response => response.url() === gateway + '/auth/v1/token?grant_type=password' &&
+      response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Giriş yap', exact: true }).click(),
+  ]);
+  assert.ok(login.ok(), 'The fresh credentials are authenticated by local GoTrue.');
+  await page.waitForURL(app + '/salon');
+  await page.getByRole('button', { name: 'Çıkış yap', exact: true }).waitFor();
+}
+
 async function checkSignup(browser, app, gateway, mailbox, provider) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(12_000);
@@ -126,19 +149,81 @@ async function checkSignup(browser, app, gateway, mailbox, provider) {
     assert.equal(user.user_metadata?.etut_profile, undefined, 'Confirmation removes the temporary Auth profile metadata.');
     assert.ok(profile?.username === username && profile.age === 18 && profile.noticeVersion, 'The salon loads the confirmed account profile.');
     await page.getByRole('button', { name: 'Çıkış yap', exact: true }).waitFor();
+    await checkFreshSignIn(page, app, gateway);
+    console.log('Fresh password sign-in verified after a simulated session lookup outage.');
   } finally {
     await page.close();
   }
 }
 
-async function openRecoveryLink(page, app, mailbox, provider) {
+async function openRecoveryLink(page, app, mailbox, provider, accountEmail = email) {
   checkCsp(await page.goto(app + '/sifremi-unuttum' + inviteQuery));
-  await page.getByLabel('E-posta', { exact: true }).fill(email);
-  await page.getByRole('button', { name: 'Yenileme bağlantısı gönder', exact: true }).click();
+  await page.getByLabel('E-posta', { exact: true }).fill(accountEmail);
+  const [response] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/auth/v1/recover' && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Yenileme bağlantısı gönder', exact: true }).click(),
+  ]);
+  if (!response.ok()) {
+    const { code } = await response.json();
+    const reason = code === 'over_email_send_rate_limit' || code === 'over_request_rate_limit' ? `, ${code}` : '';
+    throw new Error(`The local recovery email request failed (HTTP ${response.status()}${reason}).`);
+  }
   await page.getByRole('status').getByText('E-postanı kontrol et', { exact: true }).waitFor();
-  const link = await emailLink(mailbox, provider, 'recovery', app + '/sifre-yenile' + inviteQuery);
+  const link = await emailLink(mailbox, provider, 'recovery', app + '/sifre-yenile' + inviteQuery, accountEmail);
   checkCsp(await page.goto(link));
   await waitForCallback(page, app, '/sifre-yenile');
+}
+
+async function checkRecoveryHistoryRestore(browser, app, gateway, mailbox, provider) {
+  const learnerEmail = process.env.ETUT_MFA_LEARNER_EMAIL;
+  assert.ok(learnerEmail, 'The local history test account is configured.');
+  redactions.add(learnerEmail);
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(12_000);
+  try {
+    await openRecoveryLink(page, app, mailbox, provider, learnerEmail);
+    const passwordField = page.getByLabel('Yeni şifre', { exact: true });
+    const confirmationField = page.getByLabel('Yeni şifreyi doğrula', { exact: true });
+    await passwordField.fill(newPassword);
+    await confirmationField.fill(newPassword);
+
+    const userUrl = gateway + '/auth/v1/user';
+    const release = Promise.withResolvers();
+    const holdUpdate = async route => {
+      if (route.request().method() !== 'PUT') return route.fallback();
+      await release.promise;
+      await route.abort().catch(() => {});
+    };
+    await page.route(userUrl, holdUpdate);
+    try {
+      const [request] = await Promise.all([
+        page.waitForRequest(request => request.url() === userUrl && request.method() === 'PUT'),
+        page.getByRole('button', { name: 'Şifreyi güncelle', exact: true }).click(),
+      ]);
+      const [failed] = await Promise.all([
+        page.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === request }),
+        page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))),
+      ]);
+      assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Caching the recovery page aborts the pending password update.');
+      await Promise.all([
+        passwordField.waitFor({ state: 'detached' }),
+        confirmationField.waitFor({ state: 'detached' }),
+      ]);
+    } finally {
+      release.resolve();
+      await page.unroute(userUrl, holdUpdate);
+    }
+
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    const requestNewLink = page.getByRole('link', { name: 'Yeni bağlantı iste', exact: true });
+    await requestNewLink.waitFor();
+    assert.equal(await requestNewLink.getAttribute('href'), '/sifremi-unuttum' + inviteQuery);
+    assert.equal(await passwordField.count(), 0, 'Restoring the page does not reopen the password field.');
+    assert.equal(await confirmationField.count(), 0, 'Restoring the page does not reopen the confirmation field.');
+    assert.equal(await page.getByText('Şifren güncellendi', { exact: true }).count(), 0, 'The aborted password update leaves no success message.');
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkRecovery(browser, app, mailbox, provider) {
@@ -226,6 +311,8 @@ async function main() {
     if (process.env.ETUT_TEST_PROGRESS === '1') await verifyRoundProgress(browser, appOrigin);
     await checkSignup(browser, appOrigin, gateway, mailbox, provider);
     console.log('Signup email verified with local GoTrue and SMTP under enforced CSP.');
+    await checkRecoveryHistoryRestore(browser, appOrigin, gateway, mailbox, provider);
+    console.log('Password recovery aborts pending updates and requires a fresh link after cached page events in Chromium.');
     await checkRecovery(browser, appOrigin, mailbox, provider);
     console.log('Password recovery email and fresh sign-in verified under enforced CSP.');
     await checkRecoveryAccountSwitch(browser, appOrigin, mailbox, provider);

@@ -85,10 +85,83 @@ async function stopApp(app) {
   if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL');
 }
 
+async function verifyRestoredMfaSetup(page, authOrigin) {
+  const panel = page.getByRole('region', { name: 'İki adımlı doğrulama' });
+  const setup = panel.getByRole('button', { name: 'Doğrulamayı kur', exact: true });
+  const factorsUrl = `${authOrigin}/auth/v1/factors`;
+  const release = Promise.withResolvers();
+  const holdEnrollment = async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await release.promise;
+    await route.abort().catch(() => {});
+  };
+  await page.route(factorsUrl, holdEnrollment);
+
+  try {
+    const [request] = await Promise.all([
+      page.waitForRequest(request => request.url() === factorsUrl && request.method() === 'POST'),
+      setup.click(),
+    ]);
+    await panel.getByRole('button', { name: 'Hazırlanıyor…', exact: true }).waitFor();
+    const [failed] = await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === request }),
+      page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))),
+    ]);
+    assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Caching the page aborts pending MFA enrollment');
+    await panel.waitFor({ state: 'detached' });
+  } finally {
+    release.resolve();
+    await page.unroute(factorsUrl, holdEnrollment);
+  }
+
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await setup.waitFor();
+  assert.ok(await setup.isEnabled(), 'The restored administrator can start MFA enrollment again');
+  assert.equal(await panel.getByText('Kurulum anahtarını göster').count(), 0, 'The restored panel contains no prior setup key');
+  assert.equal(await panel.getByRole('alert').count(), 0, 'The aborted request leaves no error in the restored panel');
+  console.log('Verified pending MFA enrollment cancellation and a fresh setup panel on cached page events in Chromium.');
+}
+
 async function verifyRestoredAdminDashboard(page, appOrigin, learnerEmail) {
   const member = page.getByRole('region', { name: 'Üye tablosu' }).getByText(learnerEmail, { exact: true });
   await member.waitFor();
-  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+
+  const membersUrl = `${appOrigin}/api/etut/admin-members`;
+  const membersCaptured = Promise.withResolvers();
+  const releaseMembers = Promise.withResolvers();
+  await page.route(membersUrl, async route => {
+    try {
+      const response = await route.fetch({ timeout: 5_000, maxRedirects: 0 });
+      membersCaptured.resolve({ request: route.request(), response });
+      await releaseMembers.promise;
+    } catch (error) {
+      membersCaptured.reject(error);
+    } finally {
+      await route.abort().catch(() => {});
+    }
+  }, { times: 1 });
+
+  try {
+    const [{ request, response }] = await Promise.all([
+      Promise.race([membersCaptured.promise, delay(10_000, undefined, { ref: false }).then(() => {
+        throw new Error('The pending administrator member request was not captured.');
+      })]),
+      page.getByRole('button', { name: 'Yenile', exact: true }).click(),
+    ]);
+    assert.equal(request.method(), 'POST', 'The member list is requested through the administrator API');
+    assert.ok(response.ok(), 'An authorized member list response is in flight');
+    assert.ok((await response.json()).data?.members?.some(row => row.email === learnerEmail),
+      'The held response contains the private fixture member');
+
+    const [failed] = await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: failedRequest => failedRequest === request }),
+      page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))),
+    ]);
+    assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Caching the page aborts the pending member list request');
+  } finally {
+    releaseMembers.resolve();
+  }
+
   await member.waitFor({ state: 'detached' });
 
   const roleUrl = `${appOrigin}/api/etut/is-admin`;
@@ -114,7 +187,7 @@ async function verifyRestoredAdminDashboard(page, appOrigin, learnerEmail) {
     resumeRole.resolve();
     await page.unroute(roleUrl, holdRole);
   }
-  console.log('Verified administrator dashboard cleanup and fresh authorization on cached page events in Chromium.');
+  console.log('Verified pending administrator member request cancellation, dashboard cleanup and fresh authorization on cached page events in Chromium.');
 }
 
 async function verifyAdminOutageRetry(page, appOrigin, learnerEmail) {
@@ -134,6 +207,20 @@ async function verifyAdminOutageRetry(page, appOrigin, learnerEmail) {
   console.log('Verified that a temporary admin request outage hides members and allows a successful authorized retry.');
 }
 
+async function signOutOfSalon(page) {
+  // Local sign-out is broadcast before GoTrue finishes revoking the session.
+  const [response] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/auth/v1/logout' && url.searchParams.get('scope') === 'local' &&
+        response.request().method() === 'POST';
+    }),
+    page.getByRole('button', { name: 'Çıkış yap', exact: true }).click(),
+    page.getByRole('banner').getByRole('link', { name: 'Giriş yap', exact: true }).waitFor(),
+  ]);
+  assert.ok(response.ok(), 'GoTrue confirms the local sign-out before the next login');
+}
+
 async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEmail, learnerEmail) {
   const context = await browser.newContext({ acceptDownloads: true });
   try {
@@ -142,7 +229,6 @@ async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEm
     for (const page of [sessionPage, exportPage]) page.setDefaultTimeout(10_000);
 
     await signedIn(sessionPage, adminEmail);
-    await sessionPage.goto(`${appOrigin}/salon`);
     await exportPage.goto(`${appOrigin}/gizlilik#hesap-verileri`);
     const section = exportPage.getByRole('region', { name: 'Hesap verisi özeti' });
     const downloadButton = section.getByRole('button', { name: 'Verilerimi indir' });
@@ -177,7 +263,7 @@ async function verifyCrossTabAccountExport(browser, appOrigin, signedIn, adminEm
 
       const [failed] = await Promise.all([
         exportPage.waitForEvent('requestfailed', { predicate: request => request.url() === accountDataUrl }),
-        sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).click(),
+        signOutOfSalon(sessionPage),
         section.getByRole('link', { name: 'Giriş yap', exact: true }).waitFor(),
       ]);
       assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending export');
@@ -215,18 +301,23 @@ async function verifyCrossTabProgress(browser, appOrigin, signedIn, adminEmail, 
     const progress = progressPage.getByRole('main', { name: 'İlerleme', exact: true });
     const goal = progress.getByRole('spinbutton', { name: 'Günlük hedef (dk)', exact: true });
 
-    async function signIn(email) {
-      await signedIn(sessionPage, email);
-      await sessionPage.goto(`${appOrigin}/salon`);
+    async function signBackIn(email, username) {
+      const [profile] = await Promise.all([
+        progressPage.waitForResponse(`${appOrigin}/api/etut/get-profile`),
+        signedIn(sessionPage, email),
+      ]);
+      assert.ok(profile.ok(), 'The existing tab refreshes its profile after sign-in');
+      assert.equal((await profile.json()).data?.username, username, 'The existing tab loads the new session profile');
+      await openProgress.waitFor();
     }
 
     async function signOut() {
-      await sessionPage.getByRole('button', { name: 'Çıkış yap', exact: true }).click();
-      await progressPage.getByRole('link', { name: 'Giriş yap', exact: true }).waitFor();
+      await signOutOfSalon(sessionPage);
+      await progressPage.getByRole('banner').getByRole('link', { name: 'Giriş yap', exact: true }).waitFor();
       assert.equal(await progress.count(), 0, 'Cross-tab sign-out removes the progress view and its goal form');
     }
 
-    await signIn(adminEmail);
+    await signedIn(sessionPage, adminEmail);
     checkEnforcedCsp(await progressPage.goto(`${appOrigin}/salon`), '/salon');
     await openProgress.click();
     await goal.fill('83');
@@ -235,20 +326,53 @@ async function verifyCrossTabProgress(browser, appOrigin, signedIn, adminEmail, 
     assert.equal(await goal.inputValue(), '83');
     await goal.fill('97');
 
-    await signOut();
-    await signIn(adminEmail);
-    await openProgress.waitFor();
+    const progressUrl = `${appOrigin}/api/etut/get-progress`;
+    const upstreamProgress = Promise.withResolvers();
+    const releaseProgress = Promise.withResolvers();
+    let canceled = false;
+    await progressPage.route(progressUrl, async route => {
+      try {
+        const response = await route.fetch({ timeout: 5_000 });
+        upstreamProgress.resolve(response);
+        await releaseProgress.promise;
+        if (!canceled) await route.fulfill({ response });
+      } catch (error) {
+        upstreamProgress.reject(error);
+      }
+    }, { times: 1 });
+
+    try {
+      const [response] = await Promise.all([
+        Promise.race([upstreamProgress.promise, delay(10_000, undefined, { ref: false }).then(() => {
+          throw new Error('The fixture progress request was not captured.');
+        })]),
+        progress.getByRole('button', { name: 'Yenile', exact: true }).click(),
+      ]);
+      assert.ok(response.ok(), 'The first account has a valid progress response in flight');
+      assert.equal((await response.json()).data?.targetMinutes, 83, 'The pending response contains the saved fixture goal');
+
+      const [failed] = await Promise.all([
+        progressPage.waitForEvent('requestfailed', { predicate: request => request.url() === progressUrl }),
+        signOut(),
+      ]);
+      canceled = true;
+      assert.match(failed.failure()?.errorText ?? '', /ERR_ABORTED/, 'Cross-tab sign-out aborts the pending progress read');
+    } finally {
+      releaseProgress.resolve();
+    }
+
+    await signBackIn(adminEmail, 'mfa_admin');
     assert.equal(await progress.count(), 0, 'Signing back into the same account leaves the previous progress view closed');
     await openProgress.click();
     await goal.waitFor();
     assert.equal(await goal.inputValue(), '83', 'Explicitly reopening progress shows the saved goal without the old draft');
 
     await signOut();
-    await signIn(learnerEmail);
+    await signBackIn(learnerEmail, 'mfa_learner');
     await openProgress.click();
     await goal.waitFor();
     assert.equal(await goal.inputValue(), '60', 'The second account sees its own default goal');
-    console.log('Personal progress browser verification passed: cross-tab sign-out closes the view and each account opens its own goal.');
+    console.log('Personal progress browser verification passed: cross-tab sign-out aborts a pending read and each account opens its own goal.');
   } finally {
     await context.close();
   }
@@ -388,8 +512,14 @@ async function verifyMfa() {
     assert.ok(user?.email === email, 'The fixture signed in to the intended account');
     assert.equal(assurance(token), 'aal1');
     await page.waitForURL(`${appOrigin}/salon`);
-    checkEnforcedCsp(await page.goto(`${appOrigin}/yonetim`), '/yonetim');
+    await page.getByRole('button', { name: 'Çıkış yap', exact: true }).waitFor();
     return { token, userId: user.id };
+  }
+
+  async function openAdminPanel(page, email) {
+    const session = await signedIn(page, email);
+    checkEnforcedCsp(await page.goto(`${appOrigin}/yonetim`), '/yonetim');
+    return session;
   }
 
   async function checkAccountSummary(email, token) {
@@ -412,7 +542,7 @@ async function verifyMfa() {
 
     const learner = await browser.newPage();
     learner.setDefaultTimeout(10_000);
-    const { token: learnerToken, userId: learnerId } = await signedIn(learner, learnerEmail);
+    const { token: learnerToken, userId: learnerId } = await openAdminPanel(learner, learnerEmail);
     assert.ok(typeof learnerId === 'string' && learnerId.length === 36, 'Expected the fixture learner ID');
     await checkAccountSummary(learnerEmail, learnerToken);
     const protectedActions = [
@@ -433,10 +563,11 @@ async function verifyMfa() {
     const adminContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const admin = await adminContext.newPage();
     admin.setDefaultTimeout(10_000);
-    const { token: initialToken } = await signedIn(admin, adminEmail);
+    const { token: initialToken } = await openAdminPanel(admin, adminEmail);
     await checkAccountSummary(adminEmail, initialToken);
     await admin.getByRole('heading', { name: 'İki adımlı doğrulama' }).waitFor();
     await expectDenied(initialToken, 'etut_admin_mfa_required');
+    await verifyRestoredMfaSetup(admin, authOrigin);
 
     async function enroll(buttonName) {
       const enrolling = admin.waitForResponse(response => response.url() === `${authOrigin}/auth/v1/factors` &&
@@ -525,7 +656,7 @@ async function verifyMfa() {
     const freshContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const returningAdmin = await freshContext.newPage();
     returningAdmin.setDefaultTimeout(10_000);
-    const { token: freshToken } = await signedIn(returningAdmin, adminEmail);
+    const { token: freshToken } = await openAdminPanel(returningAdmin, adminEmail);
     await returningAdmin.getByLabel('Altı haneli doğrulama kodu').waitFor();
     assert.equal(await returningAdmin.getByRole('region', { name: 'Site istatistikleri' }).count(), 0);
     assert.equal(await returningAdmin.getByText('Kurulum anahtarını göster').count(), 0);

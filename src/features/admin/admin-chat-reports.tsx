@@ -1,7 +1,7 @@
 'use client';
 
 import { ArrowLeft, ArrowRight, MessageSquareWarning, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -64,9 +64,13 @@ function ReportItem({ report, busy, saving, onReview }: {
   );
 }
 
-type AdminChatReportsProps = { accountId: string; onAccessDenied: (error: AdminAccessDeniedError) => void };
+type AdminChatReportsProps = {
+  accountId: string;
+  accessSignal: AbortSignal;
+  onAccessDenied: (error: AdminAccessDeniedError) => void;
+};
 
-function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsProps & { onClose: () => void }) {
+function ReportQueue({ accountId, accessSignal, onClose, onAccessDenied }: AdminChatReportsProps & { onClose: () => void }) {
   const [query, setQuery] = useState(initialQuery);
   const [page, setPage] = useState<ChatReports | null>(null);
   const [loading, setLoading] = useState(true);
@@ -76,16 +80,26 @@ function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsPro
   const [saving, setSaving] = useState<string | null>(null);
   const latestQuery = useRef<Query>(initialQuery);
   const readVersion = useRef(0);
-  const mutation = useRef(false);
-  const mounted = useRef(false);
+  const mutation = useRef<AbortSignal | null>(null);
+  const requestScope = useRef<AbortController | null>(null);
   const invalidateReads = useCallback(() => { readVersion.current++; }, []);
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+  useLayoutEffect(() => {
+    if (accessSignal.aborted) return;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    requestScope.current = controller;
+    accessSignal.addEventListener('abort', cancel, { once: true });
+    return () => {
+      requestScope.current = null;
+      accessSignal.removeEventListener('abort', cancel);
+      cancel();
+    };
+  }, [accessSignal]);
 
   const readPage = useCallback(async (target: Query) => {
+    const signal = requestScope.current?.signal;
+    if (!signal || signal.aborted) return;
     const revision = ++readVersion.current;
     setLoading(true);
     setLoadError('');
@@ -93,10 +107,10 @@ function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsPro
     try {
       const gateway = getRoomsGateway();
       if (!gateway) throw new Error('Yönetim bağlantısı bulunamadı.');
-      const result = await gateway.listAdminChatReports(accountId, target.status, target.cursors.at(-1) ?? null);
-      if (revision === readVersion.current) setPage(result);
+      const result = await gateway.listAdminChatReports(accountId, target.status, target.cursors.at(-1) ?? null, signal);
+      if (!signal.aborted && revision === readVersion.current) setPage(result);
     } catch (reason) {
-      if (!mounted.current) return;
+      if (signal.aborted) return;
       if (reason instanceof AdminAccessDeniedError) {
         onAccessDenied(reason);
         return;
@@ -106,7 +120,7 @@ function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsPro
         setLoadError(accessError(reason, 'Sohbet bildirimleri yüklenemedi.'));
       }
     } finally {
-      if (revision === readVersion.current) setLoading(false);
+      if (!signal.aborted && revision === readVersion.current) setLoading(false);
     }
   }, [accountId, onAccessDenied]);
 
@@ -116,7 +130,7 @@ function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsPro
       window.clearTimeout(scheduled);
       invalidateReads();
     };
-  }, [invalidateReads, query, readPage]);
+  }, [accessSignal, invalidateReads, query, readPage]);
 
   function navigate(next: Query) {
     latestQuery.current = next;
@@ -134,9 +148,10 @@ function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsPro
   }
 
   async function review(messageId: string, decision: ChatReportDecision) {
+    const signal = requestScope.current?.signal;
     const startedFrom = latestQuery.current;
-    if (startedFrom.status !== 'pending' || mutation.current || loading) return;
-    mutation.current = true;
+    if (!signal || signal.aborted || startedFrom.status !== 'pending' || mutation.current === signal || loading) return;
+    mutation.current = signal;
     setSaving(messageId);
     setReviewError('');
     setNotice('');
@@ -144,24 +159,31 @@ function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsPro
     try {
       const gateway = getRoomsGateway();
       if (!gateway) throw new Error('Yönetim bağlantısı bulunamadı.');
-      const saved = await gateway.reviewAdminChatReport(accountId, messageId, decision);
-      if (mounted.current) {
+      const saved = await gateway.reviewAdminChatReport(accountId, messageId, decision, signal);
+      if (!signal.aborted) {
         setNotice(saved.decision === decision
           ? reviewNotices[decision]
           : `Bildirim daha önce “${decisionLabels[saved.decision]}” kararıyla incelendi.`);
         await readPage(latestQuery.current);
       }
     } catch (reason) {
-      if (!mounted.current) return;
+      if (signal.aborted) return;
       if (reason instanceof AdminAccessDeniedError) {
         onAccessDenied(reason);
       } else if (latestQuery.current === startedFrom) {
         setReviewError(accessError(reason, 'Bildirim incelenemedi. Tekrar dene.'));
       }
     } finally {
-      mutation.current = false;
-      if (mounted.current) setSaving(null);
+      if (mutation.current === signal) {
+        mutation.current = null;
+        if (!signal.aborted) setSaving(null);
+      }
     }
+  }
+
+  function close() {
+    requestScope.current?.abort();
+    onClose();
   }
 
   const hasPrevious = query.cursors.length > 1;
@@ -190,7 +212,7 @@ function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsPro
           }}>
             <RefreshCw aria-hidden="true" /> Bildirimleri yenile
           </Button>
-          <Button type="button" size="sm" variant="ghost" disabled={saving !== null} onClick={onClose}>Bildirimleri kapat</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={saving !== null} onClick={close}>Bildirimleri kapat</Button>
         </div>
       </div>
       <div className="admin-chat-report-page">
@@ -235,7 +257,7 @@ function ReportQueue({ accountId, onClose, onAccessDenied }: AdminChatReportsPro
   );
 }
 
-export function AdminChatReports({ accountId, onAccessDenied }: AdminChatReportsProps) {
+export function AdminChatReports({ accountId, accessSignal, onAccessDenied }: AdminChatReportsProps) {
   const headingId = useId();
   const [open, setOpen] = useState(false);
 
@@ -247,7 +269,7 @@ export function AdminChatReports({ accountId, onAccessDenied }: AdminChatReports
         </CardHeader>
         <CardContent className="admin-chat-reports-content">
           {open ? (
-            <ReportQueue accountId={accountId} onClose={() => setOpen(false)} onAccessDenied={onAccessDenied} />
+            <ReportQueue accountId={accountId} accessSignal={accessSignal} onClose={() => setOpen(false)} onAccessDenied={onAccessDenied} />
           ) : (
             <Button type="button" variant="outline" onClick={() => setOpen(true)}>Bildirimleri aç</Button>
           )}

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError, AuthRetryableFetchError, AuthSessionMissingError } from '@supabase/supabase-js';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import type { ChatReport, ChatReports } from '../admin/admin-model';
-import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoundProgress, SharedRound } from './rooms-gateway';
+import type { AccountData, ChatFeed, ConnectedRoom, ProgressSummary, RoomDirectory, RoomInvite, RoomsGateway, RoundProgress, SharedRound } from './rooms-gateway';
 
 const supabase = vi.hoisted(() => {
   const channel = {
@@ -375,13 +375,39 @@ describe('Supabase room gateway', () => {
     expect(isRoomAccessDenied(error)).toBe(false);
   });
 
-  describe('account-scoped room directory and membership', () => {
+  describe('account-scoped room requests', () => {
     const cursors = { publicCursor: null, privateCursor: null };
     const roomId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
     const roomInput = {
       name: 'Özel etüt', subject: 'Matematik', capacity: 4, visibility: 'private' as const, workMinutes: 25, breakMinutes: 5,
     };
+    const track = { provider: 'youtube' as const, mediaId: 'study-video', title: 'Odak müziği' };
     const otherSession = { access_token: 'other-access', user: { id: 'other-student' } };
+    const accountId = studentSession.user.id;
+    const operations: Array<{
+      action: string;
+      invoke: (gateway: RoomsGateway, signal: AbortSignal) => Promise<unknown>;
+    }> = [
+      { action: 'list-room-directory', invoke: (gateway, signal) => gateway.listRoomDirectory(accountId, cursors, signal) },
+      { action: 'get-invite', invoke: (gateway, signal) => gateway.getInvite(accountId, inviteToken, signal) },
+      { action: 'create-room', invoke: (gateway, signal) => gateway.createRoom(accountId, roomInput, signal) },
+      { action: 'join-room', invoke: (gateway, signal) => gateway.joinRoom(accountId, { inviteToken }, signal) },
+      { action: 'leave-room', invoke: (gateway, signal) => gateway.leaveRoom(accountId, roomId, signal) },
+      { action: 'rotate-room-invite', invoke: (gateway, signal) => gateway.rotateRoomInvite(accountId, roomId, inviteToken, signal) },
+      { action: 'get-round', invoke: (gateway, signal) => gateway.getRound(accountId, roomId, signal) },
+      { action: 'start-round', invoke: (gateway, signal) => gateway.startRound(accountId, roomId, signal) },
+      { action: 'get-chat', invoke: (gateway, signal) => gateway.getChat(accountId, roomId, signal) },
+      { action: 'send-message', invoke: (gateway, signal) => gateway.sendMessage(accountId, roomId, 'İyi çalışmalar!', 'message-1', signal) },
+      { action: 'report-message', invoke: (gateway, signal) => gateway.reportMessage(accountId, roomId, 'message-1', signal) },
+      { action: 'set-chat-block', invoke: (gateway, signal) => gateway.setChatBlock(accountId, roomId, 'member-2', true, signal) },
+      { action: 'get-playlist', invoke: (gateway, signal) => gateway.getPlaylist(accountId, roomId, signal) },
+      { action: 'add-track', invoke: (gateway, signal) => gateway.addTrack(accountId, roomId, track, signal) },
+      { action: 'select-track', invoke: (gateway, signal) => gateway.selectTrack(accountId, roomId, 'track-1', signal) },
+      { action: 'remove-track', invoke: (gateway, signal) => gateway.removeTrack(accountId, roomId, 'track-1', signal) },
+      { action: 'get-round-progress', invoke: (gateway, signal) => gateway.getRoundProgress(accountId, roomId, 2, signal) },
+      { action: 'complete-round', invoke: (gateway, signal) => gateway.completeRound(accountId, roomId, 2, signal) },
+      { action: 'review-peer', invoke: (gateway, signal) => gateway.reviewPeer(accountId, roomId, 2, 'member-2', 'focused', signal) },
+    ];
 
     it('does not send directory, invite, or membership requests for a different account', async () => {
       const gateway = await browserGateway();
@@ -397,6 +423,44 @@ describe('Supabase room gateway', () => {
       await expect(gateway.leaveRoom(accountId, roomId)).rejects.toMatchObject(denied);
       await expect(gateway.rotateRoomInvite(accountId, roomId, inviteToken)).rejects.toMatchObject(denied);
       expect(fetchRooms).not.toHaveBeenCalled();
+    });
+
+    it.each(operations)('cancels $action before sending it if the session ends during verification', async ({ invoke }) => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const session = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+      const fetchRooms = vi.fn();
+      supabase.client.auth.getSession.mockReturnValueOnce(session.promise);
+      vi.stubGlobal('fetch', fetchRooms);
+
+      const request = invoke(gateway, controller.signal);
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+      controller.abort();
+      session.resolve({ data: { session: studentSession }, error: null });
+
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchRooms).not.toHaveBeenCalled();
+    });
+
+    it.each(operations)('forwards the signal and discards a late $action response after cancellation', async ({ action, invoke }) => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchRooms = vi.fn(() => {
+        started.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal('fetch', fetchRooms);
+
+      const request = invoke(gateway, controller.signal);
+      await started.promise;
+      expect(fetchRooms).toHaveBeenCalledExactlyOnceWith(`/api/etut/${action}`, expect.objectContaining({ signal: controller.signal }));
+      controller.abort();
+      response.resolve(Response.json({ data: null, error: null }));
+
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
     });
 
     it.each(['directory', 'invite'] as const)('discards a private %s response after the active account changes', async kind => {
@@ -535,6 +599,42 @@ describe('Supabase room gateway', () => {
       await expect(gateway.isAdmin(studentSession.user.id)).rejects.toMatchObject({ name: 'AccountAccessDeniedError' });
       expect(supabase.client.rpc.mock.calls).toEqual([['etut_get_profile'], ['etut_is_admin']]);
     });
+
+    it('cancels a profile write before sending it if the session ends during verification', async () => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const currentSession = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+      supabase.client.auth.getSession.mockReturnValueOnce(currentSession.promise);
+
+      const write = gateway.completeProfile(studentSession.user.id, input, controller.signal);
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+      controller.abort();
+      currentSession.resolve({ data: { session: studentSession }, error: null });
+
+      await expect(write).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.rpc).not.toHaveBeenCalled();
+    });
+
+    it('forwards the session signal and rejects a late profile response after cancellation', async () => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchProfile = vi.fn(() => {
+        started.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal('fetch', fetchProfile);
+
+      const read = gateway.getProfile(studentSession.user.id, controller.signal);
+      await started.promise;
+      expect(fetchProfile).toHaveBeenCalledExactlyOnceWith('/api/etut/get-profile', expect.objectContaining({ signal: controller.signal }));
+      controller.abort();
+      response.resolve(Response.json({ data: profile, error: null }));
+
+      await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    });
   });
 
   describe('personal data summary', () => {
@@ -643,6 +743,55 @@ describe('Supabase room gateway', () => {
     const messageId = '6c9ed991-9ae5-4d15-b42b-c9209f1f8d90';
     const sentAt = '2026-12-08T12:00:00.123456+03:00';
     const reviewedAt = '2026-12-08T12:01:00.654321+03:00';
+    const operations: Array<{
+      action: string;
+      invoke: (gateway: RoomsGateway, signal: AbortSignal) => Promise<unknown>;
+    }> = [
+      { action: 'admin-summary', invoke: (gateway, signal) => gateway.getAdminSummary(accountId, signal) },
+      { action: 'admin-members', invoke: (gateway, signal) => gateway.getAdminMembers(accountId, '', 0, signal) },
+      { action: 'admin-set-ban', invoke: (gateway, signal) => gateway.setMemberBan(accountId, messageId, true, signal) },
+      { action: 'admin-log', invoke: (gateway, signal) => gateway.getModerationLog(accountId, signal) },
+      { action: 'admin-list-chat-reports', invoke: (gateway, signal) => gateway.listAdminChatReports(accountId, 'pending', null, signal) },
+      { action: 'admin-review-chat-report', invoke: (gateway, signal) => gateway.reviewAdminChatReport(accountId, messageId, 'violation', signal) },
+    ];
+
+    it.each(operations)('cancels $action before sending it if the session ends during verification', async ({ invoke }) => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const session = Promise.withResolvers<{ data: { session: null }; error: null }>();
+      const fetchAdmin = vi.fn();
+      supabase.client.auth.getSession.mockReturnValueOnce(session.promise);
+      vi.stubGlobal('fetch', fetchAdmin);
+
+      const request = invoke(gateway, controller.signal);
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+      controller.abort();
+      session.resolve({ data: { session: null }, error: null });
+
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchAdmin).not.toHaveBeenCalled();
+    });
+
+    it.each(operations)('forwards the signal and ignores a late $action denial after cancellation', async ({ action, invoke }) => {
+      const gateway = await browserGateway();
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchAdmin = vi.fn(() => {
+        started.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal('fetch', fetchAdmin);
+
+      const request = invoke(gateway, controller.signal);
+      await started.promise;
+      expect(fetchAdmin).toHaveBeenCalledExactlyOnceWith(`/api/etut/${action}`, expect.objectContaining({ signal: controller.signal }));
+      controller.abort();
+      response.resolve(Response.json({ data: null, error: { message: 'etut_admin_mfa_required' } }));
+
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    });
 
     it('preserves the full cursor from the report list when requesting the next page', async () => {
       const gateway = await browserGateway();
@@ -712,7 +861,7 @@ describe('Supabase room gateway', () => {
       const { AdminAccessDeniedError } = await import('./access-error');
       supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
 
-      const result = gateway.reviewAdminChatReport(accountId, messageId, 'violation');
+      const result = gateway.reviewAdminChatReport(accountId, messageId, 'violation', new AbortController().signal);
       await expect(result).rejects.toBeInstanceOf(AdminAccessDeniedError);
       await expect(result).rejects.toMatchObject({ code, message });
     });
@@ -872,6 +1021,50 @@ describe('Supabase room gateway', () => {
     expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_leave_room', { p_room_id: room.id });
   });
 
+  it('signs out the requesting account with local scope', async () => {
+    const gateway = await browserGateway();
+    supabase.client.auth.signOut.mockResolvedValueOnce({ error: null });
+
+    await expect(gateway.signOut(studentSession.user.id, new AbortController().signal)).resolves.toBe(true);
+    expect(supabase.client.auth.signOut).toHaveBeenCalledExactlyOnceWith({ scope: 'local' });
+  });
+
+  it('does not sign out a different account found in session storage', async () => {
+    const gateway = await browserGateway();
+
+    await expect(gateway.signOut('other-student', new AbortController().signal)).resolves.toBe(false);
+    expect(supabase.client.auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it('cancels sign-out when the initiating session changes during verification', async () => {
+    const gateway = await browserGateway();
+    const controller = new AbortController();
+    const lookup = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+    supabase.client.auth.getSession.mockReturnValueOnce(lookup.promise);
+    const result = gateway.signOut(studentSession.user.id, controller.signal);
+    controller.abort();
+    lookup.resolve({ data: { session: studentSession }, error: null });
+
+    await expect(result).resolves.toBe(false);
+    expect(supabase.client.auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a login outage from an unconfirmed email and requires a session on success', async () => {
+    const gateway = await browserGateway();
+    const { auth } = supabase.client;
+    auth.signInWithPassword
+      .mockResolvedValueOnce({ error: new AuthRetryableFetchError('Internal details', 503) })
+      .mockResolvedValueOnce({ error: new AuthApiError('Internal details', 400, 'email_not_confirmed') })
+      .mockResolvedValueOnce({ data: { session: null }, error: null })
+      .mockResolvedValueOnce({ data: { session: studentSession }, error: null });
+    const login = () => gateway.authenticate('sign-in', 'okul@example.test', 'gece-odasi');
+
+    await expect(login()).rejects.toThrow('Giriş hizmetine ulaşılamadı. Bağlantını kontrol edip biraz sonra tekrar dene.');
+    await expect(login()).rejects.toThrow('Giriş yapmadan önce e-posta adresini doğrula.');
+    await expect(login()).rejects.toThrow('Oturum açılamadı. Tekrar dene.');
+    await expect(login()).resolves.toBe('signed-in');
+  });
+
   it('awaits account confirmation and maps sign-in errors', async () => {
     const gateway = await browserGateway();
     const { auth } = supabase.client;
@@ -966,6 +1159,62 @@ describe('Supabase room gateway', () => {
     const gateway = await browserGateway();
     await expect(gateway.updatePassword('previous-student', 'YeniSifre1')).rejects.toThrow();
     expect(supabase.createAuthClient).not.toHaveBeenCalled();
+    expect(supabase.client.auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('does not open the isolated Auth client after the active session check is canceled', async () => {
+    const gateway = await browserGateway();
+    const controller = new AbortController();
+    const pending = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+    supabase.client.auth.getSession.mockReturnValueOnce(pending.promise);
+
+    const outcome = gateway.updatePassword(studentSession.user.id, 'YeniSifre1', controller.signal);
+    expect(supabase.client.auth.getSession).toHaveBeenCalledOnce();
+    controller.abort();
+    pending.resolve({ data: { session: studentSession }, error: null });
+
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' });
+    expect(supabase.createAuthClient).not.toHaveBeenCalled();
+  });
+
+  it('does not update the password after pending isolated session validation is canceled', async () => {
+    const gateway = await browserGateway();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<{ data: { session: typeof studentSession }; error: null }>();
+    supabase.detachedAuth.setSession.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+
+    const outcome = gateway.updatePassword(studentSession.user.id, 'YeniSifre1', controller.signal);
+    await started.promise;
+    expect(supabase.createAuthClient).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fetch: expect.any(Function) }));
+    controller.abort();
+    pending.resolve({ data: { session: studentSession }, error: null });
+
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' });
+    expect(supabase.detachedAuth.updateUser).not.toHaveBeenCalled();
+    expect(supabase.detachedAuth.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('discards a password update result that arrives after cancellation', async () => {
+    const gateway = await browserGateway();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<{ data: { user: typeof studentSession.user }; error: null }>();
+    supabase.detachedAuth.updateUser.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+
+    const outcome = gateway.updatePassword(studentSession.user.id, 'YeniSifre1', controller.signal);
+    await started.promise;
+    controller.abort();
+    pending.resolve({ data: { user: studentSession.user }, error: null });
+
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' });
+    expect(supabase.detachedAuth.dispose).toHaveBeenCalledOnce();
     expect(supabase.client.auth.updateUser).not.toHaveBeenCalled();
   });
 

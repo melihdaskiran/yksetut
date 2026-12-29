@@ -32,7 +32,6 @@ import { Input } from "@/components/ui/input";
 
 import { accountPath, readInvite, salonPath } from "../auth/auth-navigation";
 import { ProfileCompletion } from "../auth/profile-completion";
-import { isRoomAccessDenied } from "./access-error";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
@@ -61,6 +60,7 @@ const phaseLabels: Record<Room["status"], string> = {
 type Theme = (typeof themes)[number];
 type SeatSelection = { roomId: string; seat: number | null };
 type RoomPageNavigation = ReturnType<typeof useRoomDirectory>["pagination"]["public"];
+type RoomAction = { revision: number } & ({ status: "pending" } | { status: "error"; message: string });
 const themeKey = "etut-theme";
 const themeChange = "etut-theme-change";
 const narrowViewport = "(max-width: 680px)";
@@ -118,8 +118,9 @@ function subscribeToInvite(listener: () => void) {
   };
 }
 
-function clearInvite() {
+function clearInvite(expectedToken?: string) {
   const url = new URL(window.location.href);
+  if (expectedToken !== undefined && readInvite(url.search) !== expectedToken) return;
   url.searchParams.delete("davet");
   window.history.replaceState(window.history.state, "", url);
   window.dispatchEvent(new Event(inviteChange));
@@ -164,11 +165,10 @@ export default function EtutApp() {
     return room ? { roomId: room.id, seat: getSeat(room) } : null;
   });
   const [session, setSession] = useState<SeatSelection | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
+  const [createAccountRevision, setCreateAccountRevision] = useState<number | null>(null);
   const [progressAccountRevision, setProgressAccountRevision] = useState<number | null>(null);
-  const [actionError, setActionError] = useState("");
-  const [pending, setPending] = useState(false);
-  const operation = useRef(false);
+  const [roomAction, setRoomAction] = useState<RoomAction | null>(null);
+  const operation = useRef<RoomAction | null>(null);
   const [showThemes, setShowThemes] = useState(false);
   const [manualView, setManualView] = useState<"map" | "list" | null>(null);
   const nextRoomIndex = useRef(1);
@@ -176,6 +176,10 @@ export default function EtutApp() {
   const isCompact = useSyncExternalStore(subscribeToViewport, () => window.matchMedia(narrowViewport).matches, () => false);
   const inviteToken = useSyncExternalStore(subscribeToInvite, readInviteToken, () => null);
   const directory = useRoomDirectory(inviteToken);
+  const visibleRoomAction = roomAction?.revision === directory.accountRevision ? roomAction : null;
+  const pending = visibleRoomAction?.status === "pending";
+  const actionError = visibleRoomAction?.status === "error" ? visibleRoomAction.message : undefined;
+  const invite = directory.invite?.invite;
   const { accountProfile } = directory;
   const profileState = accountProfile.state;
   const profileBlocked = Boolean(directory.account && profileState.status !== "ready");
@@ -242,33 +246,37 @@ export default function EtutApp() {
     setDemoRooms((current) => [...current, room]);
     const next = { roomId: room.id, seat: 1 };
     if (room.visibility === "public") setSelection(next);
-    setShowCreate(false);
     setSession(next);
   }
 
   async function runRoomAction(action: () => Promise<void>) {
-    if (operation.current) return;
-    operation.current = true;
-    setPending(true);
-    setActionError("");
+    const revision = directory.accountRevision;
+    if (operation.current?.revision === revision) return;
+    const current = { revision, status: "pending" } as const;
+    operation.current = current;
+    setRoomAction(current);
     try {
       await action();
     } catch (error) {
-      setActionError(errorMessage(error, "İşlem tamamlanamadı."));
+      if (operation.current !== current) return;
+      setRoomAction({ revision, status: "error", message: errorMessage(error, "İşlem tamamlanamadı.") });
       void directory.refresh();
     } finally {
-      operation.current = false;
-      setPending(false);
+      if (operation.current === current) {
+        operation.current = null;
+        setRoomAction(previous => previous === current ? null : previous);
+      }
     }
   }
 
+  function closeCreate() {
+    setCreateAccountRevision(revision => revision === directory.accountRevision ? null : revision);
+  }
+
   async function submitRoom(input: RoomInput) {
-    if (!directory.configured) {
-      createRoom(input);
-      return;
-    }
-    await directory.createRoom(input);
-    setShowCreate(false);
+    if (directory.configured) await directory.createRoom(input);
+    else createRoom(input);
+    closeCreate();
   }
 
   function enterRoom(room: Room, seat: number | null) {
@@ -285,24 +293,11 @@ export default function EtutApp() {
     else setSession(null);
   }
 
-  async function acceptInvite(password: string) {
-    if (!inviteToken) return;
-    await directory.joinRoom({ inviteToken, password });
-    clearInvite();
-  }
-
   function signOut() {
     void runRoomAction(async () => {
-      if (activeRoom) {
-        try {
-          await directory.leaveRoom(activeRoom);
-        } catch (error) {
-          if (!isRoomAccessDenied(error)) throw error;
-        }
-      }
-      await directory.signOut();
-      setProgressAccountRevision(null);
-      clearInvite();
+      if (!await directory.signOut(activeRoom)) return;
+      setProgressAccountRevision(revision => revision === directory.accountRevision ? null : revision);
+      if (inviteToken) clearInvite(inviteToken);
     });
   }
 
@@ -361,7 +356,7 @@ export default function EtutApp() {
               </Button>
             )}
             {canCreate && (
-              <Button type="button" className="etut-create-button" onClick={() => setShowCreate(true)}>
+              <Button type="button" className="etut-create-button" onClick={() => setCreateAccountRevision(directory.accountRevision)}>
                 <Plus size={17} aria-hidden="true" /> Oda kur
               </Button>
             )}
@@ -390,7 +385,7 @@ export default function EtutApp() {
       {salonAvailable && directory.invite && !directory.invite.invite && (
         <div className="etut-notice" role="alert">
           {directory.invite.error || "Bu davet bağlantısı geçersiz."}
-          <button type="button" onClick={clearInvite}>Kapat</button>
+          <button type="button" onClick={() => clearInvite(inviteToken ?? undefined)}>Kapat</button>
         </div>
       )}
       {directory.accessDenied ? (
@@ -411,7 +406,7 @@ export default function EtutApp() {
         </main>
       ) : profileBlocked ? (
         profileState.status === "missing" ? (
-          <ProfileCompletion key={directory.account?.id} onComplete={accountProfile.complete} />
+          <ProfileCompletion key={directory.accountRevision} onComplete={accountProfile.complete} />
         ) : (
           <main className="etut-main">
             {profileState.status === "error" ? (
@@ -427,28 +422,34 @@ export default function EtutApp() {
           {directory.account && activeRoom?.visibility === "private" &&
             activeRoom.ownerId === directory.account.id && activeRoom.inviteToken && (
             <InviteLink
-              key={`invite:${directory.account.id}:${activeRoom.id}`}
+              key={`invite:${directory.accountRevision}:${activeRoom.id}`}
               token={activeRoom.inviteToken}
               onRotate={() => directory.rotateRoomInvite(activeRoom)}
             />
           )}
           <StudyRoom
-            key={directory.account ? `${directory.account.id}:${joinedRoom.id}` : joinedRoom.id}
+            key={directory.account ? `${directory.accountRevision}:${joinedRoom.id}` : joinedRoom.id}
             room={joinedRoom}
             onLeave={leaveRoom}
             onAccessLost={directory.onRoomAccessLost}
             leavePending={pending}
-            shared={activeRoom && directory.account ? {
+            shared={activeRoom && directory.account && directory.accountSignal ? {
               accountId: directory.account.id,
               canStart: activeRoom.ownerId === directory.account.id,
+              accountSignal: directory.accountSignal,
             } : undefined}
             ownSeat={joinedSeat ?? 1}
             username={profileState.status === "ready" ? profileState.profile.username : undefined}
             seatLabel={joinedDesk >= 0 && joinedSeat ? `${getDeskLabel(joinedDesk)}${joinedSeat}` : undefined}
           />
         </>
-      ) : visibleProgressAccount ? (
-        <ProgressView key={visibleProgressAccount} accountId={visibleProgressAccount} onClose={() => setProgressAccountRevision(null)} />
+      ) : visibleProgressAccount && directory.accountSignal ? (
+        <ProgressView
+          key={directory.accountRevision}
+          accountId={visibleProgressAccount}
+          sessionSignal={directory.accountSignal}
+          onClose={() => setProgressAccountRevision(null)}
+        />
       ) : (
         <main className="etut-main">
           <header className="etut-heading">
@@ -567,9 +568,18 @@ export default function EtutApp() {
         </main>
       )}
 
-      {salonAvailable && showCreate && <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={() => setShowCreate(false)} />}
-      {salonAvailable && directory.invite?.invite && (
-        <InviteDialog invite={directory.invite.invite} onJoin={acceptInvite} onClose={clearInvite} />
+      {canCreate && createAccountRevision === directory.accountRevision && (
+        <CreateRoomForm onCreate={submitRoom} allowInvitePassword={directory.configured} onClose={closeCreate} />
+      )}
+      {salonAvailable && inviteToken && invite && (
+        <InviteDialog
+          key={`${directory.accountRevision}:${inviteToken}:${invite.id}`}
+          invite={invite}
+          onJoin={(password) => directory.joinRoom({ roomId: invite.id, inviteToken, password })}
+          onClose={() => {
+            if (directory.accountSignal?.aborted === false) clearInvite(inviteToken);
+          }}
+        />
       )}
     </div>
   );

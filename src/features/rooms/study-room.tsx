@@ -20,7 +20,7 @@ type StudyRoomProps = {
   seatLabel?: string;
   ownSeat?: number;
   username?: string;
-  shared?: { accountId: string; canStart: boolean };
+  shared?: { accountId: string; canStart: boolean; accountSignal: AbortSignal };
   onAccessLost?: (roomId: string, error: RoomAccessDeniedError) => void;
   leavePending?: boolean;
 };
@@ -69,7 +69,7 @@ export function StudyRoom({ room, onLeave, seatLabel, ownSeat = 1, username, sha
   const [rainState, setRainState] = useState<'off' | 'loading' | 'on'>('off');
   const [rainError, setRainError] = useState(false);
   const audio = useRef<AudioContext | null>(null);
-  const session = useSharedSession(shared ? room.id : null, shared?.accountId ?? null, onAccessLost);
+  const session = useSharedSession(shared ? room.id : null, shared?.accountId ?? null, onAccessLost, shared?.accountSignal);
   const workMinutes = session.round?.workMinutes ?? room.workMinutes;
   const breakMinutes = session.round?.breakMinutes ?? room.breakMinutes;
   const localTimer = getRoundState(startedAt, now, workMinutes, breakMinutes);

@@ -36,7 +36,11 @@ type DashboardData = {
   audit: ModerationEvent[];
 };
 
-function AdminDashboard({ accountId, onAccessDenied }: { accountId: string; onAccessDenied: (error: AdminAccessDeniedError) => void }) {
+function AdminDashboard({ accountId, accessSignal, onAccessDenied }: {
+  accountId: string;
+  accessSignal: AbortSignal;
+  onAccessDenied: (error: AdminAccessDeniedError) => void;
+}) {
   const [query, setQuery] = useState<Query>({ search: '', offset: 0 });
   const [data, setData] = useState<DashboardData>();
   const [error, setError] = useState('');
@@ -57,31 +61,31 @@ function AdminDashboard({ accountId, onAccessDenied }: { accountId: string; onAc
     try {
       return await request;
     } catch (reason) {
-      if (mounted.current && reason instanceof AdminAccessDeniedError) onAccessDenied(reason);
+      if (mounted.current && !accessSignal.aborted && reason instanceof AdminAccessDeniedError) onAccessDenied(reason);
       throw reason;
     }
-  }, [onAccessDenied]);
+  }, [accessSignal, onAccessDenied]);
 
   const refresh = useCallback(async () => {
     const gateway = getRoomsGateway();
-    if (!gateway || !mounted.current) return;
+    if (!gateway || !mounted.current || accessSignal.aborted) return;
     const read = ++version.current;
     try {
       const [summary, members, audit] = await Promise.all([
-        checkAccess(gateway.getAdminSummary(accountId)),
-        checkAccess(gateway.getAdminMembers(accountId, query.search, query.offset)),
-        checkAccess(gateway.getModerationLog(accountId)),
+        checkAccess(gateway.getAdminSummary(accountId, accessSignal)),
+        checkAccess(gateway.getAdminMembers(accountId, query.search, query.offset, accessSignal)),
+        checkAccess(gateway.getModerationLog(accountId, accessSignal)),
       ]);
-      if (read !== version.current) return;
+      if (accessSignal.aborted || read !== version.current) return;
       setData({ query, summary, members, audit });
       setError('');
     } catch (reason) {
-      if (read === version.current) {
+      if (!accessSignal.aborted && read === version.current) {
         setData(undefined);
         setError(accessError(reason, 'Yönetim bilgileri yüklenemedi.'));
       }
     }
-  }, [accountId, checkAccess, query]);
+  }, [accountId, accessSignal, checkAccess, query]);
 
   useEffect(() => {
     const scheduled = window.setTimeout(() => { void refresh(); }, 0);
@@ -99,23 +103,23 @@ function AdminDashboard({ accountId, onAccessDenied }: { accountId: string; onAc
 
   async function moderate(member: AdminMember) {
     const gateway = getRoomsGateway();
-    if (!gateway || mutation.current || member.isAdmin) return;
+    if (!gateway || accessSignal.aborted || mutation.current || member.isAdmin) return;
     mutation.current = true;
     setUpdating(true);
     setNotice('');
     const banned = !member.bannedAt;
     try {
-      await checkAccess(gateway.setMemberBan(accountId, member.id, banned));
-      if (!mounted.current) return;
+      await checkAccess(gateway.setMemberBan(accountId, member.id, banned, accessSignal));
+      if (!mounted.current || accessSignal.aborted) return;
       setNotice(banned ? 'Üyenin ETÜT erişimi engellendi.' : 'Üyenin erişim engeli kaldırıldı.');
       await refresh();
     } catch (reason) {
-      if (mounted.current && !(reason instanceof AdminAccessDeniedError)) {
+      if (mounted.current && !accessSignal.aborted && !(reason instanceof AdminAccessDeniedError)) {
         setError(accessError(reason, 'Üye durumu güncellenemedi.'));
       }
     } finally {
       mutation.current = false;
-      if (mounted.current) setUpdating(false);
+      if (mounted.current && !accessSignal.aborted) setUpdating(false);
     }
   }
 
@@ -221,23 +225,39 @@ function AdminDashboard({ accountId, onAccessDenied }: { accountId: string; onAc
           </section>
         </>
       )}
-      <AdminChatReports accountId={accountId} onAccessDenied={onAccessDenied} />
+      <AdminChatReports accountId={accountId} accessSignal={accessSignal} onAccessDenied={onAccessDenied} />
     </>
   );
 }
 
 type AdminAccess = Awaited<ReturnType<typeof getAdminMfaState>> | { status: 'denied' } | { status: 'revoked'; message: string };
+type AdminAccessSnapshot = { accountId: string; revision: number; state: AdminAccess; signal: AbortSignal };
+type AdminAccountScope = { accountId: string; lifetime: AbortController };
+type AdminAccountSession = { account: Account | null | undefined; scope: AdminAccountScope | null; revision: number };
 
 export function AdminPage() {
-  const [account, setAccount] = useState<Account | null>();
-  const [access, setAccess] = useState<{ accountId: string; revision: number; state: AdminAccess }>();
+  const [session, setSession] = useState<AdminAccountSession>({ account: undefined, scope: null, revision: 0 });
+  const [access, setAccess] = useState<AdminAccessSnapshot>();
   const [revision, setRevision] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
-  const accountScope = useRef<{ accountId: string } | null>(null);
+  const accountScope = useRef<AdminAccountScope | null>(null);
+  const accessRequest = useRef<AbortController | null>(null);
+  const { account, scope } = session;
   const accountId = account?.id;
+  const mfaSignal = scope?.lifetime.signal;
   const sameAccount = accountId && access?.accountId === accountId ? access : undefined;
   const lostAccess = sameAccount?.state.status === 'revoked' ? sameAccount.state : undefined;
+  const cancelAdminRequests = useCallback(() => {
+    const request = accessRequest.current;
+    accessRequest.current = null;
+    request?.abort();
+  }, []);
+  const cancelMfaActions = useCallback(() => {
+    const current = accountScope.current;
+    accountScope.current = null;
+    current?.lifetime.abort();
+  }, []);
 
   useEffect(() => {
     const gateway = getRoomsGateway();
@@ -246,12 +266,16 @@ export function AdminPage() {
     let readVersion = 0;
 
     function showAccount(next: Account | null) {
-      if (accountScope.current?.accountId !== next?.id) {
-        accountScope.current = next ? { accountId: next.id } : null;
+      const changed = accountScope.current?.accountId !== next?.id;
+      if (changed) {
+        cancelAdminRequests();
+        cancelMfaActions();
+        accountScope.current = next ? { accountId: next.id, lifetime: new AbortController() } : null;
         setAccess(undefined);
         setError('');
       }
-      setAccount(next);
+      const current = accountScope.current;
+      setSession(previous => ({ account: next, scope: current, revision: previous.revision + Number(changed) }));
     }
 
     function readAccount() {
@@ -275,14 +299,16 @@ export function AdminPage() {
     const unsubscribe = gateway?.subscribeAccount(next => {
       if (!active || suspended) return;
       readVersion++;
+      cancelAdminRequests();
       showAccount(next);
       setRevision(value => value + 1);
     });
 
     function clearAccount() {
       readVersion++;
-      accountScope.current = null;
-      setAccount(undefined);
+      cancelAdminRequests();
+      cancelMfaActions();
+      setSession(previous => ({ account: undefined, scope: null, revision: previous.revision + 1 }));
       setAccess(undefined);
       setError('');
       setRevision(value => value + 1);
@@ -306,56 +332,72 @@ export function AdminPage() {
     window.addEventListener('pageshow', onPageShow);
     return () => {
       active = false;
+      cancelAdminRequests();
+      cancelMfaActions();
       window.clearTimeout(scheduled);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
       unsubscribe?.();
     };
-  }, [attempt]);
+  }, [attempt, cancelAdminRequests, cancelMfaActions]);
 
   useEffect(() => {
     const gateway = getRoomsGateway();
-    const scope = accountScope.current;
-    if (!accountId || scope?.accountId !== accountId || !gateway || lostAccess) return;
-    let active = true;
-    const isCurrent = () => active && accountScope.current === scope;
+    if (!scope || accountScope.current !== scope || !gateway || lostAccess) return;
+    const { accountId } = scope;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    accessRequest.current = controller;
+    const isCurrent = () => !signal.aborted && accountScope.current === scope;
     const checkAccess = async () => {
-      const allowed = await gateway.isAdmin(accountId);
+      const allowed = await gateway.isAdmin(accountId, signal);
       if (!isCurrent()) return;
-      const state: AdminAccess = allowed ? await getAdminMfaState(accountId) : { status: 'denied' };
+      const state: AdminAccess = allowed ? await getAdminMfaState(accountId, signal) : { status: 'denied' };
       if (isCurrent()) {
+        if (state.status === 'denied') cancelMfaActions();
         setError('');
-        setAccess({ accountId, revision, state });
+        setAccess({ accountId, revision, state, signal });
       }
     };
     void checkAccess().catch(reason => {
       if (isCurrent()) setError(accessError(reason, 'Yetki kontrol edilemedi.'));
     });
-    return () => { active = false; };
-  }, [accountId, attempt, lostAccess, revision]);
+    return () => {
+      if (accessRequest.current === controller) accessRequest.current = null;
+      controller.abort();
+    };
+  }, [attempt, cancelMfaActions, lostAccess, revision, scope]);
 
   // Returning from an authenticator app can re-emit the current session.
   const completingMfa = sameAccount?.state.status === 'challenge' || sameAccount?.state.status === 'missing';
-  const current = sameAccount?.revision === revision || completingMfa ? sameAccount?.state : undefined;
+  const current = sameAccount && (completingMfa || (sameAccount.revision === revision && !sameAccount.signal.aborted))
+    ? sameAccount.state : undefined;
+  const accessSignal = sameAccount?.signal;
 
   const onAccessDenied = useCallback((reason: AdminAccessDeniedError) => {
+    if (!accessSignal || accessRequest.current?.signal !== accessSignal) return;
+    cancelAdminRequests();
     setAccess(previous => previous && previous.accountId === accountId && previous.revision === revision &&
       previous.state.status === 'verified'
       ? { ...previous, state: { status: 'revoked', message: reason.message } }
       : previous);
-  }, [accountId, revision]);
+  }, [accessSignal, accountId, cancelAdminRequests, revision]);
 
   function retryAccess() {
+    cancelAdminRequests();
+    cancelMfaActions();
     setError('');
     setAccess(undefined);
     setAttempt(value => value + 1);
   }
 
   async function verify(factorId: string, code: string) {
-    const scope = accountScope.current;
-    if (!scope || scope.accountId !== accountId) throw new Error('Yönetim erişimini yeniden doğrula.');
-    await verifyAdminTotp(scope.accountId, factorId, code);
-    if (accountScope.current === scope) setRevision(value => value + 1);
+    if (!scope || accountScope.current !== scope || !mfaSignal) throw new Error('Yönetim erişimini yeniden doğrula.');
+    await verifyAdminTotp(scope.accountId, factorId, code, mfaSignal);
+    if (accountScope.current === scope && !mfaSignal.aborted) {
+      cancelAdminRequests();
+      setRevision(value => value + 1);
+    }
   }
 
   return (
@@ -369,16 +411,16 @@ export function AdminPage() {
               <Button type="button" variant="secondary" onClick={retryAccess}>Tekrar dene</Button>
             </CardContent>
           </Card>
-        ) : accountId && current?.status === 'verified' ? (
-          <AdminDashboard key={`${accountId}:${revision}`} accountId={accountId} onAccessDenied={onAccessDenied} />
-        ) : accountId && (current?.status === 'challenge' || current?.status === 'missing') ? (
+        ) : accountId && accessSignal && current?.status === 'verified' ? (
+          <AdminDashboard key={`${accountId}:${revision}`} accountId={accountId} accessSignal={accessSignal} onAccessDenied={onAccessDenied} />
+        ) : accountId && mfaSignal && !mfaSignal.aborted && (current?.status === 'challenge' || current?.status === 'missing') ? (
           <AdminMfaPanel
-            key={accountId}
+            key={`${accountId}:${session.revision}`}
             factorId={current.status === 'challenge' ? current.factorId : undefined}
             pendingFactorId={current.status === 'missing' ? current.pendingFactorId : undefined}
-            onEnroll={pendingFactorId => enrollAdminTotp(accountId, pendingFactorId)}
+            onEnroll={pendingFactorId => enrollAdminTotp(accountId, pendingFactorId, mfaSignal)}
             onVerify={verify}
-            onCancel={factorId => cancelAdminTotp(accountId, factorId)}
+            onCancel={factorId => cancelAdminTotp(accountId, factorId, mfaSignal)}
           />
         ) : account === null || current?.status === 'denied' ? (
           <Card className="admin-access-card">

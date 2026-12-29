@@ -5,22 +5,57 @@ import { z } from 'zod';
 import { isMissingAuthSession } from '@/features/auth/auth-session-error';
 import type { AccountProfile } from '@/features/auth/profile-model';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
-import type { AccountData, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
+import type { AccountData, ConnectedRoom, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
 import {
   adminChatReportReviewResponse, adminChatReportsResponse, adminMembersResponse, adminModerationLogResponse, adminSummaryResponse,
 } from './admin-response';
 import { RequestBodyError, readJson } from './body';
 import { chatFeedResponse } from './chat-response';
 import { progressSummaryResponse, roundProgressResponse } from './progress-response';
-import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse } from './room-response';
+import { readLegacyRooms, readRoomDirectory, readRoomForViewer, roomInviteResponse, roomInviteTokenResponse } from './room-response';
+import { roomPlaylistResponse, sharedRoundResponse, startedRoundResponse } from './session-response';
 import { getAction, validators } from './validation';
 
 const securityHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
-const forbidden = new Set([
-  'etut_admin_required', 'etut_admin_protected', 'etut_admin_mfa_required',
-  'etut_member_banned', 'etut_profile_required', 'etut_email_unverified',
+const rpcErrorStatuses = new Map([
+  ['etut_active_room', 400],
+  ['etut_admin_invalid_member', 400],
+  ['etut_admin_mfa_required', 403],
+  ['etut_admin_protected', 403],
+  ['etut_admin_required', 403],
+  ['etut_auth_required', 401],
+  ['etut_bad_password', 400],
+  ['etut_chat_closed', 400],
+  ['etut_chat_rate_limited', 429],
+  ['etut_email_unverified', 403],
+  ['etut_host_required', 400],
+  ['etut_invalid_block', 400],
+  ['etut_invalid_goal', 400],
+  ['etut_invalid_message', 400],
+  ['etut_invalid_profile', 400],
+  ['etut_invalid_report_cursor', 400],
+  ['etut_invalid_report_review', 400],
+  ['etut_invalid_review', 400],
+  ['etut_invalid_room', 400],
+  ['etut_invalid_room_cursor', 400],
+  ['etut_invalid_seat', 400],
+  ['etut_invalid_track', 400],
+  ['etut_member_banned', 403],
+  ['etut_message_not_found', 400],
+  ['etut_music_host_required', 400],
+  ['etut_password_rate_limited', 429],
+  ['etut_playlist_full', 400],
+  ['etut_profile_required', 403],
+  ['etut_room_creation_rate_limited', 429],
+  ['etut_room_full', 400],
+  ['etut_room_not_found', 400],
+  ['etut_round_active', 400],
+  ['etut_round_ineligible', 400],
+  ['etut_round_not_found', 400],
+  ['etut_seat_taken', 400],
+  ['etut_track_not_found', 400],
+  ['etut_username_taken', 400],
 ]);
-const rateLimited = new Set(['etut_room_creation_rate_limited', 'etut_chat_rate_limited']);
 const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 const emptyWriteResponse = z.unknown().transform(() => null);
 
@@ -42,7 +77,11 @@ const accountDataResponse = z.object({
   })).max(100),
 }) satisfies z.ZodType<AccountData>;
 
-const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
+type ViewerBoundRoomAction = 'etut_list_room_directory' | 'etut_list_rooms' | 'etut_create_room' | 'etut_join_room';
+type ActionArguments = EtutFunctions[EtutAction]['Args'];
+
+const responseSchemas = {
+  etut_add_track: emptyWriteResponse,
   etut_admin_list_chat_reports: adminChatReportsResponse,
   etut_admin_log: adminModerationLogResponse,
   etut_admin_members: adminMembersResponse,
@@ -54,19 +93,38 @@ const responseSchemas: Partial<Record<EtutAction, z.ZodType>> = {
   etut_get_account_data: accountDataResponse,
   etut_get_chat: chatFeedResponse,
   etut_get_invite: roomInviteResponse,
+  etut_get_playlist: roomPlaylistResponse,
   etut_get_profile: profileResponse.nullable(),
   etut_get_progress: progressSummaryResponse,
+  etut_get_round: sharedRoundResponse,
   etut_get_round_progress: roundProgressResponse,
   etut_is_admin: z.boolean(),
+  etut_leave_room: emptyWriteResponse,
+  etut_remove_track: emptyWriteResponse,
+  etut_report_message: emptyWriteResponse,
   etut_review_peer: emptyWriteResponse,
+  etut_rotate_room_invite: roomInviteTokenResponse,
+  etut_select_track: emptyWriteResponse,
+  etut_send_message: emptyWriteResponse,
+  etut_set_chat_block: emptyWriteResponse,
   etut_set_goal: progressSummaryResponse,
+  etut_start_round: startedRoundResponse,
+} satisfies {
+  [Action in Exclude<EtutAction, ViewerBoundRoomAction>]: z.ZodType<EtutFunctions[Action]['Returns']>;
 };
 
 function reply(data: unknown, message: string | null = null, status = 200) {
   return Response.json({ data, error: message ? { message } : null }, { status, headers: securityHeaders });
 }
 
-function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | undefined) {
+function matchesRoomRequest(room: ConnectedRoom, args: ActionArguments, viewerId: string | undefined) {
+  if ('p_visibility' in args) return room.ownerId === viewerId && room.visibility === args.p_visibility;
+  if (!('p_invite_token' in args)) return false;
+  return (args.p_room_id === null || room.id.toLowerCase() === args.p_room_id.toLowerCase())
+    && (args.p_invite_token === null || room.visibility === 'private');
+}
+
+function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | undefined, args: ActionArguments) {
   if (action === 'etut_join_room' && data && typeof data === 'object' && 'error' in data) {
     if (data.error === 'etut_password_rate_limited') return reply(null, data.error, 429);
     if (data.error === 'etut_bad_password') return reply({ error: data.error });
@@ -77,13 +135,11 @@ function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | un
   }
   if (action === 'etut_create_room' || action === 'etut_join_room') {
     const room = readRoomForViewer(data, viewerId);
-    if (!room || (action === 'etut_create_room' && room.ownerId !== viewerId)) return reply(null, 'etut_api_unavailable', 503);
+    if (!room || !matchesRoomRequest(room, args, viewerId)) return reply(null, 'etut_api_unavailable', 503);
     return reply(room);
   }
 
-  const schema = responseSchemas[action];
-  if (!schema) return reply(data);
-  const result = schema.safeParse(data);
+  const result = responseSchemas[action].safeParse(data);
   return result.success ? reply(result.data) : reply(null, 'etut_api_unavailable', 503);
 }
 
@@ -93,7 +149,12 @@ function authFailure(error: unknown) {
   return reply(null, 'etut_api_unavailable', 503);
 }
 
-function matchesRequestOrigin(request: Request, origin: string) {
+function permitsRequestOrigin(request: Request) {
+  const fetchSite = request.headers.get('sec-fetch-site');
+  if (fetchSite !== null && fetchSite !== 'same-origin') return false;
+  const origin = request.headers.get('origin');
+  if (origin === null) return true;
+
   const url = new URL(request.url);
   // Next.js can normalize the request URL to its internal listener address.
   const host = request.headers.get('host') ?? url.host;
@@ -107,8 +168,7 @@ export async function runAction(request: Request, segment: string): Promise<Resp
   const action = getAction(segment);
   if (!action) return reply(null, 'etut_action_not_found', 404);
 
-  const origin = request.headers.get('origin');
-  if (origin && !matchesRequestOrigin(request, origin)) {
+  if (!permitsRequestOrigin(request)) {
     return reply(null, 'etut_origin_forbidden', 403);
   }
 
@@ -151,14 +211,19 @@ export async function runAction(request: Request, segment: string): Promise<Resp
       }
     }
 
-    const { data, error } = await db.rpc(action, parsed.data as EtutFunctions[typeof action]['Args']);
+    const args = parsed.data as ActionArguments;
+    const { data, error, status } = await db.rpc(action, args);
     if (!error) {
       const viewerId = 'user' in auth.data ? auth.data.user?.id : undefined;
-      return replyToSuccess(action, data, viewerId);
+      return replyToSuccess(action, data, viewerId, args);
     }
-    const code = /^etut_[a-z_]{1,40}$/.test(error.message) ? error.message : 'etut_request_failed';
-    if (rateLimited.has(code)) return reply(null, code, 429);
-    return reply(null, code, forbidden.has(code) ? 403 : 400);
+    if (status === 0 || status === 408 || status === 429 || status >= 500) {
+      return reply(null, 'etut_api_unavailable', 503);
+    }
+    const errorStatus = rpcErrorStatuses.get(error.message);
+    return errorStatus === undefined
+      ? reply(null, 'etut_request_failed', 400)
+      : reply(null, error.message, errorStatus);
   } catch (error) {
     return authFailure(error);
   }
