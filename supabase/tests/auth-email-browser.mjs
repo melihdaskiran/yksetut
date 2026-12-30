@@ -89,8 +89,8 @@ function waitForCallback(page, app, path) {
   return page.waitForURL(url => url.origin === app && url.pathname === path && url.search === inviteQuery && !url.hash);
 }
 
-async function fillSignIn(page, app, accountEmail, secret) {
-  await page.goto(app + '/giris');
+async function fillSignIn(page, app, accountEmail, secret, query = '') {
+  await page.goto(app + '/giris' + query);
   await page.getByLabel('E-posta', { exact: true }).fill(accountEmail);
   await page.getByLabel('Şifre', { exact: true }).fill(secret);
 }
@@ -131,11 +131,28 @@ async function checkSignup(browser, app, gateway, mailbox, provider) {
     await page.getByRole('button', { name: 'Hesap oluştur', exact: true }).click();
     await page.getByRole('status').getByText('E-postanı onayla', { exact: true }).waitFor();
 
-    const link = await emailLink(mailbox, provider, 'signup', app + '/salon' + inviteQuery);
-    await fillSignIn(page, app, email, password);
+    const resend = page.getByRole('button', { name: /Onay e-postasını tekrar iste/ });
+    assert.ok(await resend.isDisabled(), 'The first signup message starts a cooldown.');
+    await emailLink(mailbox, provider, 'signup', app + '/salon' + inviteQuery);
+    await fillSignIn(page, app, email, password, inviteQuery);
     await page.getByRole('button', { name: 'Giriş yap', exact: true }).click();
     await page.getByRole('alert').filter({ hasText: 'Giriş yapmadan önce e-posta adresini doğrula.' }).waitFor();
 
+    assert.ok(await resend.isDisabled(), 'The signup cooldown also applies after navigating to login.');
+    await page.getByRole('button', { name: 'Onay e-postasını tekrar iste', exact: true }).waitFor({ timeout: 70_000 });
+    const [resendResponse] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'POST' &&
+        response.url().startsWith(gateway + '/auth/v1/resend')),
+      resend.click(),
+    ]);
+    if (!resendResponse.ok()) {
+      const { code } = await resendResponse.json();
+      const reason = /^[a-z_]{1,50}$/.test(code) ? code : 'unknown';
+      throw new Error(`Local signup resend failed (HTTP ${resendResponse.status()}, ${reason}).`);
+    }
+    await page.getByRole('status').filter({ hasText: 'İstek alındı' }).waitFor();
+    assert.ok(await resend.isDisabled(), 'A repeated request is blocked during cooldown.');
+    const link = await emailLink(mailbox, provider, 'signup', app + '/salon' + inviteQuery);
     const [userResponse, profileResponse, document] = await Promise.all([
       page.waitForResponse(response => response.url() === gateway + '/auth/v1/user' && response.ok()),
       page.waitForResponse(response => response.url() === app + '/api/etut/get-profile' && response.ok()),

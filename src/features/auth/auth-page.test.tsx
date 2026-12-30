@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EmailDeliveryError } from './email-delivery';
 import { AuthPage } from './auth-page';
 import type { Account } from '../rooms/rooms-gateway';
 
@@ -36,6 +37,7 @@ function makeGateway(initialAccount: Account | null = null) {
   const gateway = {
     getAccount: vi.fn().mockResolvedValue(initialAccount),
     authenticate: vi.fn().mockResolvedValue('signed-in'),
+    resendConfirmation: vi.fn().mockResolvedValue(undefined),
     requestPasswordReset: vi.fn().mockResolvedValue(undefined),
     updatePassword: vi.fn().mockResolvedValue(undefined),
     subscribeAccount: vi.fn((listener: (account: Account | null) => void) => {
@@ -65,13 +67,14 @@ function submitRecovery(password = 'gece-odasi') {
 }
 
 beforeEach(() => {
+  sessionStorage.clear();
   mocks.query = '';
   mocks.router.replace.mockReset();
   mocks.getGateway.mockReset();
   window.history.replaceState(null, '', '/');
 });
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('AuthPage', () => {
   it('keeps the invite on account links and redirects an existing verified account', async () => {
@@ -184,6 +187,78 @@ describe('AuthPage', () => {
     expect((await screen.findByRole('status')).textContent).toContain('melih@example.com');
     expect(mocks.router.replace).not.toHaveBeenCalled();
     expect(screen.getByRole('link', { name: 'Girişe dön' }).getAttribute('href')).toBe(`/giris?davet=${invite}`);
+  });
+
+  it('prevents repeated signup while the email service is limited and keeps the completed form', async () => {
+    const { gateway } = makeGateway();
+    gateway.authenticate.mockRejectedValueOnce(new EmailDeliveryError('rate-limit')).mockResolvedValueOnce('confirm-email');
+    render(<AuthPage mode="sign-up" />);
+    const email = screen.getByRole<HTMLInputElement>('textbox', { name: 'E-posta' });
+    await waitFor(() => expect(email.disabled).toBe(false));
+    fireEvent.change(email, { target: { value: account.email } });
+    fireEvent.change(screen.getByLabelText('Şifre'), { target: { value: 'gece-odasi' } });
+    fireEvent.change(screen.getByLabelText('Kullanıcı adı'), { target: { value: 'student' } });
+    fireEvent.change(screen.getByLabelText('Yaş'), { target: { value: '18' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    vi.useFakeTimers();
+    const form = email.form!;
+    await act(async () => { fireEvent.submit(form); });
+    expect(screen.getByRole('alert').textContent).toContain('gönderim sınırına');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /Tekrar dene/ }).disabled).toBe(true);
+    fireEvent.submit(form);
+    expect(gateway.authenticate).toHaveBeenCalledTimes(1);
+    expect(email.value).toBe(account.email);
+    expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true');
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(gateway.authenticate).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.submit(form); });
+    const resend = screen.getByRole<HTMLButtonElement>('button', { name: /Onay e-postasını tekrar iste/ });
+    expect(resend.disabled).toBe(true);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(gateway.resendConfirmation).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(resend); });
+    expect(gateway.resendConfirmation).toHaveBeenCalledExactlyOnceWith(account.email, null);
+    expect(resend.disabled).toBe(true);
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+  });
+
+  it('allows a manual resend only for the submitted unconfirmed account and keeps its invite', async () => {
+    const { gateway } = makeGateway();
+    mocks.query = 'davet=' + invite;
+    gateway.authenticate.mockRejectedValueOnce(new EmailDeliveryError('unconfirmed'));
+    gateway.resendConfirmation.mockRejectedValueOnce(new EmailDeliveryError('rate-limit'));
+    render(<AuthPage mode="sign-in" />);
+    const email = screen.getByRole<HTMLInputElement>('textbox', { name: 'E-posta' });
+    await waitFor(() => expect(email.disabled).toBe(false));
+    fireEvent.change(email, { target: { value: account.email } });
+    fireEvent.change(screen.getByLabelText('Şifre'), { target: { value: 'gece-odasi' } });
+    fireEvent.submit(email.form!);
+    const resend = await screen.findByRole<HTMLButtonElement>('button', { name: /Onay e-postasını tekrar iste/ });
+    expect(gateway.resendConfirmation).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(resend); });
+    expect(gateway.resendConfirmation).toHaveBeenCalledExactlyOnceWith(account.email, invite);
+    expect(resend.disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Giriş yap' }).disabled).toBe(false);
+    fireEvent.change(email, { target: { value: 'another@example.test' } });
+    expect(screen.queryByRole('button', { name: /Onay e-postasını tekrar iste/ })).toBeNull();
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+  });
+
+  it('retains the confirmation pause across screens without storing an email or blocking sign-in', async () => {
+    const { gateway } = makeGateway();
+    gateway.authenticate.mockRejectedValueOnce(new EmailDeliveryError('unconfirmed'));
+    sessionStorage.setItem('etut-confirmation-until', String(Date.now() + 30_000));
+    render(<AuthPage mode="sign-in" />);
+    const email = screen.getByRole<HTMLInputElement>('textbox', { name: 'E-posta' });
+    await waitFor(() => expect(email.disabled).toBe(false));
+    fireEvent.change(email, { target: { value: account.email } });
+    fireEvent.change(screen.getByLabelText('Şifre'), { target: { value: 'gece-odasi' } });
+    fireEvent.submit(email.form!);
+    const resend = await screen.findByRole<HTMLButtonElement>('button', { name: /Onay e-postasını tekrar iste/ });
+    expect(resend.disabled).toBe(true);
+    expect(JSON.stringify(sessionStorage)).not.toContain(account.email);
+    expect(gateway.resendConfirmation).not.toHaveBeenCalled();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Giriş yap' }).disabled).toBe(false);
   });
 
   it('rejects a non-ASCII username even when native form validation is bypassed', async () => {

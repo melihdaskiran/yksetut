@@ -203,3 +203,15 @@
   .auth-studio { display: none; }
   .auth-panel { border-radius: 15px; }
 }
+
+.auth-resend { display: grid; gap: 10px; min-width: 0; }
+.auth-resend p { margin: 0; font-size: .875rem; }
+.auth-resend button {
+  min-height: 44px;
+  height: auto;
+  white-space: normal;
+  flex-wrap: wrap;
+  padding: 9px 6px;
+}
+.auth-resend button:disabled, .auth-submit:disabled { opacity: .8; }
+.auth-resend button span { font-variant-numeric: tabular-nums; }

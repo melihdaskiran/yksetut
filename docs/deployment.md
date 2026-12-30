@@ -8,6 +8,15 @@
 4. Supabase, **Site URL** ile aynı alan adına dönen bağlantıları kabul eder. Üretim alan adıyla kullanılan `?davet=` sorgu parametresi de bu kapsamda kalır. Yerel geliştirme veya önizlemede Auth’u sınamak için test projesinin **Site URL** ayarını test adresiyle eşleştir. [Supabase yönlendirme eşleştirmesi](https://github.com/supabase/auth/blob/master/internal/utilities/request.go)
 5. **Authentication** altında e-posta sağlayıcısını ve e-posta doğrulamasını etkinleştir. Öğrencilere onay ve kurtarma e-postası göndermek için özel SMTP ayarla. Supabase’in varsayılan e-posta gönderimi proje ekibinin adresleriyle sınırlıdır. E-posta şablonlarında Auth’un ürettiği `{{ .ConfirmationURL }}` bağlantısını kullan. [Supabase özel SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
 
+### Üyelik e-postası ulaşmıyorsa
+
+Supabase Auth günlüklerinde `/signup` ve `/resend` için HTTP durumunu ve hata kodunu kontrol et. Tanılama sırasında e-posta adreslerini, onay bağlantılarını ve anahtarları paylaşma.
+
+- `over_email_send_rate_limit` gönderim sınırına işaret eder. **Authentication → Rate Limits** bölümündeki saatlik e-posta kotasını ve posta sağlayıcısının sınırını birlikte kontrol et. Varsayılan Supabase göndericisinin kotası proje başına saatte iki iletidir. [Güncel sınırlar](https://supabase.com/docs/guides/auth/rate-limits)
+- `email_address_invalid` için adresin yazımını ve gönderici kısıtlarını kontrol et. Ekip dışındaki adreslere teslimat için özel SMTP kullanıyorsan gönderici alan adının doğrulandığından emin ol. E-posta doğrulamasını açık tut.
+- Onay bekleyen kullanıcı giriş ekranından yeni bağlantı isteyebilir. Aynı sekmede arka arkaya istekleri azaltmak için 60 saniyelik bekleme uygulanır. Sağlayıcının kotası daha uzun sürebilir. Uygulama otomatik e-posta göndermez.
+- Test ortamında ekip dışındaki bir posta kutusuyla kayıt, yeni bağlantı isteme, son bağlantıyı açma, profil ve davetin korunması ile yeniden giriş adımlarını doğrula. Yerel Mailpit testi dışarıya teslimatı ölçmez.
+
 ## Vercel
 
 1. **Add New → Project** üzerinden mevcut özel ETÜT GitHub deposunu içe aktar. Depo görünmüyorsa GitHub’daki Vercel uygulamasına bu depo için erişim ver. Üretim dalı olarak `main`, proje kökü olarak depo kökü ve framework olarak **Next.js** seç. [Vercel GitHub entegrasyonu](https://vercel.com/docs/git/vercel-for-github)

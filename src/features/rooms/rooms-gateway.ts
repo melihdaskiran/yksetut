@@ -2,6 +2,7 @@ import { createClient, isAuthError, isAuthRetryableFetchError } from '@supabase/
 import type { AuthError, Session, SupabaseClient, User } from '@supabase/supabase-js';
 
 import { accountPath, salonPath } from '../auth/auth-navigation';
+import { EmailDeliveryError } from '../auth/email-delivery';
 import { isMissingAuthSession } from '../auth/auth-session-error';
 import { createIsolatedSupabaseAuth } from '../auth/isolated-supabase-auth';
 import type {
@@ -51,6 +52,7 @@ export type RoomsGateway = {
   getModerationLog(expectedAccountId: string, signal?: AbortSignal): Promise<ModerationEvent[]>;
   listAdminChatReports(expectedAccountId: string, status: ChatReportStatus, cursor?: ChatReportCursor | null, signal?: AbortSignal): Promise<ChatReports>;
   reviewAdminChatReport(expectedAccountId: string, messageId: string, decision: ChatReportDecision, signal?: AbortSignal): Promise<ChatReportReview>;
+  resendConfirmation(email: string, inviteToken?: string | null): Promise<void>;
   requestPasswordReset(email: string, inviteToken?: string | null): Promise<void>;
   subscribeRecovery(listener: (accountId: string) => void): () => void;
   updatePassword(expectedAccountId: string, password: string, signal?: AbortSignal): Promise<void>;
@@ -122,11 +124,10 @@ const roomErrors: Readonly<Record<string, string>> = {
 };
 
 const authErrors: Readonly<Record<string, string>> = {
-  email_address_invalid: 'Geçerli bir e-posta adresi gir.',
+  email_address_invalid: 'E-posta hizmeti bu adresi kabul etmedi. Adresi kontrol et. Doğruysa site yöneticisine bildir.',
+  email_address_not_authorized: 'Bu adrese e-posta gönderilemiyor. Site yöneticisine bildir.',
   email_exists: 'Bu e-posta adresiyle bir hesap var. Giriş yapmayı dene.',
-  email_not_confirmed: 'Giriş yapmadan önce e-posta adresini doğrula.',
   invalid_credentials: 'E-posta adresi veya şifre yanlış.',
-  over_email_send_rate_limit: 'Bir süre bekleyip e-postayı tekrar iste.',
   over_request_rate_limit: 'Kısa bir süre bekleyip tekrar dene.',
   same_password: 'Mevcut şifrenden farklı bir şifre seç.',
   signup_disabled: 'Şu anda yeni hesap açılamıyor.',
@@ -171,6 +172,8 @@ function toAccount(user: User | null | undefined): Account | null {
 
 function toAuthError(error: AuthError, fallback: string): Error {
   const code = error.code;
+  if (code === 'email_not_confirmed') return new EmailDeliveryError('unconfirmed');
+  if (code === 'over_email_send_rate_limit') return new EmailDeliveryError('rate-limit');
   return new Error(code && Object.hasOwn(authErrors, code) ? authErrors[code] : fallback);
 }
 
@@ -354,12 +357,21 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
           : { emailRedirectTo },
       });
       if (error) {
-        const fallback = error.code === 'unexpected_failure' && profile
-          ? 'Hesap oluşturulamadı. Farklı bir kullanıcı adıyla tekrar dene.'
-          : 'Hesap oluşturulamadı. Tekrar dene.';
-        throw toAuthError(error, fallback);
+        if (isAuthRetryableFetchError(error)) {
+          throw new Error('Kayıt hizmetine ulaşılamadı. E-postanı kontrol et ve gerekirse tekrar dene.');
+        }
+        throw toAuthError(error, 'Hesap oluşturulamadı. Bilgilerini kontrol edip daha sonra tekrar dene.');
       }
       return data.session ? 'signed-in' : 'confirm-email';
+    },
+
+    async resendConfirmation(email, inviteToken) {
+      const { error } = await client.auth.resend({
+        type: 'signup',
+        email: email.trim(),
+        options: { emailRedirectTo: window.location.origin + salonPath(inviteToken) },
+      });
+      if (error) throw toAuthError(error, 'Onay e-postası istenemedi. Bağlantını kontrol edip tekrar dene.');
     },
 
     async getProfile(expectedAccountId, signal) {

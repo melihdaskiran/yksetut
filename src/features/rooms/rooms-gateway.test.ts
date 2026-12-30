@@ -20,6 +20,7 @@ const supabase = vi.hoisted(() => {
       ),
       signInWithPassword: vi.fn(),
       signUp: vi.fn(),
+      resend: vi.fn(),
       resetPasswordForEmail: vi.fn(),
       updateUser: vi.fn(),
       signOut: vi.fn(),
@@ -1063,6 +1064,45 @@ describe('Supabase room gateway', () => {
     await expect(login()).rejects.toThrow('Giriş yapmadan önce e-posta adresini doğrula.');
     await expect(login()).rejects.toThrow('Oturum açılamadı. Tekrar dene.');
     await expect(login()).resolves.toBe('signed-in');
+  });
+
+  it.each([
+    ['over_email_send_rate_limit', 429, 'E-posta gönderim sınırına'],
+    ['email_address_invalid', 400, 'E-posta hizmeti bu adresi kabul etmedi'],
+    ['unexpected_failure', 500, 'Hesap oluşturulamadı. Bilgilerini kontrol edip'],
+  ] as const)('maps signup failure %s without exposing provider details or blaming a username', async (code, status, message) => {
+    const gateway = await browserGateway();
+    const error = new AuthApiError('Private details', status, code);
+    supabase.client.auth.signUp.mockResolvedValueOnce({ error });
+    const result = gateway.authenticate('sign-up', 'student@example.test', 'secret', null, {
+      username: 'student', age: 18, noticeVersion: '2026-12-03',
+    });
+    await expect(result).rejects.toThrow(message);
+    await expect(result).rejects.not.toThrow(/Private details|kullanıcı adı/);
+    expect(supabase.client.auth.resend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [inviteToken, '/salon?davet=' + inviteToken],
+    [invalidInviteToken, '/salon'],
+  ])('resends only signup confirmation with a safe redirect to %s', async (invite, path) => {
+    const gateway = await browserGateway();
+    const { auth } = supabase.client;
+    auth.resend.mockResolvedValueOnce({ error: null });
+    await gateway.resendConfirmation(' student@example.test ', invite);
+    expect(auth.resend).toHaveBeenCalledExactlyOnceWith({
+      type: 'signup', email: 'student@example.test', options: { emailRedirectTo: localSite.origin + path },
+    });
+    expect(auth.signUp).not.toHaveBeenCalled();
+    expect(auth.resetPasswordForEmail).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a resend quota from a successful request', async () => {
+    const gateway = await browserGateway();
+    supabase.client.auth.resend.mockResolvedValueOnce({
+      error: new AuthApiError('Private details', 429, 'over_email_send_rate_limit'),
+    });
+    await expect(gateway.resendConfirmation('student@example.test')).rejects.toMatchObject({ reason: 'rate-limit' });
   });
 
   it('awaits account confirmation and maps sign-in errors', async () => {

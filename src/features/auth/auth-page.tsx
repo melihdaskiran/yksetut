@@ -15,6 +15,8 @@ import { accessError } from '../rooms/access-error';
 import { getRoomsGateway } from '../rooms/rooms-gateway';
 import type { RoomsGateway } from '../rooms/rooms-gateway';
 import { accountPath, readInvite, salonPath } from './auth-navigation';
+import { ConfirmationRequest, useEmailCooldown } from './confirmation-request';
+import { EmailDeliveryError } from './email-delivery';
 import { ProfileFields } from './profile-fields';
 import { readProfileInput } from './profile-model';
 import './auth-page.css';
@@ -95,6 +97,9 @@ export function AuthPage({ mode }: AuthPageProps) {
   const redirected = useRef(false);
   const [gate, setGate] = useState<Gate>({ status: 'checking' });
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
+  const cooldown = useEmailCooldown(signingUp || mode === 'sign-in');
+  const paused = gate.status === 'ready' && (signingUp || mode === 'forgot') && cooldown.seconds > 0;
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -233,16 +238,23 @@ export function AuthPage({ mode }: AuthPageProps) {
     };
   }, [goToSalon, resetting]);
 
+  async function requestConfirmation(email: string, invite: string | null | undefined) {
+    const gateway = gatewayRef.current;
+    if (!gateway || redirected.current) throw new Error('Oturumu kontrol edip tekrar dene.');
+    await gateway.resendConfirmation(email, invite);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const gateway = gatewayRef.current;
-    if (gate.status !== 'ready' || !gateway || busy) return;
+    if (gate.status !== 'ready' || !gateway || busy || paused) return;
     const recovery = gate.recovery;
     if (resetting && (!recovery || recoveryScope.current !== recovery || recoverySubmission.current === recovery)) return;
     const data = new FormData(event.currentTarget);
     const email = String(data.get('email') ?? '').trim();
     const password = String(data.get('password') ?? '');
     setError(null);
+    setUnconfirmedEmail(null);
 
     if (resetting && password !== data.get('passwordAgain')) {
       setError('Şifreler eşleşmiyor.');
@@ -268,10 +280,17 @@ export function AuthPage({ mode }: AuthPageProps) {
           ? await gateway.authenticate(mode, email, password, inviteToken, readProfileInput(data))
           : await gateway.authenticate(mode, email, password, inviteToken);
         if (result === 'signed-in') goToSalon();
-        else setConfirmation({ kind: 'sign-up', email });
+        else {
+          cooldown.pause();
+          setConfirmation({ kind: 'sign-up', email });
+        }
       }
     } catch (error) {
       if (!recovery || recoveryScope.current === recovery) {
+        if (error instanceof EmailDeliveryError) {
+          if (error.reason === 'rate-limit') cooldown.pause();
+          if (error.reason === 'unconfirmed' && mode === 'sign-in') setUnconfirmedEmail(email);
+        }
         setError(accessError(error, 'İşlem tamamlanamadı. Tekrar dene.'));
       }
     } finally {
@@ -282,6 +301,17 @@ export function AuthPage({ mode }: AuthPageProps) {
     }
   }
 
+  const confirmationEmail = confirmation?.kind === 'sign-up' ? confirmation.email : unconfirmedEmail;
+  const resend = confirmationEmail && gate.status === 'ready' && (
+    <ConfirmationRequest
+      key={confirmationEmail}
+      email={confirmationEmail}
+      inviteToken={inviteToken}
+      request={requestConfirmation}
+      cooldown={cooldown}
+      disabled={busy}
+    />
+  );
   const formDisabled = gate.status !== 'ready' || busy;
   const showForm = !confirmation && gate.status !== 'redirecting' && gate.status !== 'failed' &&
     (resetting ? gate.status === 'ready' : true);
@@ -358,7 +388,7 @@ export function AuthPage({ mode }: AuthPageProps) {
             {showForm && (
               <form
                 key={gate.status === 'ready' ? gate.recovery?.revision : undefined}
-                className="auth-form" onSubmit={submit} aria-busy={busy} onChange={() => setError(null)}
+                className="auth-form" onSubmit={submit} aria-busy={busy} onChange={() => { setError(null); setUnconfirmedEmail(null); }}
               >
                 {!resetting && (
                   <label className="auth-field">
@@ -414,9 +444,10 @@ export function AuthPage({ mode }: AuthPageProps) {
                 {mode === 'sign-in' && <Link href={forgot} className="auth-forgot">Şifremi unuttum</Link>}
                 {signingUp && <ProfileFields disabled={formDisabled} />}
                 {error && <p className="auth-error" role="alert">{error}</p>}
-                <Button className="auth-submit" type="submit" disabled={formDisabled}>
-                  {busy ? 'Bekleniyor…' : copy.action} <ArrowRight size={17} aria-hidden="true" />
+                <Button className="auth-submit" type="submit" disabled={formDisabled || paused}>
+                  {busy ? 'Bekleniyor…' : paused ? `Tekrar dene (${cooldown.seconds} sn)` : copy.action} <ArrowRight size={17} aria-hidden="true" />
                 </Button>
+                {resend}
               </form>
             )}
 
@@ -427,7 +458,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                   {confirmation.kind === 'sign-up' ? (
                     <div>
                       <strong>E-postanı onayla</strong>
-                      <p><b>{confirmation.email}</b> adresine gönderilen bağlantıyı aç. Ardından giriş yapabilirsin.</p>
+                      <p><b>{confirmation.email}</b> adresine gelen onay bağlantısını aç. E-posta yoksa spam klasörünü kontrol et. Hesabın zaten onaylıysa giriş yapabilirsin.</p>
                     </div>
                   ) : confirmation.kind === 'forgot' ? (
                     <div>
@@ -441,6 +472,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                     </div>
                   )}
                 </div>
+                {resend}
                 <Button asChild className="auth-submit"><Link href={confirmation.kind === 'reset' ? next : signIn}>
                   {confirmation.kind === 'reset' ? 'Salona geç' : 'Girişe dön'} <ArrowRight size={17} aria-hidden="true" />
                 </Link></Button>
