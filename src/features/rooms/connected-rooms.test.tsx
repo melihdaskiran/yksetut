@@ -23,6 +23,7 @@ const gateway = vi.hoisted(() => ({
   rotateRoomInvite: vi.fn(),
   subscribeRooms: vi.fn(),
   getRound: vi.fn(),
+  getRoundProgress: vi.fn(),
   startRound: vi.fn(),
   getChat: vi.fn(),
   sendMessage: vi.fn(),
@@ -1491,4 +1492,32 @@ it('keeps a seat across view changes but clears it for the next account on the s
   await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
   expect(screen.getByRole('button', { name: 'A3 sandalyesi', pressed: false })).toBeTruthy();
   expect(gateway.joinRoom).not.toHaveBeenCalled();
+});
+
+it('offers a keyboard shortcut to the shared chat only while the server round is on break', async () => {
+  const now = Date.now();
+  database = [{ ...publicRoom, mySeat: 1 }];
+  const active = { round: 1, startedAt: now, serverNow: now, workMinutes: 5, breakMinutes: 1 };
+  gateway.getRound.mockResolvedValue(active);
+  gateway.getChat.mockResolvedValue({ messages: [], blockedUsers: [] });
+  gateway.getRoundProgress.mockResolvedValue({ eligible: false, completed: false, minutes: 0, peers: [] });
+  render(<EtutApp />);
+  const shortcut = { name: 'Mola sohbetine geç' };
+  await screen.findByText('Odaklanma');
+  expect(screen.queryByRole('button', shortcut)).toBeNull();
+  expect(gateway.getChat).not.toHaveBeenCalled();
+
+  gateway.getRound.mockResolvedValue({ ...active, serverNow: now + 310_000 });
+  act(() => sessionUpdate());
+  const jump = await screen.findByRole('button', shortcut);
+  const chat = screen.getByRole('region', { name: 'Mola sohbeti' });
+  expect(document.activeElement).not.toBe(chat);
+  fireEvent.click(jump);
+  expect(document.activeElement).toBe(chat);
+
+  gateway.getRound.mockResolvedValue({ ...active, serverNow: now + 361_000 });
+  act(() => sessionUpdate());
+  await screen.findByText('Tur tamamlandı');
+  expect(screen.queryByRole('button', shortcut)).toBeNull();
+  expect(screen.queryByRole('log', { name: 'Mola mesajları' })).toBeNull();
 });

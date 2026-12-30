@@ -108,6 +108,9 @@ describe('StudyRoom', () => {
 
     const status = screen.getByRole('status');
     const timer = screen.getByRole('timer', { name: 'Kalan süre' });
+    const progress = screen.getByRole<HTMLProgressElement>('progressbar', { name: 'Tur ilerlemesi' });
+    expect(progress.max).toBe(360);
+    expect(progress.value).toBe(0);
     expect(screen.getByText('Masa A3')).toBeTruthy();
     expect(status.textContent).toBe('Başlamaya hazır');
     expect(timer.textContent).toBe('05:00');
@@ -119,6 +122,7 @@ describe('StudyRoom', () => {
       vi.advanceTimersByTime(1_000);
     });
     expect(timer.textContent).toBe('04:59');
+    expect(progress.value).toBe(1);
 
     act(() => {
       vi.setSystemTime(new Date('2026-12-01T12:05:00Z'));
@@ -126,6 +130,7 @@ describe('StudyRoom', () => {
     });
     expect(status.textContent).toBe('Mola');
     expect(timer.textContent).toBe('01:00');
+    expect(progress.value).toBe(300);
 
     act(() => {
       vi.setSystemTime(new Date('2026-12-01T12:06:00Z'));
@@ -133,10 +138,12 @@ describe('StudyRoom', () => {
     });
     expect(status.textContent).toBe('Tur tamamlandı');
     expect(timer.textContent).toBe('00:00');
+    expect(progress.value).toBe(360);
 
     fireEvent.click(screen.getByRole('button', { name: 'Yeni tur başlat' }));
     expect(status.textContent).toBe('Odaklanma');
     expect(screen.getByText('Tur 2')).toBeTruthy();
+    expect(progress.value).toBe(0);
     expect(timer.textContent).toBe('05:00');
 
     fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));

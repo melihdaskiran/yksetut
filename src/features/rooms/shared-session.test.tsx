@@ -702,3 +702,54 @@ it('ignores a stale start denial after changing rooms or unmounting', async () =
   await act(async () => newStart.reject(denial));
   expect(accessLost).not.toHaveBeenCalled();
 });
+
+const sessionReads = ['getRound', 'getChat', 'getPlaylist', 'getRoundProgress'] as const;
+
+it.each(sessionReads)('honors a %s denial even when another refresh is in flight', async method => {
+  const denial = new RoomAccessDeniedError('etut_member_banned', 'Hesabın oda erişimi engellendi.');
+  const accessLost = vi.fn();
+  const active = { ...waiting, round: 1, startedAt: epoch - 310_000 };
+  gateway.getRound.mockResolvedValue(active);
+  const { result, rerender } = renderHook(() => useSharedSession(roomId, accountId, accessLost));
+  await flushRequests();
+  expect(result.current.timer?.phase).toBe('break');
+
+  const first = Promise.withResolvers<never>();
+  const second = Promise.withResolvers<unknown>();
+  gateway[method].mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  await act(async () => { realtime(); realtime(); });
+  const signal = gateway[method].mock.lastCall?.at(-1) as AbortSignal;
+  await act(async () => first.reject(denial));
+  expect(accessLost).toHaveBeenCalledExactlyOnceWith(roomId, denial);
+  expect(signal.aborted).toBe(true);
+
+  const responses = {
+    getRound: active, getChat: { messages: [], blockedUsers: [] },
+    getPlaylist: emptyPlaylist, getRoundProgress: eligible,
+  };
+  await act(async () => second.resolve(responses[method]));
+  rerender();
+  expect(result.current.timer).toBeNull();
+  expect(result.current.chat).toBeNull();
+  expect(result.current.music.playlist).toBeNull();
+  expect(result.current.progress.progress).toBeNull();
+});
+
+it.each(sessionReads)('ignores a %s denial from a prior login to the same room', async method => {
+  const accessLost = vi.fn();
+  const previous = Promise.withResolvers<never>();
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
+  const { result, rerender } = renderHook(
+    ({ signal }) => useSharedSession(roomId, accountId, accessLost, signal),
+    { initialProps: { signal: new AbortController().signal } },
+  );
+  await flushRequests();
+  gateway[method].mockReturnValueOnce(previous.promise);
+  await act(async () => { realtime(); });
+  rerender({ signal: new AbortController().signal });
+  await flushRequests();
+  await act(async () => previous.reject(new RoomAccessDeniedError('etut_room_not_found', 'Odaya erişim sonlandı.')));
+  expect(accessLost).not.toHaveBeenCalled();
+  expect(result.current.timer?.phase).toBe('break');
+  expect(result.current.music.playlist).toBe(emptyPlaylist);
+});

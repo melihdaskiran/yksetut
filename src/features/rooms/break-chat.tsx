@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, Ref } from 'react';
 import { accessError } from './access-error';
 import type { ChatFeed } from './rooms-gateway';
 import './break-chat.css';
 
 type BreakChatProps = {
+  ref?: Ref<HTMLElement>;
   accountId: string;
   open: boolean;
   feed: ChatFeed | null;
@@ -17,7 +18,7 @@ type BreakChatProps = {
 const maxMessageLength = 500;
 const timeFormat = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' });
 
-export function BreakChat({ accountId, open, feed, error, onSend, onReport, onBlock }: BreakChatProps) {
+export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport, onBlock }: BreakChatProps) {
   const titleId = useId();
   const draftId = useId();
   const countId = useId();
@@ -109,7 +110,7 @@ export function BreakChat({ accountId, open, feed, error, onSend, onReport, onBl
   }
 
   return (
-    <section className="break-chat" aria-labelledby={titleId}>
+    <section ref={ref} tabIndex={-1} className="break-chat" aria-labelledby={titleId}>
       <h2 id={titleId}>Mola sohbeti</h2>
       {!open ? (
         <p className="break-chat-muted">Sohbet molada açılır.</p>

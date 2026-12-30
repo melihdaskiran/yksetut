@@ -43,7 +43,8 @@ export function useRoundProgress(
       const progress = await gateway.getRoundProgress(scope.accountId, scope.roomId, round, scope.signal);
       if (request === version.current && isCurrent(scope)) setSnapshot({ key, signal: scope.signal, progress, error: null });
     } catch (error) {
-      if (request !== version.current || !isCurrent(scope) || onAccessLost(scope, error)) return;
+      if (getSessionScope() !== scope || onAccessLost(scope, error)) return;
+      if (request !== version.current || !isCurrent(scope)) return;
       setSnapshot((previous) => ({
         key,
         signal: scope.signal,

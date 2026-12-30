@@ -68,8 +68,8 @@ export function useRoomPlaylist(
       setSnapshot({ scope, playlist: next, receivedAt, serverAtReceipt: next.serverNow + (receivedAt - sentAt) / 2 });
       setReadError(undefined);
     } catch (error) {
-      if (version !== readVersion.current || !isCurrent(scope)) return;
-      if (closeOnDenial(scope, error)) return;
+      if (!isCurrent(scope) || closeOnDenial(scope, error)) return;
+      if (version !== readVersion.current) return;
       setReadError({ scope, message: accessError(error, 'Müzik kuyruğu yüklenemedi.') });
     }
   }, [closeOnDenial, getSessionScope, isCurrent]);

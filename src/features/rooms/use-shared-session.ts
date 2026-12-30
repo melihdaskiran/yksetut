@@ -98,6 +98,7 @@ export function useSharedSession(
     chatVersion.current++;
   }, []);
 
+  // A newer read supersedes data, but only a new session can supersede an access denial.
   const notifyAccessLost = useCallback((scope: RoomSessionScope, error: unknown) => {
     const listener = accessLostListener.current;
     const current = scopeRef.current;
@@ -128,8 +129,8 @@ export function useSharedSession(
       setClock(synchronizeClock(scope, next, sentAt));
       setClockError(undefined);
     } catch (error) {
-      if (version !== clockVersion.current || getSessionScope() !== scope) return;
-      if (notifyAccessLost(scope, error)) return;
+      if (getSessionScope() !== scope || notifyAccessLost(scope, error)) return;
+      if (version !== clockVersion.current) return;
       setClockError({
         roomId: scope.roomId, accountId: scope.accountId, signal: scope.signal,
         message: errorMessage(error, "Ortak sayaç yüklenemedi."),
@@ -149,8 +150,8 @@ export function useSharedSession(
         setChat({ roomId: scope.roomId, accountId: scope.accountId, signal: scope.signal, round: breakRound, feed, error: null });
       }
     } catch (error) {
-      if (version !== chatVersion.current || getSessionScope() !== scope) return;
-      if (notifyAccessLost(scope, error)) return;
+      if (getSessionScope() !== scope || notifyAccessLost(scope, error)) return;
+      if (version !== chatVersion.current) return;
       setChat((previous) => ({
         roomId: scope.roomId,
         accountId: scope.accountId,
