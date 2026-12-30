@@ -1467,3 +1467,28 @@ it('removes the summary and goal draft after confirmed access denial without an 
   fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
   expect((await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Günlük hedef (dk)' })).value).toBe('60');
 });
+
+it('offers the first available desk and still lets a student inspect a full room', async () => {
+  database = [
+    { ...publicRoom, id: 'full', name: 'Dolu etüt', participants: 5, occupiedSeats: [1, 2, 3, 4, 5] },
+    publicRoom,
+  ];
+  render(<EtutApp />);
+  await screen.findByRole('button', { name: 'B2 sandalyesine otur' });
+  fireEvent.click(screen.getByRole('button', { name: /Dolu etüt/ }));
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Oda dolu' }).disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: /sandalyesine otur/ })).toBeNull();
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+});
+
+it('keeps a seat across view changes but clears it for the next account on the same device', async () => {
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: /Matematik etüdü, A3 sandalyesi/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Liste' }));
+  expect(screen.getByRole('button', { name: 'A3 sandalyesi', pressed: true })).toBeTruthy();
+
+  act(() => authUpdate({ id: 'second-student', email: 'second@example.test' }));
+  await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
+  expect(screen.getByRole('button', { name: 'A3 sandalyesi', pressed: false })).toBeTruthy();
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+});

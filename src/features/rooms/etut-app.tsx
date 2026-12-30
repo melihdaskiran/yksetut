@@ -22,11 +22,9 @@ import {
   Trophy,
   UsersRound,
 } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -38,6 +36,7 @@ import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
 import { CreateRoomForm } from "./room-form";
 import { ProgressView } from "./progress-view";
+import { SeatTicket } from "./seat-ticket";
 import { StudyRoom } from "./study-room";
 import { errorMessage, useRoomDirectory } from "./use-room-directory";
 
@@ -185,10 +184,7 @@ function RoomPagination({ label, navigation }: { label: string; navigation: Room
 
 export default function EtutApp() {
   const [demoRooms, setDemoRooms] = useState<Room[]>(() => initialRooms.filter((room) => room.visibility === "public"));
-  const [selection, setSelection] = useState<SeatSelection | null>(() => {
-    const room = initialRooms.find((candidate) => candidate.visibility === "public");
-    return room ? { roomId: room.id, seat: getSeat(room) } : null;
-  });
+  const [selection, setSelection] = useState<(SeatSelection & { revision: number }) | null>(null);
   const [session, setSession] = useState<SeatSelection | null>(null);
   const [createAccountRevision, setCreateAccountRevision] = useState<number | null>(null);
   const [progressAccountRevision, setProgressAccountRevision] = useState<number | null>(null);
@@ -227,8 +223,11 @@ export default function EtutApp() {
   const publicPages = directory.configured && (publicNavigation.hasPrevious || publicNavigation.hasNext);
   const privatePages = directory.configured && (privateNavigation.hasPrevious || privateNavigation.hasNext);
   const openSeats = publicRooms.reduce((total, room) => total + room.capacity - room.participants, 0);
-  const selectedRoom = publicRooms.find((room) => room.id === selection?.roomId) ?? publicRooms[0];
-  const selectedSeat = selectedRoom ? currentSeat(selectedRoom, selection) : null;
+  const choice = selection?.revision === directory.accountRevision ? selection : null;
+  const selectedRoom = publicRooms.find((room) => room.id === choice?.roomId)
+    ?? publicRooms.find((room) => room.participants < room.capacity)
+    ?? publicRooms[0];
+  const selectedSeat = selectedRoom ? currentSeat(selectedRoom, choice) : null;
   const activeRoom = directory.activeRoom;
   const joinedRoom = directory.configured ? activeRoom : demoRooms.find((room) => room.id === session?.roomId);
   const joinedSeat = directory.configured ? activeRoom?.mySeat : session?.seat;
@@ -257,7 +256,7 @@ export default function EtutApp() {
   }
 
   function selectRoom(room: Room, seat = getSeat(room)) {
-    setSelection({ roomId: room.id, seat });
+    setSelection({ revision: directory.accountRevision, roomId: room.id, seat });
   }
 
   function createRoom(input: RoomInput) {
@@ -275,7 +274,7 @@ export default function EtutApp() {
     };
     setDemoRooms((current) => [...current, room]);
     const next = { roomId: room.id, seat: 1 };
-    if (room.visibility === "public") setSelection(next);
+    if (room.visibility === "public") selectRoom(room, next.seat);
     setSession(next);
   }
 
@@ -478,15 +477,12 @@ export default function EtutApp() {
       ) : (
         <main className="etut-main">
           <header className="etut-heading">
-            <div>
-              <h1>Etüt salonu<span aria-hidden="true">.</span></h1>
-              <p>Bir sandalye seç ve etüde katıl.</p>
-            </div>
+            <h1>Etüt salonu<span aria-hidden="true">.</span></h1>
             {hasRoomData && (
               <div className="etut-overview">
                 {publicPages && <span className="etut-overview-scope">Bu sayfada</span>}
-                <Badge variant="outline" className="etut-overview-metric"><span className="etut-status-dot" aria-hidden="true" /> <strong>{publicRooms.length}</strong> açık oda</Badge>
-                <Badge variant="outline" className="etut-overview-metric"><Armchair size={15} aria-hidden="true" /> <strong>{openSeats}</strong> boş sandalye</Badge>
+                <span className="etut-overview-metric"><span className="etut-status-dot" aria-hidden="true" /> <strong>{publicRooms.length}</strong> açık oda</span>
+                <span className="etut-overview-metric"><Armchair size={15} aria-hidden="true" /> <strong>{openSeats}</strong> boş sandalye</span>
               </div>
             )}
           </header>
@@ -508,6 +504,7 @@ export default function EtutApp() {
                     <Compass size={20} />
                   </div>
                   <div className="etut-floor">
+                    <div className="etut-shelves" aria-hidden="true"><i /><i /></div>
                     <div className="etut-aisle" aria-hidden="true"><span /></div>
                     {publicRooms.length === 0 && (
                       <p className="etut-empty" role="status">
@@ -545,7 +542,7 @@ export default function EtutApp() {
                     >
                       <span className="etut-room-row-label">{getDeskLabel(index)}</span>
                       <span className="etut-room-row-name"><strong>{room.name}</strong><small>{room.subject} · {phaseLabels[room.status]}</small></span>
-                      <span className="etut-room-row-capacity"><UsersRound size={15} aria-hidden="true" /> {room.participants}/{room.capacity}</span>
+                      <span className="etut-room-row-capacity">{room.participants === room.capacity ? "Dolu" : `${room.capacity - room.participants} boş`}</span>
                       <ChevronRight size={16} aria-hidden="true" />
                     </button>
                   ))}
@@ -565,18 +562,16 @@ export default function EtutApp() {
             </Card>
 
             {selectedRoom && <aside className="etut-selection" aria-label="Seçilen oda">
-              <AnimatePresence mode="wait" initial={false}>
-                <RoomDetails
-                  key={selectedRoom.id}
-                  room={selectedRoom}
-                  deskLabel={selectedDesk >= 0 ? getDeskLabel(selectedDesk) : null}
-                  seat={selectedSeat}
-                  showSeatPicker={view === "list"}
-                  pending={pending}
-                  onSelectSeat={(seat) => selectRoom(selectedRoom, seat)}
-                  onJoin={() => enterRoom(selectedRoom, selectedSeat)}
-                />
-              </AnimatePresence>
+              <RoomDetails
+                key={directory.accountRevision}
+                room={selectedRoom}
+                deskLabel={selectedDesk >= 0 ? getDeskLabel(selectedDesk) : null}
+                seat={selectedSeat}
+                showSeatPicker={view === "list"}
+                pending={pending}
+                onSelectSeat={(seat) => selectRoom(selectedRoom, seat)}
+                onJoin={() => enterRoom(selectedRoom, selectedSeat)}
+              />
             </aside>}
           </section>
 
@@ -623,73 +618,66 @@ type RoomDetailsProps = {
 };
 
 function RoomDetails({ room, deskLabel, seat, showSeatPicker, pending, onSelectSeat, onJoin }: RoomDetailsProps) {
-  const reduceMotion = useReducedMotion();
   return (
-    <motion.div
-      initial={reduceMotion ? false : { opacity: 0, y: 5 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
-      transition={{ duration: 0.15 }}
-    >
-      <Card className="etut-room-detail">
-        <div className="etut-detail-topline">
-          {deskLabel ? (
-            <span>MASA {deskLabel}</span>
-          ) : (
-            <span><LockKeyhole size={13} aria-hidden="true" /> ÖZEL ODA</span>
-          )}
-          <Badge variant="outline" data-phase={room.status} className="etut-phase"><i aria-hidden="true" /> {phaseLabels[room.status]}</Badge>
-        </div>
-        <div className="etut-detail-heading" aria-live="polite">
-          <h2>{room.name}</h2>
-          <p>{room.subject}</p>
-        </div>
-
-        <div className="etut-capacity">
-          <div className="etut-capacity-label">
-            <span><UsersRound size={16} aria-hidden="true" /> Katılımcılar</span>
-            <strong>{room.participants} / {room.capacity}</strong>
-          </div>
-          <progress max={room.capacity} value={room.participants} aria-label="Oda doluluğu" />
-        </div>
-
-        <dl className="etut-room-rhythm">
-          <div><dt><Clock3 size={15} aria-hidden="true" /> Çalışma</dt><dd>{room.workMinutes} dk</dd></div>
-          <div><dt><Coffee size={15} aria-hidden="true" /> Mola</dt><dd>{room.breakMinutes} dk</dd></div>
-        </dl>
-
-        {showSeatPicker && deskLabel && seat !== null && (
-          <div className="etut-list-seat-picker" aria-label="Boş sandalyeler" role="group">
-            {openSeatsFor(room).map((chairNumber) => {
-              const label = `${deskLabel}${chairNumber}`;
-              return (
-                <button
-                  key={chairNumber}
-                  type="button"
-                  aria-pressed={seat === chairNumber}
-                  aria-label={`${label} sandalyesi`}
-                  onClick={() => onSelectSeat(chairNumber)}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+    <Card className="etut-room-detail">
+      <SeatTicket label={seat === null ? "—" : `${deskLabel ?? ""}${seat}`} />
+      <div className="etut-detail-topline">
+        {deskLabel ? (
+          <span>MASA {deskLabel}</span>
+        ) : (
+          <span><LockKeyhole size={13} aria-hidden="true" /> ÖZEL ODA</span>
         )}
+        <span data-phase={room.status} className="etut-phase"><i aria-hidden="true" /> {phaseLabels[room.status]}</span>
+      </div>
+      <div className="etut-detail-heading" aria-live="polite">
+        <h2>{room.name}</h2>
+        <p>{room.subject}</p>
+      </div>
 
-        <Button
-          type="button"
-          className="etut-join"
-          disabled={pending || seat === null}
-          onClick={onJoin}
-        >
-          <span>
-            {seat === null ? "Oda dolu" : deskLabel ? `${deskLabel}${seat} sandalyesine otur` : "Odaya gir"}
-          </span>
-          <ArrowRight size={18} aria-hidden="true" />
-        </Button>
-      </Card>
-    </motion.div>
+      <div className="etut-capacity">
+        <div className="etut-capacity-label">
+          <span><UsersRound size={16} aria-hidden="true" /> Katılımcılar</span>
+          <strong>{room.participants} / {room.capacity}</strong>
+        </div>
+        <progress max={room.capacity} value={room.participants} aria-label="Oda doluluğu" />
+      </div>
+
+      <dl className="etut-room-rhythm">
+        <div><dt><Clock3 size={15} aria-hidden="true" /> Çalışma</dt><dd>{room.workMinutes} dk</dd></div>
+        <div><dt><Coffee size={15} aria-hidden="true" /> Mola</dt><dd>{room.breakMinutes} dk</dd></div>
+      </dl>
+
+      {showSeatPicker && deskLabel && seat !== null && (
+        <div className="etut-list-seat-picker" aria-label="Boş sandalyeler" role="group">
+          {openSeatsFor(room).map((chairNumber) => {
+            const label = `${deskLabel}${chairNumber}`;
+            return (
+              <button
+                key={chairNumber}
+                type="button"
+                aria-pressed={seat === chairNumber}
+                aria-label={`${label} sandalyesi`}
+                onClick={() => onSelectSeat(chairNumber)}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <Button
+        type="button"
+        className="etut-join"
+        disabled={pending || seat === null}
+        onClick={onJoin}
+      >
+        <span>
+          {seat === null ? "Oda dolu" : deskLabel ? `${deskLabel}${seat} sandalyesine otur` : "Odaya gir"}
+        </span>
+        <ArrowRight size={18} aria-hidden="true" />
+      </Button>
+    </Card>
   );
 }
 
@@ -721,7 +709,7 @@ function Desk({ room, label, selected, seat, onSelect }: DeskProps) {
           aria-label={`${room.name}, ${chairLabel} sandalyesi`}
           onClick={() => onSelect(room, number)}
         >
-          <span aria-hidden="true">{seat === number ? <Check size={13} /> : <Plus size={13} />}</span>
+          <span aria-hidden="true">{number}</span>
         </button>
       );
     });
@@ -733,7 +721,7 @@ function Desk({ room, label, selected, seat, onSelect }: DeskProps) {
       <button type="button" className="etut-table" aria-pressed={selected} onClick={() => onSelect(room)}>
         <span className="etut-table-label" aria-hidden="true">{label}</span>
         <strong>{room.name}</strong>
-        <small>{room.participants}/{room.capacity} kişi</small>
+        <small>{room.participants}/{room.capacity} kişi · {room.participants === room.capacity ? "Dolu" : `${room.capacity - room.participants} boş`}</small>
       </button>
       <div className="etut-seat-row etut-seat-row-bottom">{renderSeats(seats.slice(split))}</div>
     </div>

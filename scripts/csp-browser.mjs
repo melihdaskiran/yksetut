@@ -174,7 +174,19 @@ async function checkBrowser(browser, origin, fixture) {
     return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<title>Yerel test oynatıcısı</title>' });
   });
   await signIn(page, origin, learner.password);
+  // Exercise both paths with the enforced script policy, including the lazy GSAP chunk.
+  await page.getByRole('button', { name: /, A2 sandalyesi$/ }).press('Enter');
+  await page.getByRole('button', { name: 'A2 sandalyesine otur' }).waitFor();
+  assert.equal(await page.locator('.etut-ticket strong').getAttribute('style'), null);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'A2 sandalyesi', exact: true, pressed: true }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.getByRole('button', { name: 'A1 sandalyesi', exact: true }).press('Space');
+  await page.locator('.etut-ticket strong[style*="transform"]').waitFor();
   await page.getByRole('button', { name: 'A1 sandalyesine otur' }).click();
+  await page.setViewportSize({ width: 1366, height: 920 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.getByRole('heading', { name: roomName, level: 1 }).waitFor();
   await page.getByRole('region', { name: 'Masa düzeni' }).waitFor();
   const openPlayer = page.getByRole('button', { name: 'YouTube oynatıcısını aç' });
