@@ -1,10 +1,10 @@
-import { LegacyInviteRedirect } from '../features/auth/legacy-invite-redirect';
+import { AuthLinkRedirect } from '../features/auth/auth-link-redirect';
 import LandingPage from '../features/landing/landing-page';
 
 export default function HomePage() {
   return (
     <>
-      <LegacyInviteRedirect />
+      <AuthLinkRedirect home />
       <LandingPage />
     </>
   );

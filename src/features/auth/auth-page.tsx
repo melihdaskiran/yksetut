@@ -7,16 +7,18 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, ArrowRight, Eye, EyeOff, Layers3, MailCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Eye, EyeOff, Layers3, MailCheck, MailWarning, Compass } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { flushSync } from 'react-dom';
+import { themeStyle, useEtutTheme } from '../theme';
 import { accessError } from '../rooms/access-error';
 import { getRoomsGateway } from '../rooms/rooms-gateway';
 import type { RoomsGateway } from '../rooms/rooms-gateway';
 import { accountPath, readInvite, salonPath } from './auth-navigation';
 import { ConfirmationRequest, useEmailCooldown } from './confirmation-request';
 import { EmailDeliveryError } from './email-delivery';
+import { FloorPlan } from './floor-plan';
 import { ProfileFields } from './profile-fields';
 import { readProfileInput } from './profile-model';
 import './auth-page.css';
@@ -34,12 +36,12 @@ type Confirmation = { kind: 'sign-up'; email: string } | { kind: 'forgot' } | { 
 const content: Record<AuthMode, { heading: string; description: string; action: string }> = {
   'sign-in': {
     heading: 'Giriş yap',
-    description: 'Çalışma odalarına ve günlük hedeflerine dön.',
+    description: '',
     action: 'Giriş yap',
   },
   'sign-up': {
     heading: 'Hesap oluştur',
-    description: 'Etüt odalarına katıl ve çalışma süreni takip et.',
+    description: 'Kayıttan sonra e-postana gelen bağlantıyla hesabını onayla.',
     action: 'Hesap oluştur',
   },
   forgot: {
@@ -54,29 +56,12 @@ const content: Record<AuthMode, { heading: string; description: string; action: 
   },
 };
 
-function FloorPlan() {
-  return (
-    <div className="auth-art" aria-hidden="true">
-      <div className="auth-floor">
-        {Array.from({ length: 6 }, (_, index) => (
-          <div className={index === 3 ? 'auth-desk auth-desk-active' : 'auth-desk'} key={index}>
-            <span className="auth-desk-table" />
-            <span className="auth-desk-seat" />
-            <span className="auth-desk-seat" />
-            <span className="auth-desk-seat" />
-            <span className="auth-desk-seat" />
-          </div>
-        ))}
-        <span className="auth-floor-center" />
-      </div>
-    </div>
-  );
-}
-
 export function AuthPage({ mode }: AuthPageProps) {
   const router = useRouter();
   const search = useSearchParams();
   const inviteToken = readInvite(search.toString());
+  const theme = useEtutTheme();
+  const invalidLink = mode === 'sign-in' && search.get('onay') === 'gecersiz';
   const next = salonPath(inviteToken);
   const signIn = accountPath('/giris', inviteToken);
   const signUp = accountPath('/uye-ol', inviteToken);
@@ -317,7 +302,7 @@ export function AuthPage({ mode }: AuthPageProps) {
     (resetting ? gate.status === 'ready' : true);
 
   return (
-    <div className="auth-shell">
+    <div className="auth-shell" style={themeStyle(theme)}>
       <header className="auth-header">
         <Link href={next} className="auth-brand" aria-label="ETÜT salonu">
           <span className="auth-brand-mark" aria-hidden="true"><Layers3 size={21} /></span>
@@ -328,16 +313,26 @@ export function AuthPage({ mode }: AuthPageProps) {
 
       <main className="auth-layout">
         <div className="auth-studio" aria-hidden="true">
-          <Image src="/etut-desk.webp" alt="" fill sizes="(max-width: 780px) 1px, 55vw" />
+          <Image src="/etut-desk.webp" alt="" fill sizes="(max-width: 780px) 1px, (max-width: 1200px) 52vw, 590px" />
           <FloorPlan />
-          <div className="auth-studio-brand">Gece<br />Haritası<span>.</span></div>
+          <div className="auth-studio-brand"><Compass size={19} /> Gece Haritası</div>
         </div>
         <Card className="auth-panel" role="region" aria-labelledby={headingId}>
           <div className="auth-panel-inner">
             <div className="auth-heading">
               <h1 id={headingId}>{copy.heading}</h1>
-              {!confirmation && <p>{copy.description}</p>}
+              {!confirmation && copy.description && <p>{copy.description}</p>}
             </div>
+
+            {invalidLink && gate.status === 'ready' && !unconfirmedEmail && (
+              <div className="auth-link-help" role="status">
+                <MailWarning size={21} aria-hidden="true" />
+                <div>
+                  <strong>Onay bağlantısı geçersiz</strong>
+                  <p>Bağlantı kullanılmış veya süresi dolmuş olabilir. Giriş yapmayı dene. Hesabın hâlâ onay bekliyorsa yeni bağlantı isteyebilirsin.</p>
+                </div>
+              </div>
+            )}
 
             {gate.status === 'checking' && (
               <p className="auth-notice" role="status">{resetting ? 'Yenileme bağlantısı doğrulanıyor…' : 'Oturum kontrol ediliyor…'}</p>

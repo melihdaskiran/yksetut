@@ -166,6 +166,25 @@ async function checkSignup(browser, app, gateway, mailbox, provider) {
     assert.equal(user.user_metadata?.etut_profile, undefined, 'Confirmation removes the temporary Auth profile metadata.');
     assert.ok(profile?.username === username && profile.age === 18 && profile.noticeVersion, 'The salon loads the confirmed account profile.');
     await page.getByRole('button', { name: 'Çıkış yap', exact: true }).waitFor();
+    // Reopening an already used email in a different browser must not sign it in.
+    const other = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    other.setDefaultTimeout(12_000);
+    try {
+      const requests = [];
+      other.on('request', request => {
+        if (request.method() === 'POST') requests.push(new URL(request.url()).pathname);
+      });
+      checkCsp(await other.goto(link));
+      await other.getByRole('status').getByText('Onay bağlantısı geçersiz', { exact: true }).waitFor();
+      assert.ok(other.url() === app + '/giris' + inviteQuery + '&onay=gecersiz', 'Only the invite and fixed notice survive a reused link.');
+      assert.equal(await other.getByRole('link', { name: 'Üye ol' }).getAttribute('href'), '/uye-ol' + inviteQuery);
+      assert.ok(await other.getByLabel('E-posta', { exact: true }).isEnabled());
+      assert.equal(await other.getByRole('button', { name: /Onay e-postasını tekrar iste/ }).count(), 0);
+      assert.equal(requests.length, 0, 'A failed confirmation never automatically sends mail or accesses room data.');
+      console.log('Reused signup link verified in an isolated browser under enforced CSP.');
+    } finally {
+      await other.close();
+    }
     await checkFreshSignIn(page, app, gateway);
     console.log('Fresh password sign-in verified after a simulated session lookup outage.');
   } finally {

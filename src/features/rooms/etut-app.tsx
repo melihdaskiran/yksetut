@@ -24,7 +24,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import type { CSSProperties } from "react";
+import { themes, themeStyle, useEtutTheme, writeTheme } from "../theme";
+import type { Theme } from "../theme";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -42,59 +43,17 @@ import { errorMessage, useRoomDirectory } from "./use-room-directory";
 
 import "./etut-app.css";
 
-const themes = [
-  { id: "indigo", label: "Çivit ve Limon", background: "#100f29", accent: "#e8fd57" },
-  { id: "north", label: "Kuzey Işıkları", background: "#091921", accent: "#51f3c4" },
-  { id: "red", label: "Kızıl Gece", background: "#210e1a", accent: "#ff7661" },
-  { id: "forest", label: "Orman ve Bakır", background: "#101d17", accent: "#f09b62" },
-  { id: "ink", label: "Mürekkep ve Buz", background: "#0e1827", accent: "#76ddf3" },
-  { id: "plum", label: "Erik ve Pembe", background: "#1b0d2b", accent: "#f571c8" },
-] as const;
-
 const phaseLabels: Record<Room["status"], string> = {
   waiting: "Başlamak üzere",
   focus: "Çalışıyor",
   break: "Molada",
 };
 
-type Theme = (typeof themes)[number];
 type SeatSelection = { roomId: string; seat: number | null };
 type RoomPageNavigation = ReturnType<typeof useRoomDirectory>["pagination"]["public"];
 type RoomAction = { revision: number } & ({ status: "pending" } | { status: "error"; message: string });
-const themeKey = "etut-theme";
-const themeChange = "etut-theme-change";
 const narrowViewport = "(max-width: 680px)";
 const inviteChange = "etut-invite-change";
-let unsavedTheme: Theme | undefined;
-
-function readTheme(): Theme {
-  if (unsavedTheme) return unsavedTheme;
-  try {
-    return themes.find((choice) => choice.id === localStorage.getItem(themeKey)) ?? themes[0];
-  } catch {
-    return themes[0];
-  }
-}
-
-function writeTheme(theme: Theme) {
-  try {
-    localStorage.setItem(themeKey, theme.id);
-    unsavedTheme = undefined;
-  } catch {
-    unsavedTheme = theme;
-  }
-  window.dispatchEvent(new Event(themeChange));
-}
-
-function subscribeToTheme(listener: () => void) {
-  window.addEventListener(themeChange, listener);
-  window.addEventListener("storage", listener);
-  return () => {
-    window.removeEventListener(themeChange, listener);
-    window.removeEventListener("storage", listener);
-  };
-}
-
 function subscribeToViewport(listener: () => void) {
   const media = window.matchMedia(narrowViewport);
   media.addEventListener("change", listener);
@@ -193,7 +152,7 @@ export default function EtutApp() {
   const [showThemes, setShowThemes] = useState(false);
   const [manualView, setManualView] = useState<"map" | "list" | null>(null);
   const nextRoomIndex = useRef(1);
-  const theme = useSyncExternalStore(subscribeToTheme, readTheme, () => themes[0]);
+  const theme = useEtutTheme();
   const isCompact = useSyncExternalStore(subscribeToViewport, () => window.matchMedia(narrowViewport).matches, () => false);
   const inviteToken = useSyncExternalStore(subscribeToInvite, readInviteToken, () => null);
   const directory = useRoomDirectory(inviteToken);
@@ -245,10 +204,6 @@ export default function EtutApp() {
   const visibleProgressAccount = salonAvailable && progressAccountRevision === directory.accountRevision && !joinedRoom
     ? directory.account?.id : undefined;
   const canCreate = salonAvailable && !joinedRoom && !visibleProgressAccount && (!directory.configured || Boolean(directory.account));
-  const themeStyle = {
-    "--et-tone": theme.background,
-    "--et-accent": theme.accent,
-  } as CSSProperties;
 
   function selectTheme(choice: Theme) {
     writeTheme(choice);
@@ -331,7 +286,7 @@ export default function EtutApp() {
   }
 
   return (
-    <div className="etut-shell" style={themeStyle}>
+    <div className="etut-shell" style={themeStyle(theme)}>
       <header className="etut-topbar">
         <div className="etut-top-inner">
           <Link className="etut-brand" href="/" aria-label="ETÜT ana sayfa">

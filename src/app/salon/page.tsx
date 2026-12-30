@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { AuthLinkRedirect } from '../../features/auth/auth-link-redirect';
 import EtutApp from '../../features/rooms/etut-app';
 
 export const metadata: Metadata = {
@@ -7,5 +8,10 @@ export const metadata: Metadata = {
 };
 
 export default function SalonPage() {
-  return <EtutApp />;
+  return (
+    <>
+      <AuthLinkRedirect />
+      <EtutApp />
+    </>
+  );
 }

@@ -27,3 +27,13 @@ export function legacySalonPath(query: string, hash: string) {
   const signup = callback.get("type") === "signup" && callback.has("access_token");
   return invite || signup ? salonPath(invite) + (signup ? hash : "") : null;
 }
+
+// Callback parameters are untrusted. Only carry a validated invite and a fixed
+// display hint to login. A fresh password check still gates confirmation resend.
+export function failedConfirmationPath(query: string, hash: string) {
+  const failed = [new URLSearchParams(query), new URLSearchParams(hash.slice(1))]
+    .some(params => params.get("error") === "access_denied" || params.get("error_code") === "otp_expired");
+  if (!failed) return null;
+  const invite = readInvite(query);
+  return accountPath("/giris", invite) + (invite ? "&" : "?") + "onay=gecersiz";
+}

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { accountPath, legacySalonPath, readInvite, salonPath } from './auth-navigation';
+import { accountPath, failedConfirmationPath, legacySalonPath, readInvite, salonPath } from './auth-navigation';
 
 const invite = 'a0'.repeat(24);
 
@@ -22,4 +22,18 @@ it('drops malformed invites and leaves ordinary home page visits alone', () => {
   expect(accountPath('/giris', 'a')).toBe('/giris');
   expect(legacySalonPath('?davet=invalid', '#odalar')).toBeNull();
   expect(legacySalonPath('', '#type=signup')).toBeNull();
+});
+
+it('rebuilds failed confirmation redirects using only a validated invitation', () => {
+  const hash = '#error=access_denied&error_code=otp_expired&error_description=private&access_token=discard';
+  expect(failedConfirmationPath(`?davet=${invite}&email=discard&next=//other.test`, hash))
+    .toBe(`/giris?davet=${invite}&onay=gecersiz`);
+  expect(failedConfirmationPath('?davet=bad&error_code=otp_expired', '')).toBe('/giris?onay=gecersiz');
+  expect(failedConfirmationPath('', '#error=access_denied')).toBe('/giris?onay=gecersiz');
+});
+
+it('ignores ordinary navigation, successful callbacks and unrelated query hints', () => {
+  expect(failedConfirmationPath('?error_description=otp_expired', '#odalar')).toBeNull();
+  expect(failedConfirmationPath(`?davet=${invite}`, '#type=signup&access_token=test')).toBeNull();
+  expect(failedConfirmationPath('?error=other', '')).toBeNull();
 });

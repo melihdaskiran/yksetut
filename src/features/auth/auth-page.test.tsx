@@ -91,6 +91,39 @@ describe('AuthPage', () => {
     expect(unsubscribeAccount).toHaveBeenCalledOnce();
   });
 
+  it('treats the failed confirmation hint only as guidance and requires password verification before resend', async () => {
+    const { gateway } = makeGateway();
+    mocks.query = 'onay=gecersiz&email=private@example.test&error_description=private&davet=' + invite;
+    gateway.authenticate.mockRejectedValueOnce(new EmailDeliveryError('unconfirmed'));
+    render(<AuthPage mode="sign-in" />);
+    await screen.findByText('Onay bağlantısı geçersiz');
+    const email = screen.getByRole<HTMLInputElement>('textbox', { name: 'E-posta' });
+    expect(email.value).toBe('');
+    expect(screen.queryByText(/private/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Onay e-postasını tekrar iste/ })).toBeNull();
+    expect(gateway.authenticate).not.toHaveBeenCalled();
+    expect(gateway.resendConfirmation).not.toHaveBeenCalled();
+    fireEvent.change(email, { target: { value: account.email } });
+    fireEvent.change(screen.getByLabelText('Şifre'), { target: { value: 'gece-odasi' } });
+    fireEvent.submit(email.form!);
+    const resend = await screen.findByRole('button', { name: /Onay e-postasını tekrar iste/ });
+    expect(screen.queryByText('Onay bağlantısı geçersiz')).toBeNull();
+    await act(async () => { fireEvent.click(resend); });
+    expect(gateway.resendConfirmation).toHaveBeenCalledExactlyOnceWith(account.email, invite);
+  });
+
+  it('keeps the selected salon theme on the account screen', async () => {
+    makeGateway();
+    localStorage.setItem('etut-theme', 'north');
+    try {
+      const { container } = render(<AuthPage mode="sign-up" />);
+      await waitFor(() => expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'E-posta' }).disabled).toBe(false));
+      expect(container.querySelector<HTMLElement>('.auth-shell')?.style.getPropertyValue('--et-accent')).toBe('#51f3c4');
+    } finally {
+      localStorage.removeItem('etut-theme');
+    }
+  });
+
   it('shows a helpful unavailable state without sending credentials', async () => {
     mocks.getGateway.mockReturnValue(null);
     render(<AuthPage mode="sign-in" />);
