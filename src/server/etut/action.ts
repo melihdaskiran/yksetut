@@ -221,6 +221,14 @@ export async function runAction(request: Request, segment: string): Promise<Resp
       if (!('currentLevel' in auth.data) || auth.data.currentLevel !== 'aal2') {
         return reply(null, 'etut_admin_mfa_required', 403);
       }
+      // An AAL2 token can outlive a removed factor. The SDK's assurance
+      // result does not expose which verified factors are still enrolled.
+      const { data, error } = await db.auth.getUser(token);
+      if (error) return authFailure(error);
+      if (!data?.user) return reply(null, 'etut_auth_required', 401);
+      if (!data.user.factors?.some(factor => factor.factor_type === 'totp' && factor.status === 'verified')) {
+        return reply(null, 'etut_admin_mfa_required', 403);
+      }
     }
 
     const args = parsed.data as ActionArguments;

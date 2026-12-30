@@ -145,7 +145,9 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://etut.example.supabase.co');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'sb_publishable_test');
-  db.auth.getUser.mockResolvedValue({ data: { user: { id: viewerId } }, error: null });
+  db.auth.getUser.mockResolvedValue({
+    data: { user: { id: viewerId, factors: [{ factor_type: 'totp', status: 'verified' }] } }, error: null,
+  });
   db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({ data: { currentLevel: 'aal1' }, error: null });
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -761,6 +763,37 @@ it('rejects single-factor admin sessions before running a privileged RPC', async
   expect(response.status).toBe(403);
   expect(await response.json()).toEqual({ data: null, error: { message: 'etut_admin_mfa_required' } });
   expect(db.auth.mfa.getAuthenticatorAssuranceLevel).toHaveBeenCalledWith('header.payload.signature');
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
+});
+
+it.each([
+  { factors: undefined },
+  { factors: [] },
+  { factors: [{ factor_type: 'totp', status: 'unverified' }, { factor_type: 'phone', status: 'verified' }] },
+])('denies an AAL2 admin without a currently verified TOTP factor ($factors)', async ({ factors }) => {
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2', nextLevel: 'aal2' }, error: null });
+  db.auth.getUser.mockResolvedValueOnce({ data: { user: { id: viewerId, factors } }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null });
+  const action = 'admin-set-ban';
+  const input = { p_user_id: otherOwnerId, p_banned: true };
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_admin_mfa_required' } });
+  expect(db.auth.getUser).toHaveBeenCalledExactlyOnceWith('header.payload.signature');
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
+});
+
+it.each([
+  { error: null, status: 401 },
+  { error: new Error('Private Auth details'), status: 503 },
+])('stops before the privileged RPC if current enrollment cannot be verified ($status)', async ({ error, status }) => {
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.auth.getUser.mockResolvedValueOnce({ data: { user: null }, error });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null });
+  const response = await runAction(request(), 'admin-summary');
+  expect(response.status).toBe(status);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.text()).not.toContain('Private Auth details');
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_is_admin');
 });
 

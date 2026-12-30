@@ -13,6 +13,7 @@ const migrationNames = [
 ];
 const accessMigration = '20261203000400_etut_room_access.sql';
 const adminMfaMigration = '20261207000100_etut_admin_mfa.sql';
+const adminMfaCheck = readFileSync(new URL('../checks/admin-mfa.sql', import.meta.url), 'utf8');
 const signupMetadataMigration = '20261212000200_etut_signup_metadata_cleanup.sql';
 const users = Array.from({ length: 7 }, (_, index) => '00000000-0000-4000-8000-00000000000' + (index + 1));
 const noticeVersion = '2026-12-03';
@@ -105,6 +106,7 @@ try {
   `);
   await register(0);
   await db.exec('reset role');
+  assert.deepEqual((await db.query(adminMfaCheck)).rows, [{ admin_mfa_matches_release: false }]);
   for (const file of migrationNames) {
     await db.exec(readFileSync(new URL('../migrations/' + file, import.meta.url), 'utf8'));
   }
@@ -116,7 +118,9 @@ try {
   await db.query('insert into public.etut_admins(user_id) values ($1)', [users[0]]);
   await db.exec(readFileSync(new URL('../migrations/' + accessMigration, import.meta.url), 'utf8'));
   await db.query("insert into auth.mfa_factors(user_id, factor_type, status) values ($1, 'totp', 'verified'), ($1, 'phone', 'verified')", [users[0]]);
+  assert.deepEqual((await db.query(adminMfaCheck)).rows, [{ admin_mfa_matches_release: false }]);
   await db.exec(readFileSync(new URL('../migrations/' + adminMfaMigration, import.meta.url), 'utf8'));
+  assert.deepEqual((await db.query(adminMfaCheck)).rows, [{ admin_mfa_matches_release: true }]);
 
   assert.deepEqual(
     (await db.query("select relrowsecurity from pg_class where oid = 'public.etut_profiles'::regclass")).rows,
