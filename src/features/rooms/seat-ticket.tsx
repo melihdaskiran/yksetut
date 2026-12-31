@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 // The sky is decorative. Changing a seat never waits for the animation bundle.
-export function SeatTicket({ label }: { label: string }) {
+export function SeatTicket({ label, className = "etut-ticket" }: { label: string; className?: string }) {
   const ticket = useRef<HTMLDivElement>(null);
   const previous = useRef(label);
 
@@ -32,7 +32,7 @@ export function SeatTicket({ label }: { label: string }) {
   }, [label]);
 
   return (
-    <div className="etut-ticket" ref={ticket} aria-hidden="true">
+    <div className={className} ref={ticket} aria-hidden="true">
       <svg viewBox="0 0 340 126" preserveAspectRatio="xMaxYMid slice" fill="none">
         <g fill="currentColor">
           <circle cx="158" cy="43" r="1.5" /><circle cx="205" cy="16" r="1" />

@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import type { ConnectedRoom, RoomDirectory, RoomInvite } from '@/features/rooms/rooms-contract';
+import type { ConnectedRoom, RoomDirectory, RoomInvite, RoomPage } from '@/features/rooms/rooms-contract';
 
 const capacity = z.int().min(2).max(50);
 const seat = z.int().min(1).max(50);
@@ -34,8 +35,12 @@ const roomResponse = z.object({
   && (mySeat === null || occupiedSeats.includes(mySeat))
 )) satisfies z.ZodType<ConnectedRoom>;
 
-const legacyRoomsResponse = z.array(roomResponse);
 const pageSize = 24;
+const legacyRoomsResponse = z.array(roomResponse);
+
+function hasDuplicateRooms(rooms: ConnectedRoom[]) {
+  return new Set(rooms.map(room => room.id.toLowerCase())).size !== rooms.length;
+}
 
 const roomPageResponse = z.object({
   rooms: z.array(roomResponse).max(pageSize),
@@ -64,6 +69,7 @@ export function readLegacyRooms(data: unknown, viewerId: string | undefined): Co
   if (!viewerId) return null;
   const parsed = legacyRoomsResponse.safeParse(data);
   if (!parsed.success) return null;
+  if (hasDuplicateRooms(parsed.data) || parsed.data.filter(room => room.mySeat !== null).length > 1) return null;
   if (parsed.data.some(room => room.visibility === 'private' && room.ownerId !== viewerId && room.mySeat === null)) return null;
   return parsed.data.map(room => redactInviteToken(room, viewerId));
 }
@@ -73,20 +79,30 @@ export function readLegacyRooms(data: unknown, viewerId: string | undefined): Co
 export function readLegacyDirectory(data: unknown, viewerId: string): RoomDirectory | null {
   if (!Array.isArray(data) || data.length > pageSize * 2 + 1) return null;
   const rooms = readLegacyRooms(data, viewerId);
-  if (!rooms || new Set(rooms.map(room => room.id.toLowerCase())).size !== rooms.length) return null;
+  if (!rooms) return null;
 
-  const active = rooms.filter(room => room.mySeat !== null);
+  const active = rooms.find(room => room.mySeat !== null);
   const publicRooms = rooms.filter(room => room.visibility === 'public');
   const ownedRooms = rooms.filter(room => room.visibility === 'private' && room.ownerId === viewerId);
-  if (active.length > 1 || publicRooms.length > pageSize || ownedRooms.length > pageSize) return null;
+  if (publicRooms.length > pageSize || ownedRooms.length > pageSize) return null;
   return {
     publicPage: { rooms: publicRooms, nextCursor: null },
     privatePage: { rooms: ownedRooms, nextCursor: null },
-    activeRoom: active[0] ?? null,
+    activeRoom: active ?? null,
   };
 }
 
-export function readRoomDirectory(data: unknown, viewerId: string | undefined): RoomDirectory | null {
+// The SQL page excludes its input cursor and only advances from the final
+// visible row of a full page. An active seat can legitimately be off-page.
+function validPage(page: RoomPage, previousId?: string | null) {
+  if (previousId && page.rooms.some(room => room.id.toLowerCase() === previousId.toLowerCase())) return false;
+  return !page.nextCursor || (page.rooms.length === pageSize
+    && page.rooms[pageSize - 1].id.toLowerCase() === page.nextCursor.id.toLowerCase());
+}
+
+export function readRoomDirectory(
+  data: unknown, viewerId: string | undefined, cursors?: { p_public_id: string | null; p_private_id: string | null },
+): RoomDirectory | null {
   if (!viewerId) return null;
   const parsed = roomDirectoryResponse.safeParse(data);
   if (!parsed.success) return null;
@@ -95,6 +111,15 @@ export function readRoomDirectory(data: unknown, viewerId: string | undefined): 
   if (publicPage.rooms.some(room => room.visibility !== 'public')
     || privatePage.rooms.some(room => room.visibility !== 'private' || room.ownerId !== viewerId)
     || (activeRoom && activeRoom.mySeat === null)) return null;
+
+  if (!validPage(publicPage, cursors?.p_public_id) || !validPage(privatePage, cursors?.p_private_id)) return null;
+  const listed = [...publicPage.rooms, ...privatePage.rooms];
+  if (hasDuplicateRooms(listed)) return null;
+  for (const room of listed) {
+    if (room.id.toLowerCase() === activeRoom?.id.toLowerCase()) {
+      if (!isDeepStrictEqual(room, activeRoom)) return null;
+    } else if (room.mySeat !== null) return null;
+  }
 
   return {
     publicPage: { ...publicPage, rooms: publicPage.rooms.map(room => redactInviteToken(room, viewerId)) },

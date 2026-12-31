@@ -48,8 +48,11 @@ const guestRoom: ConnectedRoom = {
   occupiedSeats: [2], participants: 1, mySeat: 2, inviteToken: null,
 };
 const directoryCursor = { id: publicRoom.id, createdAt: '2026-12-08T03:31:44.123456+00:00' };
+const fullPage = [...Array.from({ length: 23 }, (_, index) => ({
+  ...publicRoom, id: `00000000-0000-4000-8000-${String(index + 100).padStart(12, '0')}`,
+})), publicRoom];
 const roomDirectory: RoomDirectory = {
-  publicPage: { rooms: [publicRoom], nextCursor: directoryCursor },
+  publicPage: { rooms: fullPage, nextCursor: directoryCursor },
   privatePage: { rooms: [ownRoom], nextCursor: null },
   activeRoom: guestRoom,
 };
@@ -363,7 +366,7 @@ it('projects the verified viewer’s room directory and withholds tokens outside
     data: {
       ...roomDirectory,
       publicPage: {
-        rooms: [{ ...publicRoom, inviteToken: 'b'.repeat(48), ownerEmail: 'owner@example.test' }],
+        rooms: fullPage.map(room => ({ ...room, inviteToken: 'b'.repeat(48), ownerEmail: 'owner@example.test' })),
         nextCursor: { ...directoryCursor, ownerEmail: 'owner@example.test' },
         internalNotes: 'sample notes',
       },
@@ -383,7 +386,27 @@ it('projects the verified viewer’s room directory and withholds tokens outside
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_list_room_directory', directoryInput);
 });
 
+it.each(['public', 'private'])('rejects a %s page that repeats the requested cursor', async scope => {
+  db.rpc.mockResolvedValueOnce({ data: roomDirectory, error: null });
+  const response = await requestDirectory({
+    ...directoryInput,
+    [`p_${scope}_created_at`]: directoryCursor.createdAt,
+    [`p_${scope}_id`]: scope === 'public' ? fullPage[0].id : ownRoom.id,
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+  expect(db.rpc).toHaveBeenCalledTimes(1);
+});
+
 it.each([
+  { description: 'a cursor on an incomplete page', page: { publicPage: { rooms: [publicRoom], nextCursor: directoryCursor } } },
+  { description: 'a cursor pointing to a different room', page: { publicPage: { rooms: fullPage, nextCursor: { ...directoryCursor, id: ownRoom.id } } } },
+  { description: 'a room on both pages', page: { privatePage: { rooms: [{ ...ownRoom, id: publicRoom.id }], nextCursor: null } } },
+  { description: 'a second membership', page: { privatePage: { rooms: [seatedOwnRoom], nextCursor: null } } },
+  { description: 'a missing active room', page: { privatePage: { rooms: [seatedOwnRoom], nextCursor: null }, activeRoom: null } },
+  { description: 'different tokens for the same room', page: {
+    privatePage: { rooms: [seatedOwnRoom], nextCursor: null }, activeRoom: { ...seatedOwnRoom, inviteToken: 'd'.repeat(48) },
+  } },
   { description: 'a malformed room', page: { publicPage: { rooms: [{ ...publicRoom, capacity: '4' }], nextCursor: null } } },
   { description: 'a private room in the public page', page: { publicPage: { rooms: [ownRoom], nextCursor: null } } },
   { description: 'another owner’s private room in the private page', page: { privatePage: { rooms: [guestRoom], nextCursor: null } } },
@@ -1069,6 +1092,8 @@ it.each([
   { action: 'create-room', input: createInput, value: { ...seatedOwnRoom, visibility: 'public', inviteToken: null } },
   { action: 'join-room', input: joinInput, value: { ...guestRoom, mySeat: null } },
   { action: 'list-rooms', input: {}, value: [{ ...guestRoom, mySeat: null }] },
+  { action: 'list-rooms', input: {}, value: [seatedOwnRoom, guestRoom] },
+  { action: 'list-rooms', input: {}, value: [ownRoom, ownRoom] },
 ])('withholds an invalid protected room response from $action', async ({ action, input, value }) => {
   db.rpc.mockResolvedValueOnce({ data: value, error: null });
 

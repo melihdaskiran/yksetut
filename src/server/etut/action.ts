@@ -142,7 +142,9 @@ function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | un
     if (data.error === 'etut_bad_password') return reply({ error: data.error });
   }
   if (action === 'etut_list_room_directory' || action === 'etut_list_rooms') {
-    const rooms = action === 'etut_list_room_directory' ? readRoomDirectory(data, viewerId) : readLegacyRooms(data, viewerId);
+    const rooms = action === 'etut_list_rooms'
+      ? readLegacyRooms(data, viewerId)
+      : 'p_public_id' in args && readRoomDirectory(data, viewerId, args);
     return rooms ? reply(rooms) : reply(null, 'etut_api_unavailable', 503);
   }
   if (action === 'etut_create_room' || action === 'etut_join_room') {

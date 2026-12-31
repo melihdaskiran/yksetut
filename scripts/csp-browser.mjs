@@ -160,6 +160,18 @@ async function checkBrowser(browser, origin, fixture) {
   const nonce = nonceFrom(document.headers()[policyHeader]);
   const scripts = await mobile.evaluate(() => [...document.scripts].map(script => script.nonce));
   assert.ok(scripts.length > 0 && scripts.every(value => value === nonce));
+  mobile.setDefaultTimeout(10_000);
+  assert.equal(await mobile.getByRole('link', { name: 'Salona gir' }).getAttribute('href'), '/giris');
+  await mobile.getByRole('button', { name: 'Fizik', exact: true }).press('Enter');
+  await mobile.getByRole('button', { name: 'B6 sandalyesi', exact: true }).press('Space');
+  await mobile.getByRole('button', { name: 'B6 sandalyesi', pressed: true }).waitFor();
+  assert.equal(await mobile.locator('.night-ticket strong').textContent(), 'B6');
+  assert.equal(await mobile.locator('.night-ticket strong').getAttribute('style'), null);
+  assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await mobile.emulateMedia({ reducedMotion: 'no-preference' });
+  await mobile.getByRole('button', { name: 'B7 sandalyesi', exact: true }).click();
+  await mobile.locator('.night-ticket strong[style*="transform"]').waitFor();
+  await mobile.emulateMedia({ reducedMotion: 'reduce' });
   await mobile.getByRole('link', { name: 'Üye ol', exact: true }).first().click();
   await mobile.getByRole('heading', { name: 'Hesap oluştur' }).waitFor();
   await mobile.getByLabel('Kullanıcı adı').waitFor();
