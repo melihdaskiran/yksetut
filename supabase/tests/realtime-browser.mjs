@@ -14,6 +14,17 @@ const activeTrackName = 'Yerel özel oynatıcı parçası';
 const trackName = 'Yerel Realtime parçası';
 const realtimeTimeout = 8_000;
 
+// Reconnect and Realtime can both trigger reads. The app cancels the earlier
+// one, sometimes after Chromium has already emitted its response headers.
+async function readCompletedDirectory(page, url) {
+  const request = await page.waitForEvent('requestfinished', {
+    predicate: candidate => candidate.url() === url && candidate.method() === 'POST',
+  });
+  const response = await request.response();
+  assert.ok(response?.ok(), 'The completed room directory request succeeded');
+  return response.json();
+}
+
 async function eventually(read, message, timeout = realtimeTimeout) {
   const deadline = performance.now() + timeout;
   while (performance.now() < deadline) {
@@ -433,10 +444,10 @@ async function verifyRealtime() {
       ]);
       assert.equal(await guestRoom.count(), 0, 'A restored document waits for current membership before showing the private room');
       assert.equal(await player.count(), 0, 'The old player stays detached while membership is checked');
-      const restoredDirectory = guest.page.waitForResponse(response => response.url() === directoryUrl && response.ok());
+      const restoredDirectory = readCompletedDirectory(guest.page, directoryUrl);
       resumeDirectory.resolve();
       const directory = await restoredDirectory;
-      assert.equal((await directory.json()).data?.activeRoom?.id, roomId, 'The fresh directory confirms membership');
+      assert.equal(directory.data?.activeRoom?.id, roomId, 'The fresh directory confirms membership');
       await guestRoom.waitFor();
       await guest.page.getByText('Odaklanma', { exact: true }).waitFor();
       assert.equal(await player.count(), 0, 'The player waits for another explicit click after restoration');
@@ -473,10 +484,10 @@ async function verifyRealtime() {
     await guestContext.setOffline(true);
     assert.equal(await guest.page.evaluate(() => navigator.onLine), false);
     const [directory] = await Promise.all([
-      guest.page.waitForResponse(response => response.url() === directoryUrl && response.ok()),
+      readCompletedDirectory(guest.page, directoryUrl),
       guestContext.setOffline(false),
     ]);
-    assert.equal((await directory.json()).data?.activeRoom, null, 'The revalidated directory has no active private room');
+    assert.equal(directory.data?.activeRoom, null, 'The revalidated directory has no active private room');
     await guest.page.getByRole('heading', { name: 'Etüt salonu', exact: true }).waitFor();
     await player.waitFor({ state: 'detached' });
     assert.equal(await guest.page.evaluate(() => performance.timeOrigin), guestDocument, 'Reconnecting preserves the document');
