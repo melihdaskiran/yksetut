@@ -214,6 +214,41 @@ it('keeps a confirmed newer round visible after a delayed start failure', async 
   expect(result.current.starting).toBe(false);
 });
 
+it('removes confirmed blocks from cached chat even when refresh fails and an older read arrives late', async () => {
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
+  const sender = { id: 'peer', label: 'Öğrenci 1234ABCD' };
+  const message = {
+    id: 'first', body: 'Gizlenecek', senderId: sender.id, senderLabel: sender.label, createdAt: new Date(epoch).toISOString(),
+  };
+  const own = { ...message, id: 'own', senderId: accountId, body: 'Kalsın' };
+  const feed: ChatFeed = { messages: [message, own, { ...message, id: 'second' }], blockedUsers: [] };
+  gateway.getChat.mockResolvedValue(feed);
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
+  await flushRequests();
+
+  gateway.setChatBlock.mockRejectedValueOnce(new Error('Reddedildi'));
+  await expect(result.current.setChatBlock(sender.id, true)).rejects.toThrow('Reddedildi');
+  expect(result.current.chat).toEqual(feed);
+
+  const stale = Promise.withResolvers<ChatFeed>();
+  const refresh = Promise.withResolvers<ChatFeed>();
+  gateway.getChat.mockReturnValueOnce(stale.promise).mockReturnValueOnce(refresh.promise);
+  await act(async () => realtime());
+  await act(async () => result.current.setChatBlock(sender.id, true));
+  const filtered = { messages: [own], blockedUsers: [sender] };
+  expect(result.current.chat).toEqual(filtered);
+  await act(async () => refresh.reject(new Error('Kesinti')));
+  await act(async () => stale.resolve(feed));
+  expect(result.current.chatError).toBe('Kesinti');
+  expect(result.current.chat).toEqual(filtered);
+
+  gateway.getChat.mockRejectedValueOnce(new Error('Kesinti'));
+  await act(async () => result.current.setChatBlock(sender.id, false));
+  expect(result.current.chat).toEqual({ messages: [own], blockedUsers: [] });
+  await act(async () => realtime());
+  expect(result.current.chat).toEqual(feed);
+});
+
 it('sends, reports and blocks with account and room scope and refreshes the feed', async () => {
   gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
   const { result } = renderHook(() => useSharedSession(roomId, accountId));

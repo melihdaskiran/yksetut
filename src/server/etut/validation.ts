@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { chatMessageBody } from './chat-response';
 import { privacyNoticeVersion } from '@/features/auth/profile-model';
 import type { EtutAction } from '@/features/rooms/rooms-contract';
 
@@ -61,7 +62,7 @@ export const validators = {
   etut_get_round: z.strictObject(room),
   etut_start_round: z.strictObject(room),
   etut_get_chat: z.strictObject(room),
-  etut_send_message: z.strictObject({ ...room, p_body: z.string().min(1).max(1_000), p_message_id: id }),
+  etut_send_message: z.strictObject({ ...room, p_body: chatMessageBody.refine(body => body.trim().length > 0), p_message_id: id }),
   etut_report_message: z.strictObject({ ...room, p_message_id: id }),
   etut_set_chat_block: z.strictObject({ ...room, p_user_id: id, p_blocked: z.boolean() }),
   etut_get_playlist: z.strictObject(room),

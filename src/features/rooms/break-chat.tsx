@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, Ref } from 'react';
+import { ArrowDown, Ban, Check, Flag, MessagesSquare, Send } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { maxMessageLength } from './rooms-contract';
 import { accessError } from './access-error';
 import type { ChatFeed } from './rooms-gateway';
 import './break-chat.css';
@@ -15,7 +18,6 @@ type BreakChatProps = {
   onBlock: (userId: string, blocked: boolean) => Promise<void>;
 };
 
-const maxMessageLength = 500;
 const timeFormat = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' });
 
 export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport, onBlock }: BreakChatProps) {
@@ -25,7 +27,7 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
   const sendErrorId = useId();
   const log = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const followLog = useRef(true);
+  const [readingHistory, setReadingHistory] = useState(false);
   const sendInFlight = useRef(false);
   const retryIds = useRef(new Map<string, string>());
   const [draft, setDraft] = useState('');
@@ -45,14 +47,9 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
   const lastMessageId = messages.at(-1)?.id;
 
   useEffect(() => {
-    if (!open) {
-      followLog.current = true;
-      return;
-    }
-
     const element = log.current;
-    if (element && followLog.current) element.scrollTop = element.scrollHeight;
-  }, [lastMessageId, open]);
+    if (open && element && !readingHistory) element.scrollTop = element.scrollHeight;
+  }, [lastMessageId, open, readingHistory]);
 
   useEffect(() => {
     if (open && sendError && !sending) composer.current?.focus({ preventScroll: true });
@@ -70,6 +67,7 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
       retryIds.current.set(body, id);
       await onSend(body, id);
       retryIds.current.delete(body);
+      setReadingHistory(false);
       setDraft('');
     } catch (error) {
       setSendError(accessError(error, 'Mesaj gönderilemedi. Tekrar dene.'));
@@ -111,7 +109,7 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
 
   return (
     <section ref={ref} tabIndex={-1} className="break-chat" aria-labelledby={titleId}>
-      <h2 id={titleId}>Mola sohbeti</h2>
+      <h2 id={titleId}><MessagesSquare aria-hidden="true" size={18} />Mola sohbeti</h2>
       {!open ? (
         <p className="break-chat-muted">Sohbet molada açılır.</p>
       ) : (
@@ -127,7 +125,7 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
             tabIndex={messages.length ? 0 : undefined}
             onScroll={event => {
               const element = event.currentTarget;
-              followLog.current = element.scrollHeight - element.clientHeight - element.scrollTop <= 32;
+              setReadingHistory(element.scrollHeight - element.clientHeight - element.scrollTop > 32);
             }}
           >
             {feed && messages.length === 0 && <p className="break-chat-muted">Henüz mesaj yok.</p>}
@@ -142,34 +140,45 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
                       <div className="break-chat-meta">
                         <strong>{own ? 'Sen' : message.senderLabel}</strong>
                         {!Number.isNaN(date.getTime()) && <time dateTime={message.createdAt}>{timeFormat.format(date)}</time>}
+                        {!own && (
+                          <div className="break-chat-moderation">
+                            <Button
+                              type="button" variant="ghost" size="icon"
+                              disabled={moderating || wasReported}
+                              title={wasReported ? 'Bildirildi' : 'Mesajı bildir'}
+                              aria-label={wasReported ? 'Bildirildi' : `${message.senderLabel} adlı kullanıcının mesajını bildir`}
+                              onClick={() => report(message.id)}
+                            >
+                              {wasReported ? <Check aria-hidden="true" /> : <Flag aria-hidden="true" />}
+                            </Button>
+                            <Button
+                              type="button" variant="ghost" size="icon"
+                              disabled={moderating}
+                              title="Kullanıcıyı engelle"
+                              aria-label={`${message.senderLabel} adlı kullanıcıyı engelle`}
+                              onClick={() => block(message.senderId, true)}
+                            >
+                              <Ban aria-hidden="true" />
+                            </Button>
+                          </div>
+                        )}
                       </div>
-                      <p>{message.body}</p>
-                      {!own && (
-                        <div className="break-chat-moderation">
-                          <button
-                            type="button"
-                            disabled={moderating || wasReported}
-                            aria-label={wasReported ? undefined : `${message.senderLabel} adlı kullanıcının mesajını bildir`}
-                            onClick={() => report(message.id)}
-                          >
-                            {wasReported ? 'Bildirildi' : 'Bildir'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={moderating}
-                            aria-label={`${message.senderLabel} adlı kullanıcıyı engelle`}
-                            onClick={() => block(message.senderId, true)}
-                          >
-                            Engelle
-                          </button>
-                        </div>
-                      )}
+                      <p dir="auto">{message.body}</p>
                     </li>
                   );
                 })}
               </ol>
             )}
           </div>
+
+          {readingHistory && messages.length > 0 && (
+            <Button type="button" variant="ghost" className="break-chat-latest" onClick={() => {
+              setReadingHistory(false);
+              log.current?.focus({ preventScroll: true });
+            }}>
+              <ArrowDown aria-hidden="true" /> Son mesaja git
+            </Button>
+          )}
 
           {blockedUsers.length > 0 && (
             <details className="break-chat-blocked">
@@ -196,11 +205,18 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
           {moderationNotice && <p className="break-chat-muted" role="status">{moderationNotice}</p>}
 
           <form className="break-chat-composer" onSubmit={submit} aria-busy={sending}>
-            <label htmlFor={draftId}>Mesaj</label>
+            <label className="sr-only" htmlFor={draftId}>Mesaj</label>
             <textarea
               id={draftId}
               ref={composer}
               rows={2}
+              placeholder="Mesaj yaz…"
+              aria-keyshortcuts="Control+Enter Meta+Enter"
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }}
               aria-describedby={sendError ? `${countId} ${sendErrorId}` : countId}
               aria-invalid={tooLong}
               value={draft}
@@ -215,9 +231,9 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
               <span id={countId} className={tooLong ? 'room-error' : 'break-chat-muted'}>
                 {characterCount} / {maxMessageLength} karakter
               </span>
-              <button className="room-button room-button-primary" type="submit" disabled={sending || !body || tooLong}>
-                {sending ? 'Gönderiliyor…' : 'Gönder'}
-              </button>
+              <Button className="room-button room-button-primary" type="submit" disabled={sending || !body || tooLong}>
+                <Send aria-hidden="true" /> {sending ? 'Gönderiliyor…' : 'Gönder'}
+              </Button>
             </div>
           </form>
         </>

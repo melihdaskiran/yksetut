@@ -39,6 +39,8 @@ export type SharedRound = {
   breakMinutes: number;
 };
 
+export const maxMessageLength = 500;
+
 export type ChatMessage = {
   id: string;
   senderId: string;

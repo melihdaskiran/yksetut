@@ -224,7 +224,7 @@ export function StudyRoom({ room, onLeave, seatLabel, ownSeat = 1, username, sha
           <aside className="study-room-sidebar" aria-label="Oda bilgileri">
             <BreakChat
               ref={chatSection}
-              key={round}
+              key={`chat:${shared.accountId}:${room.id}:${round}`}
               accountId={shared.accountId}
               open={phase === 'break'}
               feed={session.chat}
@@ -235,7 +235,7 @@ export function StudyRoom({ room, onLeave, seatLabel, ownSeat = 1, username, sha
             />
             {(phase === 'break' || phase === 'finished') && (
               <PeerReview
-                key={round}
+                key={`review:${round}`}
                 progress={session.progress.progress}
                 error={session.progress.error}
                 onComplete={session.progress.complete}

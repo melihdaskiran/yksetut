@@ -101,6 +101,37 @@ describe('BreakChat', () => {
     expect(props.onSend.mock.calls[3][1]).not.toBe(id);
   });
 
+  it('keeps Enter for new lines and supports Ctrl or Command + Enter outside composition', async () => {
+    const props = chatProps();
+    render(<BreakChat {...props} />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Mesaj' });
+    fireEvent.change(input, { target: { value: 'Bir' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true, isComposing: true });
+    expect(props.onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(input.value).toBe(''));
+    fireEvent.change(input, { target: { value: 'İki' } });
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+    await waitFor(() => expect(input.value).toBe(''));
+    expect(props.onSend.mock.calls.map(([body]) => body)).toEqual(['Bir', 'İki']);
+  });
+
+  it('leaves history in place until the reader returns to the latest message', () => {
+    const props = chatProps();
+    const { rerender } = render(<BreakChat {...props} feed={feed} />);
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { value: 720 }, clientHeight: { value: 300 } });
+    fireEvent.scroll(log, { target: { scrollTop: 80 } });
+    const messages = [...feed.messages, { ...feed.messages[0], id: 'new', body: 'Yeni mesaj' }];
+    rerender(<BreakChat {...props} feed={{ ...feed, messages }} />);
+    expect(log.scrollTop).toBe(80);
+    fireEvent.click(screen.getByRole('button', { name: 'Son mesaja git' }));
+    expect(document.activeElement).toBe(log);
+    expect(log.scrollTop).toBe(log.scrollHeight);
+    expect(screen.queryByRole('button', { name: 'Son mesaja git' })).toBeNull();
+  });
+
   it('uses the normalized Unicode character count for the 1–500 limit', async () => {
     const props = chatProps();
     render(<BreakChat {...props} />);

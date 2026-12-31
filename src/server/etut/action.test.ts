@@ -441,6 +441,40 @@ it.each([
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_get_invite', inviteInput);
 });
 
+it('removes blocked content before sending the feed to the browser, regardless of ID casing', async () => {
+  const blocked = { ...blockedUser, id: 'beabcdef-aaaa-4000-8000-000000000031' };
+  const hidden = { ...chatMessage, senderId: blocked.id.toUpperCase(), id: blockedUser.id, body: 'hidden' };
+  db.rpc.mockResolvedValueOnce({ data: { messages: [hidden, chatMessage], blockedUsers: [blocked] }, error: null });
+  const response = await runAction(request(JSON.stringify(roomInput), undefined, 'get-chat'), 'get-chat');
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: { messages: [chatMessage], blockedUsers: [blocked] }, error: null });
+});
+
+it.each([
+  { messages: [chatMessage, chatMessage], blockedUsers: [] },
+  { messages: [], blockedUsers: [blockedUser, blockedUser] },
+  { messages: [{ ...chatMessage, body: 'a'.repeat(501) }], blockedUsers: [] },
+])('rejects duplicate chat entries and oversized message bodies', async data => {
+  db.rpc.mockResolvedValueOnce({ data, error: null });
+  const response = await runAction(request(JSON.stringify(roomInput), undefined, 'get-chat'), 'get-chat');
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it('checks the chat character limit before contacting Supabase and accepts 500 Unicode symbols', async () => {
+  const send = (body: string) => runAction(request(JSON.stringify({
+    ...roomInput, p_message_id: chatMessage.id, p_body: body,
+  }), undefined, 'send-message'), 'send-message');
+  for (const invalid of ['   ', 'a'.repeat(501), '🌙'.repeat(499) + 'ab']) {
+    expect((await send(invalid)).status).toBe(400);
+  }
+  expect(db.auth.getUser).not.toHaveBeenCalled();
+  expect(db.rpc).not.toHaveBeenCalled();
+  db.rpc.mockResolvedValueOnce({ data: null, error: null });
+  expect((await send('🌙'.repeat(500))).status).toBe(200);
+});
+
 it('projects only the declared message and blocked-user fields from a chat feed', async () => {
   const action = 'get-chat';
   db.rpc.mockResolvedValueOnce({

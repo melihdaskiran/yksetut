@@ -2,7 +2,7 @@
   display: grid;
   gap: 14px;
   min-width: 0;
-  padding: 18px;
+  padding: clamp(12px, 2vw, 18px);
   border: 1px solid var(--room-line);
   border-radius: 18px;
   background: var(--room-panel);
@@ -14,8 +14,17 @@
 }
 
 .break-chat h2 {
-  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 16px;
   font-weight: 750;
+}
+
+.break-chat h2 svg,
+.break-chat-own strong,
+.break-chat .break-chat-latest {
+  color: var(--room-accent);
 }
 
 .break-chat-muted {
@@ -24,7 +33,7 @@
 }
 
 .break-chat-log {
-  max-height: 300px;
+  max-height: clamp(210px, 38svh, 330px);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -40,21 +49,23 @@
 }
 
 .break-chat-message {
-  display: grid;
-  gap: 6px;
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--room-line);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--room-panel), #000 16%);
+  padding: 0 2px 8px;
+  border-bottom: 1px solid var(--room-line);
 }
 
-.break-chat-message.break-chat-own {
-  border-color: color-mix(in srgb, var(--room-accent), var(--room-line) 75%);
-  background: color-mix(in srgb, var(--room-panel), var(--room-accent) 6%);
+.break-chat-message:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
-.break-chat-meta,
+.break-chat-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
 .break-chat-blocked li,
 .break-chat-composer-actions {
   display: flex;
@@ -80,7 +91,7 @@
 }
 
 .break-chat-message p {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -88,31 +99,35 @@
 
 .break-chat-moderation {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  margin-inline-start: auto;
+  color: var(--room-muted);
 }
 
-.break-chat .break-chat-moderation button,
-.break-chat .break-chat-blocked button {
-  min-height: 26px;
-  padding: 2px 5px;
-  border-radius: 5px;
-  color: var(--room-muted);
-  font-size: 11px;
-  text-align: left;
+.break-chat button:enabled,
+.break-chat-blocked summary {
   cursor: pointer;
 }
 
-.break-chat .break-chat-moderation button:hover:not(:disabled),
-.break-chat .break-chat-blocked button:hover:not(:disabled) {
-  color: var(--room-text);
-  text-decoration: underline;
+.break-chat .break-chat-moderation button {
+  width: 40px;
+  height: 40px;
 }
 
-.break-chat .break-chat-moderation button:disabled,
-.break-chat .break-chat-blocked button:disabled {
-  opacity: 0.65;
-  cursor: default;
+.break-chat .break-chat-moderation button:hover,
+.break-chat .break-chat-latest:hover {
+  color: var(--room-accent);
+  background: var(--room-line);
+}
+
+.study-room .break-chat .break-chat-moderation button:focus-visible,
+.break-chat-log:focus-visible {
+  outline: 2px solid var(--room-accent);
+  outline-offset: -2px;
+}
+
+.break-chat-blocked button {
+  min-height: 40px;
+  color: var(--room-accent);
 }
 
 .break-chat-blocked {
@@ -124,7 +139,7 @@
 
 .break-chat-blocked summary {
   color: var(--room-muted);
-  cursor: pointer;
+  padding-block: 5px;
 }
 
 .break-chat-blocked ul {
@@ -140,11 +155,6 @@
   gap: 6px;
 }
 
-.break-chat-composer label {
-  font-size: 13px;
-  font-weight: 650;
-}
-
 .break-chat-composer textarea {
   width: 100%;
   min-height: 56px;
@@ -154,7 +164,12 @@
   border-radius: 10px;
   background: color-mix(in srgb, var(--room-panel), #080713 35%);
   color: var(--room-text);
-  font-size: 13px;
+  font-size: 16px;
+}
+
+.break-chat-composer textarea:focus-visible {
+  outline: 2px solid var(--room-accent);
+  outline-offset: 2px;
 }
 
 .break-chat-composer textarea[aria-invalid='true'] {

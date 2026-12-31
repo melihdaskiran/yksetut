@@ -32,6 +32,18 @@ type StartError = ScopedError & { previousRound: number };
 const focusPollMs = 20_000;
 const breakPollMs = 5_000;
 
+function applyConfirmedBlock(feed: ChatFeed, userId: string, blocked: boolean, label?: string): ChatFeed {
+  if (!blocked) {
+    // A fresh read must authorize any messages restored after unblocking.
+    return { ...feed, blockedUsers: feed.blockedUsers.filter(user => user.id !== userId) };
+  }
+  const listed = feed.blockedUsers.some(user => user.id === userId);
+  return {
+    messages: feed.messages.filter(message => message.senderId !== userId),
+    blockedUsers: !listed && label ? [...feed.blockedUsers, { id: userId, label }] : feed.blockedUsers,
+  };
+}
+
 function synchronizeClock({ roomId, accountId, signal }: SessionIdentity, round: SharedRound, sentAt: number): RoundClock {
   const receivedAt = performance.now();
   return { roomId, accountId, signal, round, receivedAt, serverAtReceipt: round.serverNow + (receivedAt - sentAt) / 2 };
@@ -271,8 +283,15 @@ export function useSharedSession(
   }
 
   async function setChatBlock(userId: string, blocked: boolean) {
+    const label = currentChat?.feed?.messages.find(message => message.senderId === userId)?.senderLabel;
     const scope = await writeChat((gateway, active) => gateway.setChatBlock(active.accountId, active.roomId, userId, blocked, active.signal));
-    if (getSessionScope() === scope) void refreshChat();
+    if (getSessionScope() !== scope) return;
+    // A slow or failed refresh must not leave the blocked sender in the cached feed.
+    setChat(previous => {
+      if (!previous?.feed || previous.signal !== scope.signal || previous.round !== breakRound) return previous;
+      return { ...previous, feed: applyConfirmedBlock(previous.feed, userId, blocked, label) };
+    });
+    void refreshChat();
   }
 
   return {
