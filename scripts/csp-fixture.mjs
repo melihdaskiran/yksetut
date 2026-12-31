@@ -60,7 +60,22 @@ export async function startFixture() {
   let seated = false;
   let startedAt = null;
   const currentRoom = () => ({ ...room, participants: Number(seated), occupiedSeats: seated ? [1] : [], mySeat: seated ? 1 : null });
+  const progress = {
+    targetMinutes: 60, todayMinutes: 35, weekStart: '2026-12-28', myRank: 2, myPoints: 20,
+    leaderboard: [
+      { rank: 1, label: 'Öğrenci 02468ACE', points: 32, isMe: false },
+      { rank: 2, label: 'Öğrenci 1234ABCD', points: 20, isMe: true },
+      { rank: 2, label: 'Öğrenci 87654321', points: 20, isMe: false },
+      { rank: 3, label: 'Öğrenci 13579BDF', points: 10, isMe: false },
+    ],
+    feedback: [{ tag: 'focused', count: 3 }, { tag: 'helpful', count: 1 }],
+  };
   const rpc = {
+    etut_get_progress: () => progress,
+    etut_set_goal: ({ p_target_minutes }) => {
+      progress.targetMinutes = p_target_minutes;
+      return progress;
+    },
     etut_list_room_directory: () => ({
       publicPage: { rooms: [currentRoom()], nextCursor: null },
       privatePage: { rooms: [], nextCursor: null },
@@ -131,7 +146,10 @@ export async function startFixture() {
       return send(user);
     }
     const action = pathname.split('/').at(-1);
-    if (pathname.startsWith('/rest/v1/rpc/') && Object.hasOwn(rpc, action)) return send(rpc[action]());
+    if (pathname.startsWith('/rest/v1/rpc/') && Object.hasOwn(rpc, action)) {
+      const args = action === 'etut_set_goal' ? await readJson(request) : undefined;
+      return send(rpc[action](args));
+    }
     return send({ message: 'Fixture route not found' }, 404);
   }
 

@@ -1,7 +1,10 @@
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { ArrowLeft, RefreshCw, Trophy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { GoalTrail } from './goal-trail';
 import { accessError } from './access-error';
 import { peerTagLabels } from './peer-review';
 import type { ProgressSummary } from './rooms-gateway';
@@ -23,9 +26,14 @@ const dates = new Intl.DateTimeFormat('tr-TR', {
   timeZone: 'UTC',
 });
 
+function validMinutes(minutes: number) {
+  return Number.isInteger(minutes) && minutes >= 5 && minutes <= 600;
+}
+
 export function ProgressPanel({ summary, error, onRefresh, onSaveGoal, onClose }: ProgressPanelProps) {
   const titleId = useId();
   const targetId = useId();
+  const input = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -36,6 +44,17 @@ export function ProgressPanel({ summary, error, onRefresh, onSaveGoal, onClose }
   const weekLabel = week && !Number.isNaN(week.getTime()) ? dates.format(week) : null;
   const remaining = summary ? Math.max(0, summary.targetMinutes - summary.todayMinutes) : 0;
 
+  const fraction = summary ? Math.min(1, summary.todayMinutes / summary.targetMinutes) : 0;
+  const target = Number(draft ?? summary?.targetMinutes);
+  const changed = summary && target !== summary.targetMinutes;
+  const preview = changed && validMinutes(target) ? Math.max(0, target - summary.todayMinutes) : null;
+
+  function editGoal(value: string) {
+    setDraft(value === String(summary?.targetMinutes) ? null : value);
+    setSaveError(null);
+    setSaved(false);
+  }
+
   useEffect(() => {
     heading.current?.focus();
   }, []);
@@ -43,18 +62,19 @@ export function ProgressPanel({ summary, error, onRefresh, onSaveGoal, onClose }
   async function saveGoal(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!summary || saving) return;
-    const targetMinutes = Number(draft ?? summary.targetMinutes);
     setSaveError(null);
     setSaved(false);
 
-    if (!Number.isInteger(targetMinutes) || targetMinutes < 5 || targetMinutes > 600) {
+    if (!validMinutes(target)) {
+      input.current?.focus();
       setSaveError('5 ile 600 arasında tam dakika gir.');
       return;
     }
 
+    if (!changed) return;
     setSaving(true);
     try {
-      await onSaveGoal(targetMinutes);
+      await onSaveGoal(target);
       setDraft(null);
       setSaved(true);
     } catch (error) {
@@ -67,39 +87,62 @@ export function ProgressPanel({ summary, error, onRefresh, onSaveGoal, onClose }
   return (
     <main className="progress-page" aria-labelledby={titleId}>
       <div className="progress-page-actions">
-        <button type="button" className="progress-action" onClick={onClose}><span aria-hidden="true">←</span> Geri dön</button>
-        <Button asChild variant="outline" className="progress-action">
-          <Link href="/gizlilik#hesap-verileri">Hesap verilerim</Link>
+        <Button variant="ghost" type="button" onClick={onClose} aria-label="Geri dön" title="Geri dön">
+          <ArrowLeft aria-hidden="true" />
         </Button>
-        <button type="button" className="progress-action" onClick={onRefresh}>{error ? 'Tekrar dene' : 'Yenile'}</button>
+        <h1 id={titleId} ref={heading} tabIndex={-1}>İlerleme</h1>
+        <Button variant="ghost" type="button" onClick={onRefresh}>
+          <RefreshCw aria-hidden="true" />{error ? 'Tekrar dene' : 'Yenile'}
+        </Button>
       </div>
-      <h1 id={titleId} ref={heading} tabIndex={-1}>İlerleme</h1>
       {error && <p className="room-error" role="alert">{error}</p>}
       {!summary && !error && <p className="progress-muted" role="status">İlerlemen yükleniyor…</p>}
 
       {summary && (
         <div className="progress-grid">
           <div className="progress-personal">
-            <section className="progress-card" aria-label="Günlük hedef">
-              <h2>Günlük hedef</h2>
-              <div className="progress-minute-total">
-                <strong>{numbers.format(summary.todayMinutes)} dk</strong>
-                <span>/ {numbers.format(summary.targetMinutes)} dk</span>
+            <section className="progress-goal" aria-label="Günlük hedef">
+              <div className="progress-sky">
+                <h2>Günlük hedef</h2>
+                <div className="progress-minute-total">
+                  <strong>{numbers.format(summary.todayMinutes)} dk</strong>
+                  <span>/ {numbers.format(summary.targetMinutes)} dk</span>
+                </div>
+                <div className="progress-distance">
+                  <p>{remaining ? `Hedefe ${numbers.format(remaining)} dk kaldı.` : 'Günlük hedef tamamlandı.'}</p>
+                  <strong>%{Math.min(100, Math.floor(summary.todayMinutes * 100 / summary.targetMinutes))}</strong>
+                </div>
+                <progress
+                  className="sr-only"
+                  max={summary.targetMinutes}
+                  value={Math.min(summary.todayMinutes, summary.targetMinutes)}
+                  aria-label="Günlük hedef ilerlemesi"
+                />
+                <GoalTrail fraction={fraction} />
               </div>
-              <progress
-                className="progress-minute-meter"
-                max={summary.targetMinutes}
-                value={Math.min(summary.todayMinutes, summary.targetMinutes)}
-                aria-label="Günlük hedef ilerlemesi"
-              />
-              <p className="progress-muted">
-                {remaining ? `Hedefe ${numbers.format(remaining)} dk kaldı.` : 'Günlük hedef tamamlandı.'}
-              </p>
-              <form className="progress-goal-form" aria-busy={saving} onSubmit={saveGoal}>
+              <form className="progress-goal-form" aria-busy={saving} onSubmit={saveGoal} noValidate>
                 <label htmlFor={targetId}>Günlük hedef (dk)</label>
-                <div>
-                  <input
+                <div className="progress-presets" role="group" aria-label="Hazır süreler">
+                  {[25, 50, 75, 100].map(minutes => (
+                    <Button
+                      key={minutes}
+                      type="button"
+                      variant="outline"
+                      disabled={saving}
+                      aria-pressed={target === minutes}
+                      onClick={() => editGoal(String(minutes))}
+                    >
+                      {minutes} dk
+                    </Button>
+                  ))}
+                </div>
+                <div className="progress-save">
+                  <Input
+                    ref={input}
+                    aria-invalid={saveError !== null && !validMinutes(target)}
+                    aria-describedby={targetId + '-hint'}
                     type="number"
+                    inputMode="numeric"
                     id={targetId}
                     min={5}
                     max={600}
@@ -107,23 +150,31 @@ export function ProgressPanel({ summary, error, onRefresh, onSaveGoal, onClose }
                     required
                     disabled={saving}
                     value={draft ?? summary.targetMinutes}
-                    onChange={event => {
-                      setDraft(event.target.value);
-                      setSaveError(null);
-                      setSaved(false);
-                    }}
+                    onChange={event => editGoal(event.target.value)}
                   />
-                  <button type="submit" className="progress-action progress-action-primary" disabled={saving}>
+                  <Button type="submit" disabled={saving || !changed}>
                     {saving ? 'Kaydediliyor…' : 'Hedefi kaydet'}
-                  </button>
+                  </Button>
                 </div>
-                {saveError && <p className="room-error" role="alert">{saveError}</p>}
-                {saved && <p className="progress-accent" role="status">Hedef güncellendi.</p>}
+                <div className="progress-hint" id={targetId + '-hint'}>
+                  {saveError && <p className="room-error" role="alert">{saveError}</p>}
+                  {saved && <p className="progress-accent" role="status">Hedef güncellendi.</p>}
+                  <p className="progress-muted" aria-live="polite">
+                    {!saveError && !saved && !saving && (preview === null
+                      ? '5 ile 600 dakika arasında bir süre seç.'
+                      : preview ? `Kaydedersen hedefe ${preview} dk kalacak.` : 'Bu süreyi bugün tamamladın.')}
+                  </p>
+                  {changed && !saving && (
+                    <Button type="button" variant="link" onClick={() => editGoal(String(summary.targetMinutes))}>
+                      Vazgeç
+                    </Button>
+                  )}
+                </div>
               </form>
             </section>
 
             {summary.feedback.length > 0 && (
-              <section className="progress-card" aria-label="Aldığın teşekkürler">
+              <section className="progress-thanks" aria-label="Aldığın teşekkürler">
                 <h2>Aldığın teşekkürler</h2>
                 <ul className="progress-feedback" role="list">
                   {summary.feedback.map(feedback => (
@@ -137,9 +188,9 @@ export function ProgressPanel({ summary, error, onRefresh, onSaveGoal, onClose }
             )}
           </div>
 
-          <section className="progress-card progress-leaderboard" aria-label="Haftalık sıralama">
+          <section className="progress-leaderboard" aria-label="Haftalık sıralama">
             <div className="progress-ranking-title">
-              <h2>Haftalık sıralama</h2>
+              <h2><Trophy size={20} aria-hidden="true" /> Haftalık sıralama</h2>
               {weekLabel && <p className="progress-muted">{weekLabel} haftası</p>}
             </div>
             <div className="progress-my-rank">
@@ -168,6 +219,7 @@ export function ProgressPanel({ summary, error, onRefresh, onSaveGoal, onClose }
           </section>
         </div>
       )}
+      <Link className="progress-data" href="/gizlilik#hesap-verileri">Hesap verilerim</Link>
     </main>
   );
 }

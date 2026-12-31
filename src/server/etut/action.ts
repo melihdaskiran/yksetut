@@ -153,6 +153,19 @@ function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | un
     return reply(room);
   }
 
+  if (action === 'etut_set_goal') {
+    const saved = responseSchemas[action].safeParse(data);
+    return saved.success && 'p_target_minutes' in args && saved.data.targetMinutes === args.p_target_minutes
+      ? reply(saved.data) : reply(null, 'etut_api_unavailable', 503);
+  }
+  if (action === 'etut_get_round_progress' || action === 'etut_complete_round') {
+    const round = responseSchemas[action].safeParse(data);
+    if (!round.success || !viewerId || round.data.peers.some(peer => peer.id.toLowerCase() === viewerId.toLowerCase())) {
+      return reply(null, 'etut_api_unavailable', 503);
+    }
+    return reply(round.data);
+  }
+
   const result = responseSchemas[action].safeParse(data);
   return result.success ? reply(result.data) : reply(null, 'etut_api_unavailable', 503);
 }

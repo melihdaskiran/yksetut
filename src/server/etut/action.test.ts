@@ -702,7 +702,59 @@ it('preserves an ineligible round with no credited minutes or peers', async () =
   expect(await response.json()).toEqual({ data: result, error: null });
 });
 
+const tiedLeaders = Array.from({ length: 20 }, (_, i) => ({
+  ...progressEntry, label: 'Öğrenci ' + String(i).padStart(8, '0'),
+}));
+const ownEntry = { ...progressEntry, rank: 2, points: 10, isMe: true, label: 'Öğrenci ABCD1234' };
+
 it.each([
+  { myRank: 1, myPoints: 20, leaderboard: tiedLeaders },
+  { myRank: 2, myPoints: 10, leaderboard: tiedLeaders },
+  { myRank: 2, myPoints: 10, leaderboard: tiedLeaders.slice(0, 2).concat(ownEntry) },
+])('accepts ties and a legitimate personal rank beyond the visible standings', async standings => {
+  const result = { ...progressSummary, ...standings };
+  db.rpc.mockResolvedValueOnce({ data: result, error: null });
+  const response = await runAction(request('{}', undefined, 'get-progress'), 'get-progress');
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ data: result, error: null });
+});
+
+it.each([
+  { caseName: 'week starting on Tuesday', change: { weekStart: '2026-12-08' } },
+  { caseName: 'repeated feedback', change: { feedback: [progressFeedback, progressFeedback] } },
+  { caseName: 'points without a rank', change: { myPoints: 10 } },
+  { caseName: 'rank without points', change: { myRank: 1 } },
+  { caseName: 'an omitted visible student', change: { myPoints: 20, myRank: 1 } },
+  { caseName: 'incorrect rank for a tie', change: { leaderboard: [progressEntry, { ...progressEntry, rank: 2 }] } },
+  { caseName: 'increasing points', change: { leaderboard: [progressEntry, { ...progressEntry, points: 30 }] } },
+  { caseName: 'two personal rows', change: { myRank: 2, myPoints: 10, leaderboard: [progressEntry, ownEntry, ownEntry] } },
+  { caseName: 'conflicting personal score', change: { myRank: 2, myPoints: 12, leaderboard: [progressEntry, ownEntry] } },
+  { caseName: 'a higher hidden score', change: { myRank: 2, myPoints: 22, leaderboard: tiedLeaders } },
+])('withholds progress for $caseName', async ({ change }) => {
+  db.rpc.mockResolvedValueOnce({ data: { ...progressSummary, ...change }, error: null });
+  const response = await runAction(request('{}', undefined, 'get-progress'), 'get-progress');
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it.each([
+  { action: 'set-goal', input: goalInput, value: progressSummary, caseName: 'a different saved goal' },
+  {
+    action: 'get-round-progress', input: roundInput, caseName: 'duplicate peer',
+    value: { ...roundProgress, peers: [progressPeer, progressPeer] },
+  },
+  {
+    action: 'complete-round', input: roundInput, caseName: 'reviewing oneself',
+    value: { ...roundProgress, peers: [{ ...progressPeer, id: viewerId }] },
+  },
+  {
+    action: 'complete-round', input: roundInput, caseName: 'an ineligible completion',
+    value: { ...roundProgress, eligible: false, minutes: 0 },
+  },
+  {
+    action: 'get-round-progress', input: roundInput, caseName: 'eligibility without minutes',
+    value: { ...roundProgress, minutes: 0 },
+  },
   { action: 'complete-profile', input: completeProfileInput, value: null, caseName: 'missing saved profile' },
   {
     action: 'get-progress', input: {}, caseName: 'identifying leader label',

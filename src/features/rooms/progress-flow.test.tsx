@@ -76,9 +76,33 @@ describe('ProgressPanel', () => {
     rerender(<ProgressPanel {...props} summary={{ ...summary, weekStart: '', todayMinutes: 70, myRank: null, myPoints: 0, leaderboard: [], feedback: [] }} />);
     expect(screen.getByText('Henüz sıran yok')).toBeTruthy();
     expect(screen.getByText('Günlük hedef tamamlandı.')).toBeTruthy();
+    expect(screen.getByText('%100')).toBeTruthy();
     expect(screen.getByRole('progressbar').getAttribute('value')).toBe('60');
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.queryByRole('region', { name: 'Aldığın teşekkürler' })).toBeNull();
+  });
+
+  it('previews and discards a quick goal without changing recorded minutes or sending a write', async () => {
+    const onSaveGoal = vi.fn().mockResolvedValue(undefined);
+    render(<ProgressPanel summary={summary} error={null} onRefresh={vi.fn()} onSaveGoal={onSaveGoal} onClose={vi.fn()} />);
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Hedefi kaydet' });
+    const input = screen.getByRole<HTMLInputElement>('spinbutton');
+    expect(save.disabled).toBe(true);
+    expect(screen.getByText('%58')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '25 dk' }));
+    expect(screen.getByText('Bu süreyi bugün tamamladın.')).toBeTruthy();
+    expect(screen.getByRole('progressbar').getAttribute('max')).toBe('60');
+    fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+    expect(input.value).toBe('60');
+    expect(save.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '75 dk' }));
+    expect(input.value).toBe('75');
+    expect(screen.getByText('Kaydedersen hedefe 40 dk kalacak.')).toBeTruthy();
+    expect(onSaveGoal).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await screen.findByText('Hedef güncellendi.');
+    expect(onSaveGoal).toHaveBeenCalledExactlyOnceWith(75);
   });
 
   it('validates integer minutes, preserves a failed goal change and shows successful saving', async () => {

@@ -186,6 +186,20 @@ async function checkBrowser(browser, origin, fixture) {
     return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<title>Yerel test oynatıcısı</title>' });
   });
   await signIn(page, origin, learner.password);
+  await page.getByRole('button', { name: 'İlerleme', exact: true }).press('Enter');
+  const meter = page.getByRole('progressbar', { name: 'Günlük hedef ilerlemesi' });
+  assert.equal(await meter.getAttribute('max'), '60');
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole('button', { name: '50 dk', exact: true }).press('Space');
+  await page.getByText('Kaydedersen hedefe 15 dk kalacak.', { exact: true }).waitFor();
+  assert.equal(await meter.getAttribute('max'), '60');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.getByRole('button', { name: 'Hedefi kaydet', exact: true }).press('Enter');
+  await page.getByText('Hedef güncellendi.', { exact: true }).waitFor();
+  assert.equal(await meter.getAttribute('max'), '50');
+  assert.equal(await meter.getAttribute('value'), '35');
+  await page.getByRole('button', { name: 'Geri dön', exact: true }).press('Enter');
+  await page.setViewportSize({ width: 1366, height: 920 });
   // Exercise both paths with the enforced script policy, including the lazy GSAP chunk.
   await page.getByRole('button', { name: /, A2 sandalyesi$/ }).press('Enter');
   await page.getByRole('button', { name: 'A2 sandalyesine otur' }).waitFor();
