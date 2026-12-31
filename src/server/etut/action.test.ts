@@ -832,6 +832,17 @@ it('validates the room and previous invitation before returning an uncached repl
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', input);
 });
 
+it('withholds an unchanged invite instead of reporting a successful rotation', async () => {
+  const action = 'rotate-room-invite';
+  const input = { p_room_id: ownRoom.id, p_expected_token: 'e'.repeat(48) };
+  db.rpc.mockResolvedValueOnce({ data: input.p_expected_token, error: null });
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', input);
+});
+
 it('rejects single-factor admin sessions before running a privileged RPC', async () => {
   db.rpc.mockResolvedValueOnce({ data: true, error: null });
   const response = await runAction(request(), 'admin-summary');

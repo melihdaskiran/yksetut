@@ -153,6 +153,10 @@ function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | un
     return reply(room);
   }
 
+  // A concurrent rotation can return an existing replacement, but never the revoked token.
+  if (action === 'etut_rotate_room_invite' && (!('p_expected_token' in args) || data === args.p_expected_token)) {
+    return reply(null, 'etut_api_unavailable', 503);
+  }
   if (action === 'etut_set_goal') {
     const saved = responseSchemas[action].safeParse(data);
     return saved.success && 'p_target_minutes' in args && saved.data.targetMinutes === args.p_target_minutes

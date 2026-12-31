@@ -550,7 +550,7 @@ function createRoomsGateway(client: SupabaseClient<RoomsDatabase>): RoomsGateway
         return null;
       });
       checkRoomError(result?.error ?? null, fallback);
-      if (!isRoomInviteToken(result?.data)) throw new Error(fallback);
+      if (!isRoomInviteToken(result?.data) || result.data === expectedToken) throw new Error(fallback);
       return result.data;
     },
 

@@ -316,6 +316,12 @@ describe('Supabase room gateway', () => {
       });
     });
 
+    it('rejects the original invitation even if the server returned success', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: inviteToken, error: null });
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken)).rejects.toThrow(failure);
+    });
+
     it('rejects malformed room or token values before requesting rotation', async () => {
       const gateway = await browserGateway();
 

@@ -12,7 +12,6 @@ import {
   Coffee,
   Compass,
   Layers3,
-  Link2,
   List,
   LockKeyhole,
   Plus,
@@ -23,15 +22,15 @@ import {
   UsersRound,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { themes, themeStyle, useEtutTheme, writeTheme } from "../theme";
 import type { Theme } from "../theme";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 
-import { accountPath, readInvite, salonPath } from "../auth/auth-navigation";
+import { accountPath, readInvite } from "../auth/auth-navigation";
 import { ProfileCompletion } from "../auth/profile-completion";
+import { InviteLink } from "./invite-link";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
@@ -680,109 +679,5 @@ function Desk({ room, label, selected, seat, onSelect }: DeskProps) {
       </button>
       <div className="etut-seat-row etut-seat-row-bottom">{renderSeats(seats.slice(split))}</div>
     </div>
-  );
-}
-
-function InviteLink({ token, onRotate }: { token: string; onRotate: () => Promise<void> }) {
-  const confirmationId = useId();
-  const actionLock = useRef(false);
-  const renewalButton = useRef<HTMLButtonElement>(null);
-  const [confirmationToken, setConfirmationToken] = useState<string | null>(null);
-  const [operation, setOperation] = useState<"copy" | "rotate" | null>(null);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-  const url = new URL(salonPath(token), window.location.origin);
-  const confirming = confirmationToken === token;
-  const rotating = operation === "rotate";
-  const busy = operation !== null;
-
-  async function perform(action: "copy" | "rotate", run: () => Promise<void>) {
-    if (actionLock.current) return;
-    actionLock.current = true;
-    setOperation(action);
-    setStatus("");
-    setError("");
-
-    try {
-      await run();
-    } finally {
-      actionLock.current = false;
-      setOperation(null);
-    }
-  }
-
-  async function copyInvite() {
-    await perform("copy", async () => {
-      try {
-        await navigator.clipboard.writeText(url.href);
-        setStatus("Davet bağlantısı kopyalandı.");
-      } catch {
-        setStatus("Bağlantıyı alandan seçerek kopyalayabilirsin.");
-      }
-    });
-  }
-
-  function rotateInvite() {
-    if (!confirming) return;
-    void perform("rotate", async () => {
-      try {
-        await onRotate();
-        setConfirmationToken(null);
-        setStatus("Davet bağlantısı yenilendi.");
-      } catch (reason) {
-        setError(errorMessage(reason, "Davet bağlantısı yenilenemedi. Tekrar dene."));
-      }
-    });
-  }
-
-  function cancelRenewal() {
-    setConfirmationToken(null);
-    setError("");
-    renewalButton.current?.focus({ preventScroll: true });
-  }
-
-  return (
-    <details className="etut-invite-link" onToggle={(event) => {
-      if (!event.currentTarget.open) setConfirmationToken(null);
-    }}>
-      <summary><Link2 size={16} aria-hidden="true" /> Davet bağlantısı</summary>
-      <div className="etut-invite-fields">
-        <Input
-          aria-label="Özel oda davet bağlantısı"
-          value={rotating ? "" : url.href}
-          readOnly
-          disabled={rotating}
-          onFocus={(event) => event.currentTarget.select()}
-        />
-        <Button variant="outline" type="button" disabled={busy} onClick={() => { void copyInvite(); }}>Kopyala</Button>
-        <Button
-          ref={renewalButton}
-          variant="outline"
-          type="button"
-          disabled={busy}
-          aria-expanded={confirming}
-          aria-controls={confirming ? confirmationId : undefined}
-          onClick={() => {
-            setError("");
-            setConfirmationToken(confirming ? null : token);
-          }}
-        >
-          <RefreshCw size={15} aria-hidden="true" /> Bağlantıyı yenile
-        </Button>
-      </div>
-      {confirming && (
-        <div className="etut-invite-confirmation" id={confirmationId} role="group" aria-label="Davet bağlantısını yenile">
-          <p id={`${confirmationId}-message`}>Yeni bağlantı oluşturulduğunda eski davet bağlantısı geçersiz olur.</p>
-          <div className="etut-invite-actions">
-            <Button type="button" disabled={busy} aria-describedby={`${confirmationId}-message`} onClick={rotateInvite}>
-              Yeni bağlantı oluştur
-            </Button>
-            <Button variant="ghost" type="button" disabled={busy} onClick={cancelRenewal}>Vazgeç</Button>
-          </div>
-        </div>
-      )}
-      {confirming && error && <p className="etut-invite-error" role="alert">{error}</p>}
-      <p className="etut-invite-status" role="status">{rotating ? "Davet bağlantısı yenileniyor…" : status}</p>
-    </details>
   );
 }

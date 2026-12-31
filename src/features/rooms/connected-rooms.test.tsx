@@ -765,25 +765,48 @@ it('keeps the form for a wrong password and closes it when joining a revoked inv
   expect(window.location.search).toBe('');
 });
 
-it('makes an owner invitation available without showing credentials in its URL', async () => {
-  database = [{
-    ...publicRoom,
-    id: invitation.id,
-    name: invitation.name,
-    visibility: 'private',
-    ownerId: account.id,
-    mySeat: 1,
-    inviteToken: token,
-  }];
+function revealInvite() {
+  fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı göster' }));
+  return screen.getByLabelText<HTMLInputElement>('Özel oda davet bağlantısı');
+}
+
+it('copies without rendering the token and conceals a revealed link on Escape or tab switch', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const browser = Object.create(navigator);
+  Object.defineProperty(browser, 'clipboard', { value: { writeText } });
+  vi.stubGlobal('navigator', browser);
+  database = [ownedPrivateRoom];
   render(<EtutApp />);
   await screen.findByRole('heading', { name: invitation.name, level: 1 });
-  fireEvent.click(screen.getByText('Davet bağlantısı'));
-  const input = screen.getByLabelText('Özel oda davet bağlantısı') as HTMLInputElement;
+  expect(document.body.innerHTML).not.toContain(token);
+  fireEvent.click(screen.getByRole('button', { name: 'Kopyala' }));
+  await screen.findByText('Davet bağlantısı kopyalandı.');
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(window.location.origin + '/salon?davet=' + token);
+  expect(document.body.innerHTML).not.toContain(token);
+  const toggle = screen.getByRole('button', { name: 'Davet bağlantısı' });
+  fireEvent.click(toggle);
+  fireEvent.keyDown(revealInvite(), { key: 'Escape' });
+  expect(document.activeElement).toBe(toggle);
+  expect(document.body.innerHTML).not.toContain(token);
+  fireEvent.click(toggle);
+  revealInvite();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  fireEvent(document, new Event('visibilitychange'));
+  hidden.mockRestore();
+  expect(document.body.innerHTML).not.toContain(token);
+});
+
+it('offers manual copy without revealing the private link automatically when clipboard access fails', async () => {
+  database = [ownedPrivateRoom];
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Kopyala' }));
+  await screen.findByText(/Kopyalanamadı/);
+  expect(document.body.innerHTML).not.toContain(token);
+  const input = revealInvite();
   const url = new URL(input.value);
   expect(url.pathname).toBe('/salon');
   expect([...url.searchParams.entries()]).toEqual([['davet', token]]);
-  fireEvent.click(screen.getByRole('button', { name: 'Kopyala' }));
-  await screen.findByText(/Bağlantıyı alandan seçerek/);
 });
 
 it('waits for a fresh directory before restoring an owner’s private room and invite', async () => {
@@ -793,7 +816,7 @@ it('waits for a fresh directory before restoring an owner’s private room and i
   render(<EtutApp />);
   await screen.findByRole('heading', { name: invitation.name, level: 1 });
   fireEvent.click(screen.getByText('Davet bağlantısı'));
-  expect(screen.getByLabelText('Özel oda davet bağlantısı')).toBeTruthy();
+  revealInvite();
 
   gateway.listRoomDirectory.mockReturnValueOnce(beforeCache.promise).mockReturnValueOnce(afterCache.promise);
   act(() => roomUpdate());
@@ -818,7 +841,7 @@ it('waits for a fresh directory before restoring an owner’s private room and i
   fireEvent.click(await screen.findByRole('button', { name: 'Tekrar dene' }));
   await screen.findByRole('heading', { name: invitation.name, level: 1 });
   fireEvent.click(screen.getByText('Davet bağlantısı'));
-  const input = screen.getByLabelText<HTMLInputElement>('Özel oda davet bağlantısı');
+  const input = revealInvite();
   expect(new URL(input.value).searchParams.get('davet')).toBe(replacement);
   expect(gateway.leaveRoom).not.toHaveBeenCalled();
 });
@@ -839,14 +862,32 @@ it('updates the off-page owner link only after confirmation and keeps the curren
 
   fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı yenile' }));
   fireEvent.click(screen.getByRole('button', { name: 'Yeni bağlantı oluştur' }));
-  await waitFor(() => {
-    const input = screen.getByLabelText('Özel oda davet bağlantısı') as HTMLInputElement;
-    expect(new URL(input.value).searchParams.get('davet')).toBe(replacement);
-  });
+  await screen.findByText('Davet bağlantısı yenilendi.');
+  expect(screen.queryByLabelText('Özel oda davet bağlantısı')).toBeNull();
+  expect(new URL(revealInvite().value).searchParams.get('davet')).toBe(replacement);
   expect(gateway.rotateRoomInvite).toHaveBeenCalledExactlyOnceWith(account.id, invitation.id, token, expect.any(AbortSignal));
   expect(screen.getByRole('heading', { name: invitation.name, level: 1 })).toBe(heading);
   expect(screen.getByRole('region', { name: 'Masa düzeni' })).toBeTruthy();
   await act(async () => refreshed.resolve({ ...directory, activeRoom: { ...ownedPrivateRoom, inviteToken: replacement } }));
+});
+
+it('keeps a newer directory invite when an earlier rotation finishes late', async () => {
+  database = [ownedPrivateRoom];
+  const lateRotation = Promise.withResolvers<string>();
+  gateway.rotateRoomInvite.mockReturnValueOnce(lateRotation.promise);
+  render(<EtutApp />);
+  await screen.findByRole('heading', { name: invitation.name, level: 1 });
+  fireEvent.click(screen.getByText('Davet bağlantısı'));
+  fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı yenile' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Yeni bağlantı oluştur' }));
+  const latest = 'c'.repeat(48);
+  database = [{ ...ownedPrivateRoom, inviteToken: latest }];
+  await act(async () => roomUpdate());
+  expect(screen.queryByRole('button', { name: 'Yeni bağlantı oluştur' })).toBeNull();
+  // Observe the local update before a subsequent refresh could repair a stale value.
+  gateway.listRoomDirectory.mockReturnValueOnce(Promise.withResolvers<RoomDirectory>().promise);
+  await act(async () => lateRotation.resolve('b'.repeat(48)));
+  expect(new URL(revealInvite().value).searchParams.get('davet')).toBe(latest);
 });
 
 it('recovers the new invite from the directory when the rotation response is lost', async () => {
@@ -866,10 +907,9 @@ it('recovers the new invite from the directory when the rotation response is los
   fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı yenile' }));
   fireEvent.click(screen.getByRole('button', { name: 'Yeni bağlantı oluştur' }));
 
-  await waitFor(() => {
-    const input = screen.getByLabelText('Özel oda davet bağlantısı') as HTMLInputElement;
-    expect(new URL(input.value).searchParams.get('davet')).toBe(replacement);
-  });
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Yeni bağlantı oluştur' })).toBeNull());
+  expect(screen.queryByLabelText('Özel oda davet bağlantısı')).toBeNull();
+  expect(new URL(revealInvite().value).searchParams.get('davet')).toBe(replacement);
   expect(gateway.rotateRoomInvite).toHaveBeenCalledOnce();
   expect(screen.queryByRole('alert')).toBeNull();
 });
@@ -934,7 +974,7 @@ it('cancels an invite rotation on same-account reauthentication and preserves th
   });
   await screen.findByRole('heading', { name: invitation.name, level: 1 });
   fireEvent.click(screen.getByText('Davet bağlantısı'));
-  const link = screen.getByLabelText<HTMLInputElement>('Özel oda davet bağlantısı');
+  const link = revealInvite();
   expect(new URL(link.value).searchParams.get('davet')).toBe(currentInviteToken);
 
   await act(async () => lateRotation.resolve('b'.repeat(48)));
@@ -1159,6 +1199,7 @@ it('keeps the current room during a verification outage and closes it on confirm
   render(<EtutApp />);
   const room = await screen.findByRole('heading', { name: invitation.name, level: 1 });
   fireEvent.click(screen.getByText('Davet bağlantısı'));
+  revealInvite();
 
   const unavailable = new Error('Oturum doğrulanamadı. Tekrar dene.');
   gateway.listRoomDirectory.mockRejectedValueOnce(unavailable);
@@ -1189,7 +1230,7 @@ it.each(['directory', 'timer'] as const)('blocks the salon on account denial fro
   await screen.findByRole('heading', { name: invitation.name, level: 1 });
   await screen.findByText('Özel odanın parçası');
   fireEvent.click(screen.getByText('Davet bağlantısı'));
-  expect(screen.getByLabelText('Özel oda davet bağlantısı')).toBeTruthy();
+  revealInvite();
 
   const late = Promise.withResolvers<RoomDirectory>();
   gateway.listRoomDirectory.mockReturnValueOnce(late.promise);

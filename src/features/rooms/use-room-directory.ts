@@ -406,14 +406,17 @@ export function useRoomDirectory(inviteToken: string | null) {
         setSnapshot((current) => {
           if (!current || current.accountId !== roomAccountId) return current;
           const { activeRoom, privatePage } = current.directory;
+          // Realtime may already have delivered a later rotation from another tab.
+          const replaceToken = (entry: ConnectedRoom) =>
+            entry.id === room.id && entry.inviteToken === previousToken ? { ...entry, inviteToken } : entry;
           return {
             ...current,
             directory: {
               ...current.directory,
-              activeRoom: activeRoom?.id === room.id ? { ...activeRoom, inviteToken } : activeRoom,
+              activeRoom: activeRoom && replaceToken(activeRoom),
               privatePage: {
                 ...privatePage,
-                rooms: privatePage.rooms.map(entry => entry.id === room.id ? { ...entry, inviteToken } : entry),
+                rooms: privatePage.rooms.map(replaceToken),
               },
             },
           };

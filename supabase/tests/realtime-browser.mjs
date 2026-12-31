@@ -321,7 +321,12 @@ async function verifyRealtime() {
     await owner.page.getByRole('button', { name: 'Bağlantıyı yenile', exact: true }).click();
     await owner.page.getByRole('button', { name: 'Yeni bağlantı oluştur', exact: true }).click();
     await owner.page.getByText('Davet bağlantısı yenilendi.', { exact: true }).waitFor();
-    const link = await owner.page.getByLabel('Özel oda davet bağlantısı').inputValue();
+    const inviteField = owner.page.getByLabel('Özel oda davet bağlantısı');
+    assert.equal(await inviteField.count(), 0, 'Rotating an invitation never reveals its replacement automatically');
+    await owner.page.getByRole('button', { name: 'Bağlantıyı göster', exact: true }).press('Enter');
+    const link = await inviteField.inputValue();
+    await inviteField.press('Escape');
+    assert.equal(await inviteField.count(), 0, 'Escape removes the private URL from the document');
     const renewedInvite = URL.parse(link);
     const renewedToken = renewedInvite?.searchParams.get('davet');
     assert.ok(renewedInvite?.origin === appOrigin && renewedInvite.pathname === '/salon' &&
