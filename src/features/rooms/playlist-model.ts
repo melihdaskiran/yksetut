@@ -16,13 +16,14 @@ export type RoomPlaylist = {
 };
 
 export const playlistLimit = 12;
+export const maxTrackTitleLength = 80;
 
 type TrackSource = Pick<TrackInput, 'provider' | 'mediaId'>;
 
 const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com']);
 const youtubeEmbedHosts = new Set(['youtube-nocookie.com', 'www.youtube-nocookie.com']);
-const youtubeIdPattern = /^[a-zA-Z0-9_-]{11}$/;
-const spotifyIdPattern = /^[a-zA-Z0-9]{22}$/;
+export const youtubeIdPattern = /^[a-zA-Z0-9_-]{11}$/;
+export const spotifyIdPattern = /^[a-zA-Z0-9]{22}$/;
 
 export function parseTrackLink(raw: string): TrackSource | null {
   const value = raw.trim();

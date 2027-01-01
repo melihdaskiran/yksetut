@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { spotifyMediaId, trackTitle, youtubeMediaId } from './session-response';
 import { chatMessageBody } from './chat-response';
 import { privacyNoticeVersion } from '@/features/auth/profile-model';
 import type { EtutAction } from '@/features/rooms/rooms-contract';
@@ -66,10 +67,10 @@ export const validators = {
   etut_report_message: z.strictObject({ ...room, p_message_id: id }),
   etut_set_chat_block: z.strictObject({ ...room, p_user_id: id, p_blocked: z.boolean() }),
   etut_get_playlist: z.strictObject(room),
-  etut_add_track: z.strictObject({
-    ...room, p_provider: z.enum(['youtube', 'spotify']),
-    p_media_id: z.string().regex(/^[A-Za-z0-9_-]{11,22}$/), p_title: z.string().min(1).max(160),
-  }),
+  etut_add_track: z.discriminatedUnion('p_provider', [
+    z.strictObject({ ...room, p_provider: z.literal('youtube'), p_media_id: youtubeMediaId, p_title: trackTitle }),
+    z.strictObject({ ...room, p_provider: z.literal('spotify'), p_media_id: spotifyMediaId, p_title: trackTitle }),
+  ]),
   etut_select_track: z.strictObject({ ...room, p_track_id: id.nullable() }),
   etut_remove_track: z.strictObject({ ...room, p_track_id: id }),
   etut_get_progress: empty,

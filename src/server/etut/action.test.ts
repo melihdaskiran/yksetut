@@ -510,6 +510,41 @@ it.each([
 });
 
 it.each([
+  { provider: 'youtube', mediaId: 'LocalVideo12', title: 'Video' },
+  { provider: 'youtube', mediaId: 'LocalVideo1', title: '  \t ' },
+  { provider: 'spotify', mediaId: 'LocalVideo1', title: 'Parça' },
+  { provider: 'spotify', mediaId: 'a'.repeat(21) + '_', title: 'Parça' },
+  { provider: 'spotify', mediaId: 'a'.repeat(22), title: 'a'.repeat(81) },
+])('rejects mismatched $provider links and invalid titles before authentication', async ({ provider, mediaId, title }) => {
+  const input = { ...roomInput, p_provider: provider, p_media_id: mediaId, p_title: title };
+  const response = await runAction(request(JSON.stringify(input), undefined, 'add-track'), 'add-track');
+  expect(response.status).toBe(400);
+  expect(db.auth.getUser).not.toHaveBeenCalled();
+  expect(db.rpc).not.toHaveBeenCalled();
+});
+
+it('trims a Spotify title and counts Unicode characters like the database', async () => {
+  const input = { ...roomInput, p_provider: 'spotify', p_media_id: 'a'.repeat(22), p_title: '🌙'.repeat(80) };
+  db.rpc.mockResolvedValueOnce({ data: null, error: null });
+  const body = JSON.stringify({ ...input, p_title: `  ${input.p_title}  ` });
+  expect((await runAction(request(body, undefined, 'add-track'), 'add-track')).status).toBe(200);
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_add_track', input);
+});
+
+it.each([
+  { tracks: [roomPlaylist.tracks[0], { ...roomPlaylist.tracks[1], id: roomPlaylist.selectedId }] },
+  { tracks: [roomPlaylist.tracks[0], { ...roomPlaylist.tracks[0], id: roomPlaylist.tracks[1].id }] },
+  { startedAt: roomPlaylist.serverNow + 1 },
+  { startedAt: -1 },
+])('withholds ambiguous queues and invalid playback clocks', async invalid => {
+  db.rpc.mockResolvedValueOnce({ data: { ...roomPlaylist, ...invalid }, error: null });
+  const response = await runAction(request(JSON.stringify(roomInput), undefined, 'get-playlist'), 'get-playlist');
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it.each([
   roomPlaylist,
   { ...roomPlaylist, tracks: [], selectedId: null, startedAt: null },
 ])('projects ordered playlist entries and their selection', async playlist => {

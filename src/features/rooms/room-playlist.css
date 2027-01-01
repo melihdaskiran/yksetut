@@ -52,9 +52,9 @@
 
 .room-playlist-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
   align-items: start;
-  gap: 12px;
+  gap: clamp(18px, 3cqw, 32px);
 }
 
 .room-playlist-pane,
@@ -65,16 +65,14 @@
 }
 
 .room-playlist-pane {
-  padding: clamp(10px, 2.2vw, 15px);
-  border: 1px solid var(--playlist-line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--playlist-panel), #000 13%);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .room-playlist-pane h3 {
   margin: 0;
   font-size: 14px;
   font-weight: 750;
+  color: var(--playlist-muted);
 }
 
 .room-playlist-count {
@@ -90,21 +88,19 @@
 }
 
 .room-playlist-selected-track strong {
-  font: 750 clamp(16px, 3vw, 20px)/1.2 var(--et-display, system-ui, sans-serif);
+  max-width: 100%;
+  letter-spacing: -.03em;
+  font: 750 clamp(21px, 3.4cqw, 30px)/1.1 var(--et-display, system-ui, sans-serif);
   overflow-wrap: anywhere;
 }
 
 .room-playlist-provider,
 .room-playlist-track-icon {
-  border: 1px solid var(--playlist-line);
-  background: color-mix(in srgb, var(--playlist-panel), #fff 6%);
   color: #ffacb4;
 }
 
 .room-playlist-provider {
-  padding: 3px 7px;
-  border-radius: 999px;
-  font-size: 11px;
+  font: 600 12px/1.25 var(--et-mono, monospace);
   font-weight: 650;
 }
 
@@ -137,7 +133,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 34px;
+  min-height: 44px;
   padding: 6px 9px;
   border: 1px solid var(--playlist-line);
   border-radius: 8px;
@@ -164,7 +160,7 @@
 }
 
 .room-playlist .room-playlist-icon-button {
-  width: 35px;
+  width: 44px;
   padding-inline: 0;
 }
 
@@ -177,7 +173,7 @@
 .room-playlist-external {
   display: inline-flex;
   align-items: center;
-  min-height: 34px;
+  min-height: 44px;
   gap: 5px;
   color: var(--playlist-accent);
   font-size: 12px;
@@ -192,8 +188,7 @@
 
 .room-playlist-queue {
   display: grid;
-  gap: 6px;
-  max-height: 316px;
+  max-height: 392px;
   margin: 0;
   padding: 0;
   overflow: auto;
@@ -207,13 +202,13 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--playlist-line);
-  border-radius: 9px;
+  padding: 8px 4px;
+  border-block-end: 1px solid var(--playlist-line);
+  border-inline-start: 2px solid transparent;
 }
 
 .room-playlist-track[data-selected="true"] {
-  border-color: color-mix(in srgb, var(--playlist-accent), var(--playlist-line) 72%);
+  border-inline-start-color: var(--playlist-accent);
   background: color-mix(in srgb, var(--playlist-panel), var(--playlist-accent) 6%);
 }
 
@@ -222,7 +217,6 @@
   width: 29px;
   aspect-ratio: 1;
   place-items: center;
-  border-radius: 7px;
 }
 
 .room-playlist-track-text {
@@ -232,7 +226,7 @@
 }
 
 .room-playlist-track-text strong {
-  font-size: 12px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 
@@ -251,6 +245,7 @@
   gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--playlist-line);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .room-playlist-form label {
@@ -270,7 +265,7 @@
 .room-playlist-form input {
   width: 100%;
   min-width: 0;
-  min-height: 39px;
+  min-height: 44px;
   padding: 7px 9px;
   border: 1px solid var(--playlist-line);
   border-radius: 8px;
@@ -283,8 +278,59 @@
   border-color: #ffacb4;
 }
 
-@container room-playlist (max-width: 475px) {
+.room-playlist-track-actions button.room-playlist-icon-button {
+  border: 0;
+  background: transparent;
+  color: var(--playlist-muted);
+}
+
+.room-playlist-track-actions button:hover:not(:disabled),
+.room-playlist-track[data-selected="true"] .room-playlist-track-text span {
+  color: var(--playlist-accent);
+}
+
+.room-playlist-queue:focus-visible,
+.room-playlist-track:focus-within {
+  outline: 2px solid var(--playlist-accent);
+  outline-offset: -2px;
+}
+
+.room-playlist-duplicate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--playlist-accent);
+  font-size: 13px;
+}
+
+.room-playlist-duplicate p {
+  flex: 1 1 140px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.room-playlist-duplicate button {
+  min-height: 44px;
+  padding-inline: 6px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@container room-playlist (width > 600px) {
+  .room-playlist-pane-heading {
+    min-height: 44px;
+  }
+}
+
+@container room-playlist (max-width: 600px) {
   .room-playlist-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .room-playlist-pane + .room-playlist-pane {
+    padding-block-start: 14px;
+    border-block-start: 1px solid var(--playlist-line);
   }
 }

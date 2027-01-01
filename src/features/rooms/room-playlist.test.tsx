@@ -75,6 +75,48 @@ describe('RoomPlaylistPanel', () => {
     expect((await screen.findByRole('status')).textContent).toBe('Bağlantı öneri listesinde.');
   });
 
+  it.each([
+    [youtube, `https://youtu.be/${youtube.mediaId}?si=local`],
+    [youtube, `https://music.youtube.com/watch?v=${youtube.mediaId}&list=queue`],
+    [spotify, `https://open.spotify.com/intl-tr/track/${spotify.mediaId}?si=local`],
+  ] as const)('locates a duplicate from %s without adding it or opening an external player', (track, url) => {
+    const setup = props();
+    const { rerender, container } = render(<RoomPlaylistPanel {...setup} playlist={activePlaylist} />);
+    const link = screen.getByRole<HTMLInputElement>('textbox', { name: /Spotify parça bağlantısı/ });
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Öner' });
+    fireEvent.change(link, { target: { value: url } });
+    const hint = screen.getByRole('status');
+    expect(hint.textContent).toBe(`${track.title} zaten listede.`);
+    expect(link.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(submit.disabled).toBe(true);
+    fireEvent.submit(link.form!);
+    expect(setup.onAdd).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Listede göster' }));
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: track.title }));
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(setup.onSelect).not.toHaveBeenCalled();
+
+    rerender(<RoomPlaylistPanel {...setup} playlist={emptyPlaylist} />);
+    expect(screen.queryByRole('button', { name: 'Listede göster' })).toBeNull();
+    expect(submit.disabled).toBe(false);
+    expect(link.value).toBe(url);
+  });
+
+  it('requires a new opt-in if the selected source changes under the same record and start time', () => {
+    const setup = props();
+    const { rerender, container } = render(<RoomPlaylistPanel {...setup} playlist={activePlaylist} />);
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'YouTube oynatıcısını aç' }));
+    open();
+    const replacement = { ...youtube, mediaId: 'LocalVideo2' };
+    rerender(<RoomPlaylistPanel {...setup} playlist={{ ...activePlaylist, tracks: [replacement] }} />);
+    expect(container.querySelector('iframe')).toBeNull();
+    open();
+    expect(container.querySelector('iframe')?.src).toContain('/embed/LocalVideo2?');
+    rerender(<RoomPlaylistPanel {...setup} playlist={{ ...activePlaylist, tracks: [{ ...spotify, id: youtube.id }] }} />);
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'YouTube oynatıcısını aç' })).toBeNull();
+  });
+
   it('shows add failures without losing the suggestion and disables proposals when full', async () => {
     const setup = props();
     setup.onAdd.mockRejectedValueOnce(new Error('Bağlantı kesildi.'));
@@ -117,7 +159,10 @@ describe('RoomPlaylistPanel', () => {
     expect(screen.queryByTitle('YouTube oynatıcı · Gece müziği')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'YouTube oynatıcısını aç' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Oynatıcıyı kapat' }));
+    const close = screen.getByRole('button', { name: 'Oynatıcıyı kapat' });
+    close.focus();
+    fireEvent.click(close);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'YouTube oynatıcısını aç' }));
     expect(screen.queryByTitle('YouTube oynatıcı · Gece müziği')).toBeNull();
     expect(setup.getStartSeconds).toHaveBeenCalledTimes(2);
 
