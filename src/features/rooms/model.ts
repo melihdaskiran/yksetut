@@ -1,3 +1,5 @@
+import { validRoomCapacity, validRoomLabel, validRoomPassword } from './room-limits';
+
 export type Room = {
   id: string;
   name: string;
@@ -81,17 +83,16 @@ type RoundState = {
 };
 
 export function validateRoom(input: RoomInput): string | null {
-  const name = input.name.trim();
-  if (name.length < 2 || name.length > 80) {
+  if (!validRoomLabel(input.name, 2)) {
     return 'Oda adı 2–80 karakter arasında olmalı.';
   }
   if (!input.subject.trim()) {
     return 'Bir ders seç.';
   }
-  if (input.subject.trim().length > 80) {
+  if (!validRoomLabel(input.subject, 1)) {
     return 'Ders adı en fazla 80 karakter olabilir.';
   }
-  if (!Number.isInteger(input.capacity) || input.capacity < 2 || input.capacity > 50) {
+  if (!validRoomCapacity(input.capacity)) {
     return 'Oda kapasitesi 2–50 kişi arasında olmalı.';
   }
   if (!Number.isInteger(input.workMinutes) || input.workMinutes < 5 || input.workMinutes > 120) {
@@ -100,11 +101,8 @@ export function validateRoom(input: RoomInput): string | null {
   if (!Number.isInteger(input.breakMinutes) || input.breakMinutes < 1 || input.breakMinutes > 30) {
     return 'Mola süresi 1–30 dakika arasında olmalı.';
   }
-  if (input.visibility === 'private' && input.password) {
-    const passwordLength = new TextEncoder().encode(input.password).length;
-    if (passwordLength < 6 || passwordLength > 72) {
-      return 'Oda şifresi 6–72 bayt arasında olmalı.';
-    }
+  if (input.visibility === 'private' && input.password && !validRoomPassword(input.password)) {
+    return 'Oda şifresi 6–72 bayt arasında olmalı.';
   }
   return null;
 }

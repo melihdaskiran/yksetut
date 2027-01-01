@@ -5,7 +5,10 @@ import { Input } from '@/components/ui/input';
 import { accessError } from './access-error';
 import { validateRoom } from './model';
 import type { RoomInput } from './model';
+import { passwordBytes, validRoomPassword } from './room-limits';
+import { RoomSetupPreview } from './room-setup-preview';
 import './rooms.css';
+import './room-setup.css';
 
 type CreateRoomFormProps = {
   onCreate: (input: RoomInput) => void | Promise<void>;
@@ -19,12 +22,33 @@ const presets = [
   { value: 'long', workMinutes: 50, breakMinutes: 10 },
 ] as const;
 
+function RoomPasswordField({ disabled }: { disabled: boolean }) {
+  const passwordId = useId();
+  const hintId = useId();
+  const [password, setPassword] = useState({ bytes: 0, invalid: false });
+
+  return (
+    <div className="room-field">
+      <label htmlFor={passwordId}>Oda parolası <small>İsteğe bağlı</small></label>
+      <Input
+        id={passwordId} name="roomPassword" type="password" autoComplete="new-password"
+        aria-describedby={hintId} aria-invalid={password.invalid} disabled={disabled}
+        onChange={({ currentTarget: { value } }) => {
+          setPassword({ bytes: passwordBytes(value), invalid: Boolean(value) && !validRoomPassword(value) });
+        }}
+      />
+      <small id={hintId} aria-live="polite">
+        {password.bytes ? `${password.bytes} bayt · 6–72 bayt olmalı` : 'Parola eklersen davet bağlantısı tek başına yetmez.'}
+      </small>
+    </div>
+  );
+}
+
 export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false }: CreateRoomFormProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
-  const passwordId = useId();
-  const passwordHintId = useId();
+  const [capacity, setCapacity] = useState(6);
   const [privateRoom, setPrivateRoom] = useState(false);
   const [preset, setPreset] = useState<string>(presets[0].value);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +109,7 @@ export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false 
   return (
     <dialog
       ref={dialogRef}
-      className="room-modal"
+      className="room-modal room-setup"
       aria-labelledby={titleId}
       onCancel={event => {
         event.preventDefault();
@@ -95,6 +119,7 @@ export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false 
         if (!busy && event.target === event.currentTarget) onClose();
       }}
     >
+      <RoomSetupPreview capacity={capacity} />
       <form className="room-modal-content" onSubmit={submit} onChange={() => setError(null)} aria-busy={busy}>
         <div className="room-modal-header">
           <h2 id={titleId}>Oda oluştur</h2>
@@ -105,16 +130,17 @@ export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false 
 
         <label className="room-field">
           <span>Oda adı</span>
-          <Input ref={nameRef} name="name" required minLength={2} maxLength={80} placeholder="Gece matematik etüdü" disabled={busy} />
+          <Input ref={nameRef} name="name" required minLength={2} maxLength={160} placeholder="Gece matematik etüdü" disabled={busy} />
         </label>
         <div className="room-form-grid">
           <label className="room-field">
             <span>Ders veya konu</span>
-            <Input name="subject" required maxLength={80} placeholder="Matematik" disabled={busy} />
+            <Input name="subject" required maxLength={160} placeholder="Matematik" disabled={busy} />
           </label>
           <label className="room-field">
             <span>Kapasite</span>
-            <Input name="capacity" type="number" min={2} max={50} step={1} defaultValue={6} required disabled={busy} />
+            <Input name="capacity" type="number" min={2} max={50} step={1} defaultValue={6} required disabled={busy}
+              onChange={event => setCapacity(event.currentTarget.valueAsNumber)} />
           </label>
         </div>
 
@@ -130,15 +156,14 @@ export function CreateRoomForm({ onCreate, onClose, allowInvitePassword = false 
               <span>Özel</span>
             </label>
           </div>
+          {allowInvitePassword && (
+            <small aria-live="polite">
+              {privateRoom ? 'Yalnızca davet bağlantısıyla katılınır.' : 'Odan salonda görünür. Herkes katılabilir.'}
+            </small>
+          )}
         </fieldset>
 
-        {allowInvitePassword && privateRoom && (
-          <div className="room-field">
-            <label htmlFor={passwordId}>Oda parolası <small>İsteğe bağlı</small></label>
-            <Input id={passwordId} name="roomPassword" type="password" autoComplete="new-password" aria-describedby={passwordHintId} disabled={busy} />
-            <small id={passwordHintId}>Katılanlardan davet bağlantısına ek olarak bu parola istenir.</small>
-          </div>
-        )}
+        {allowInvitePassword && privateRoom && <RoomPasswordField disabled={busy} />}
 
         <fieldset className="room-field room-fieldset" disabled={busy}>
           <legend>Odak ve mola süreleri</legend>

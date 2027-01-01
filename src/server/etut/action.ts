@@ -130,7 +130,14 @@ function replyToRpcError(error: { message: string; code?: string }, status: numb
 }
 
 function matchesRoomRequest(room: ConnectedRoom, args: ActionArguments, viewerId: string | undefined) {
-  if ('p_visibility' in args) return room.ownerId === viewerId && room.visibility === args.p_visibility;
+  if ('p_visibility' in args) {
+    return room.ownerId === viewerId && room.visibility === args.p_visibility
+      && room.name === args.p_name && room.subject === args.p_subject
+      && room.capacity === args.p_capacity
+      && room.workMinutes === args.p_work_minutes && room.breakMinutes === args.p_break_minutes
+      && room.participants === 1 && room.mySeat === 1
+      && (room.visibility === 'public' || room.inviteToken !== null);
+  }
   if (!('p_invite_token' in args)) return false;
   return (args.p_room_id === null || room.id.toLowerCase() === args.p_room_id.toLowerCase())
     && (args.p_invite_token === null || room.visibility === 'private');

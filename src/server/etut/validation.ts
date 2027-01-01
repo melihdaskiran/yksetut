@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { spotifyMediaId, trackTitle, youtubeMediaId } from './session-response';
 import { chatMessageBody } from './chat-response';
 import { privacyNoticeVersion } from '@/features/auth/profile-model';
+import { validRoomLabel, validRoomPassword } from '@/features/rooms/room-limits';
 import type { EtutAction } from '@/features/rooms/rooms-contract';
 
 const empty = z.strictObject({});
@@ -9,7 +10,7 @@ const id = z.uuid();
 const token = z.string().regex(/^[0-9a-f]{48}$/);
 const room = { p_room_id: id };
 const round = { ...room, p_round: z.int().min(1).max(2_147_483_647) };
-const password = z.string().max(72).nullable();
+const roomLabel = (minimum: number) => z.string().trim().refine(value => validRoomLabel(value, minimum));
 const cursorDate = z.iso.datetime({ offset: true }).max(40).nullable();
 
 export const validators = {
@@ -43,20 +44,21 @@ export const validators = {
   }).refine(input => (input.p_public_created_at === null) === (input.p_public_id === null)
     && (input.p_private_created_at === null) === (input.p_private_id === null)),
   etut_create_room: z.strictObject({
-    p_name: z.string().min(2).max(80),
-    p_subject: z.string().min(1).max(80),
+    p_name: roomLabel(2),
+    p_subject: roomLabel(1),
     p_capacity: z.int().min(2).max(50),
     p_visibility: z.enum(['private', 'public']),
     p_work_minutes: z.int().min(5).max(120),
     p_break_minutes: z.int().min(1).max(30),
-    p_password: password,
-  }),
+    p_password: z.string().refine(value => validRoomPassword(value)).nullable(),
+  }).refine(input => input.p_visibility === 'private' || input.p_password === null),
   etut_join_room: z.strictObject({
     p_room_id: id.nullable(),
     p_seat: z.int().min(1).max(50).nullable(),
     p_invite_token: token.nullable(),
-    p_password: password,
-  }),
+    // Short attempts still go through the database's password throttling.
+    p_password: z.string().refine(value => validRoomPassword(value, 0)).nullable(),
+  }).refine(input => input.p_room_id !== null || input.p_invite_token !== null),
   etut_leave_room: z.strictObject(room),
   etut_get_invite: z.strictObject({ p_token: token }),
   etut_rotate_room_invite: z.strictObject({ ...room, p_expected_token: token }),

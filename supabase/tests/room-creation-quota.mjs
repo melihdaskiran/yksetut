@@ -16,6 +16,7 @@ const owner = '00000000-0000-4000-8000-000000000001';
 const otherOwner = '00000000-0000-4000-8000-000000000002';
 const noProfile = '00000000-0000-4000-8000-000000000003';
 const unverified = '00000000-0000-4000-8000-000000000004';
+const releaseCheck = readFileSync(new URL('../checks/room-creation-quota.sql', import.meta.url), 'utf8');
 const quotaError = /etut_room_creation_rate_limited/;
 const db = new PGlite({ extensions: { pgcrypto } });
 
@@ -51,7 +52,9 @@ try {
     grant usage on schema auth to authenticated, anon;
     grant execute on function auth.uid() to authenticated, anon;
   `);
+  assert.deepEqual((await db.query(releaseCheck)).rows, [{ room_creation_matches_release: false }]);
   for (const file of migrations) await migrate(file);
+  assert.deepEqual((await db.query(releaseCheck)).rows, [{ room_creation_matches_release: false }]);
 
   await db.query('insert into auth.users (id, email_confirmed_at) values ($1, now()), ($2, now()), ($3, now()), ($4, null)', [
     owner, otherOwner, noProfile, unverified,
@@ -68,6 +71,7 @@ try {
     '20261208000200_etut_invite_rotation.sql',
   ]) await migrate(file);
 
+  assert.deepEqual((await db.query(releaseCheck)).rows, [{ room_creation_matches_release: true }]);
   await asMember(noProfile);
   await assert.rejects(createRoom('Profilsiz etüt'), /etut_profile_required/);
   await asMember(unverified);

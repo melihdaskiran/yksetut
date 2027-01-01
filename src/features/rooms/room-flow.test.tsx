@@ -43,6 +43,40 @@ describe('CreateRoomForm', () => {
     });
   });
 
+  it('reserves the first seat and only previews valid capacities', () => {
+    render(<CreateRoomForm onCreate={vi.fn()} onClose={vi.fn()} />);
+    const capacity = screen.getByRole('spinbutton', { name: 'Kapasite' });
+    const preview = screen.getByLabelText('Oturma planı');
+    expect(preview.textContent).toContain('5 boş sandalye');
+    for (const value of ['', '1', '3.5', '51', '1e20']) {
+      fireEvent.change(capacity, { target: { value } });
+      expect(preview.textContent).toContain('2–50 kişi');
+      expect(preview.querySelector('svg')).toBeNull();
+    }
+    for (const value of [2, 11, 50]) {
+      fireEvent.change(capacity, { target: { value: String(value) } });
+      expect(preview.textContent).toContain(`${value - 1} boş sandalye`);
+      expect(preview.querySelectorAll('svg g[stroke]')).toHaveLength(value);
+    }
+  });
+
+  it('counts password bytes as typed and clears the private draft when going public', () => {
+    render(<CreateRoomForm allowInvitePassword onCreate={vi.fn()} onClose={vi.fn()} />);
+    const selectPrivate = screen.getByRole('radio', { name: 'Özel' });
+    fireEvent.click(selectPrivate);
+    const password = screen.getByLabelText(/Oda parolası/);
+    fireEvent.change(password, { target: { value: 'ş'.repeat(37) } });
+    expect(password.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText(/74 bayt/)).toBeDefined();
+    fireEvent.change(password, { target: { value: 'ş'.repeat(36) } });
+    expect(password.getAttribute('aria-invalid')).toBe('false');
+    fireEvent.click(screen.getByRole('radio', { name: 'Herkese açık' }));
+    expect(screen.queryByLabelText(/Oda parolası/)).toBeNull();
+    fireEvent.click(selectPrivate);
+    expect(screen.getByLabelText<HTMLInputElement>(/Oda parolası/).value).toBe('');
+    expect(screen.queryByText(/72 bayt/)).toBeNull();
+  });
+
   it('creates a private room with a custom focus and break duration', () => {
     const onCreate = vi.fn();
     render(<CreateRoomForm onCreate={onCreate} onClose={vi.fn()} />);

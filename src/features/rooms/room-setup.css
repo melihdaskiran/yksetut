@@ -1,0 +1,125 @@
+.room-setup[open] {
+  display: grid;
+  grid-template-columns: 30% minmax(0, 1fr);
+  width: min(740px, calc(100% - 32px));
+}
+
+.room-setup-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 24px 16px;
+  border-right: 1px solid var(--room-line);
+  background:
+    radial-gradient(circle, color-mix(in srgb, var(--room-muted) 20%, transparent) 1px, transparent 1px) center / 16px 16px,
+    radial-gradient(ellipse at center, color-mix(in srgb, var(--room-accent) 6%, transparent), transparent 75%),
+    color-mix(in srgb, var(--room-panel), #080713 48%);
+  color: var(--room-muted);
+  text-align: center;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.room-setup-plan {
+  display: grid;
+  width: 100%;
+  height: 230px;
+  place-items: center;
+}
+
+.room-setup-plan svg {
+  width: 100%;
+  height: 100%;
+  max-height: 230px;
+}
+
+.room-setup-preview strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 19px;
+  letter-spacing: -.03em;
+  color: var(--room-accent);
+}
+
+.room-setup .room-modal-content {
+  min-width: 0;
+  gap: 14px;
+  padding: 24px;
+}
+
+.room-setup .room-field small {
+  font-size: 12px;
+}
+
+.room-setup input[aria-invalid="true"] + small {
+  color: var(--room-accent);
+}
+
+.room-setup .room-choice-group {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+}
+
+.room-setup .room-choice span {
+  display: grid;
+  min-height: 40px;
+  place-items: center;
+  padding: 6px;
+}
+
+.room-setup .room-field > input {
+  height: 42px;
+}
+
+@media (max-width: 700px) {
+  .room-setup[open] {
+    width: min(480px, calc(100% - 24px));
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .room-setup-preview {
+    flex-direction: row;
+    gap: 16px;
+    padding: 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--room-line);
+    font-size: 13px;
+    text-align: left;
+  }
+
+  .room-setup-preview strong {
+    font-size: 16px;
+  }
+
+  .room-setup-plan {
+    width: 72px;
+    height: 56px;
+  }
+
+  .room-setup-plan svg {
+    max-height: 56px;
+  }
+
+  .room-setup .room-modal-content {
+    padding: 14px 16px 18px;
+    gap: 12px;
+  }
+
+  .room-setup .room-field > input {
+    font-size: 16px;
+  }
+
+  .room-setup .room-choice-group {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .room-setup .room-choice span,
+  .room-setup .room-field > input,
+  .room-setup .room-button {
+    min-height: 44px;
+  }
+}

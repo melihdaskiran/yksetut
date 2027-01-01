@@ -22,11 +22,13 @@ it('includes distinct rooms with valid settings and occupancy', () => {
 describe('validateRoom', () => {
   it('accepts a valid room and the supported capacity and duration boundaries', () => {
     expect(validateRoom(validRoom)).toBeNull();
+    expect(validateRoom({ ...validRoom, name: '🌙'.repeat(80), subject: '🌙'.repeat(80) })).toBeNull();
     expect(validateRoom({ ...validRoom, capacity: 2, workMinutes: 5, breakMinutes: 1 })).toBeNull();
     expect(validateRoom({ ...validRoom, capacity: 50, workMinutes: 120, breakMinutes: 30 })).toBeNull();
   });
 
   it.each([
+    [{ name: '🌙' }, 'Oda adı'],
     [{ name: ' A ' }, 'Oda adı'],
     [{ name: 'A'.repeat(81) }, 'Oda adı'],
     [{ subject: ' ' }, 'Bir ders'],

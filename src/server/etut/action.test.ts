@@ -1202,6 +1202,55 @@ it.each([
 });
 
 it.each([
+  { p_name: ' 🌙 ' }, { p_name: 'x'.repeat(81) }, { p_subject: '  ' }, { p_subject: 'a\0b' },
+  { p_password: 'kısa' }, { p_password: 'ş'.repeat(37) }, { p_password: 'abcd\0ef' },
+  { p_visibility: 'public' }, { p_capacity: 51 }, { p_capacity: 1 },
+])('rejects invalid creation settings before calling Supabase (%#)', async changes => {
+  const input = { ...createInput, ...changes };
+  const response = await runAction(request(JSON.stringify(input)), 'create-room');
+  expect(response.status).toBe(400);
+  expect(db.rpc).not.toHaveBeenCalled();
+});
+
+it('counts Unicode labels by code point and preserves all 72 password bytes', async () => {
+  const name = '🌙'.repeat(80);
+  const password = ' ' + 'ş'.repeat(35) + ' ';
+  const input = { ...createInput, p_name: ' ' + name, p_subject: ownRoom.subject + ' ', p_password: password };
+  db.rpc.mockResolvedValueOnce({ data: { ...seatedOwnRoom, name }, error: null });
+
+  const response = await runAction(request(JSON.stringify(input)), 'create-room');
+  expect(response.status).toBe(200);
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_create_room', {
+    ...createInput, p_name: name, p_password: password,
+  });
+});
+
+it.each([{ p_invite_token: null }, { p_password: 'ş'.repeat(37) }])('rejects missing join targets and oversized passwords (%#)', async changes => {
+  const input = { ...joinInput, ...changes };
+  const response = await runAction(request(JSON.stringify(input), undefined, 'join-room'), 'join-room');
+  expect(response.status).toBe(400);
+  expect(db.rpc).not.toHaveBeenCalled();
+});
+
+it('keeps short password attempts subject to the join throttle', async () => {
+  db.rpc.mockResolvedValueOnce({ data: { error: 'etut_password_rate_limited' }, error: null });
+  const input = { ...joinInput, p_password: 'a' };
+  const response = await runAction(request(JSON.stringify(input), undefined, 'join-room'), 'join-room');
+  expect(response.status).toBe(429);
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_join_room', input);
+});
+
+it.each([
+  { name: 'Başka oda' }, { subject: 'Fizik' }, { capacity: 5 }, { workMinutes: 30 }, { breakMinutes: 6 },
+  { mySeat: 2, occupiedSeats: [2] }, { participants: 2, occupiedSeats: [1, 2] }, { inviteToken: null },
+])('withholds rooms inconsistent with the requested setup or first seat (%#)', async changes => {
+  db.rpc.mockResolvedValueOnce({ data: { ...seatedOwnRoom, ...changes }, error: null });
+  const response = await runAction(request(JSON.stringify(createInput)), 'create-room');
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it.each([
   { action: 'create-room', input: createInput, room: seatedOwnRoom },
   { action: 'join-room', input: joinInput, room: guestRoom },
 ])('returns only the verified participant’s room fields after $action', async ({ action, input, room }) => {

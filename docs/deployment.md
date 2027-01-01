@@ -86,6 +86,8 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 
 `20261207000200_etut_room_creation_quota.sql` göçü, bir hesabın son 30 dakikada en fazla beş oda açmasına izin verir. Herkese açık ve özel odalar aynı kotaya dâhildir. Kotayı aşan açma isteği API üzerinden `429` döndürür. Açık odalara katılma ve odaları kullanma kotadan etkilenmez.
 
+Yayın öncesinde [salt okunur oda kotası kontrolünü](../supabase/checks/room-creation-quota.sql) çalıştır. Sorgu oda oluşturmaz ve üye kayıtlarını okumaz. `room_creation_matches_release` değeri `false` ise işlev eksik veya [beklenen sürümden](../supabase/migrations/20261207000200_etut_room_creation_quota.sql) farklıdır. Kota doğrulanana kadar sonucu başarılı sayma. İşlev gövdesindeki biçim değişiklikleri de sonucu etkiler. Yeni bir sürümde gövdeyi inceleyip kontrol dosyasındaki SHA-256 değerini güncelle ve `npm run test:db` çalıştır.
+
 Test projesinde açık ve özel toplam beş oda açıp her birinden ayrıl. Altıncı istekte form değerleri korunmalı, salon listeleri ve aktif oda değişmemeli. Ayrı bir hesap kendi kotasıyla oda açabilmeli. Davet yenileme işlemi mevcut odanın oluşturulma zamanını değiştirmeden güncel bağlantıyı göstermeli.
 
 `npm run test:supabase-browser`, mobil genişlikte açık ve özel oda sayfalarını bağımsız gezmeyi ve başka hesabın özel odasının listede görünmemesini sınar. Aynı hesapla beş oda açıldıktan sonra altıncı isteğin `429` döndürdüğünü, formun ve seçili sayfaların korunduğunu doğrular.
