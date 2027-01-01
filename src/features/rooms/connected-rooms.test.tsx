@@ -683,6 +683,86 @@ it.each(['focus', 'online', 'pageshow'] as const)('closes a revoked invite after
   expect(gateway.joinRoom).not.toHaveBeenCalled();
 });
 
+it('discards a stale invite and password offline, then checks only the link on manual retry', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  const stale = Promise.withResolvers<RoomInvite>();
+  const retry = Promise.withResolvers<RoomInvite>();
+  gateway.getInvite.mockResolvedValueOnce(invitation).mockReturnValueOnce(stale.promise).mockReturnValueOnce(retry.promise);
+  render(<EtutApp />);
+  const password = await screen.findByLabelText<HTMLInputElement>('Oda parolası');
+  fireEvent.change(password, { target: { value: 'eski parola' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Parolayı göster' }));
+  act(() => { window.dispatchEvent(new Event('focus')); });
+  const signal = gateway.getInvite.mock.lastCall?.[2] as AbortSignal;
+  act(() => { window.dispatchEvent(new Event('offline')); });
+  expect(signal.aborted).toBe(true);
+  expect(password.value).toBe('');
+  expect(screen.queryByText(invitation.name)).toBeNull();
+  expect(screen.queryByLabelText('Oda parolası')).toBeNull();
+
+  const reads = gateway.listRoomDirectory.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Daveti tekrar dene' }));
+  expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(reads);
+  expect(gateway.getInvite).toHaveBeenCalledTimes(3);
+  await act(async () => stale.resolve(invitation));
+  expect(screen.queryByText(invitation.name)).toBeNull();
+  await act(async () => retry.resolve(invitation));
+  const fresh = screen.getByLabelText<HTMLInputElement>('Oda parolası');
+  expect(fresh.value).toBe('');
+  expect(fresh.type).toBe('password');
+  expect(document.activeElement).toBe(fresh);
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+});
+
+it('does not show raw lookup errors and never retries a confirmed revoked link', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  gateway.getInvite.mockRejectedValueOnce(new Error('request failed ' + token)).mockResolvedValueOnce(null);
+  render(<EtutApp />);
+  const retry = await screen.findByRole('button', { name: 'Daveti tekrar dene' });
+  expect(document.body.textContent).not.toContain(token);
+  fireEvent.click(retry);
+  await screen.findByText('Bu davet bağlantısı geçersiz.');
+  act(() => {
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(screen.queryByRole('button', { name: 'Daveti tekrar dene' })).toBeNull();
+  expect(gateway.getInvite).toHaveBeenCalledTimes(2);
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+});
+
+it('removes an unverified invitation and cancels a retry when dismissed', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  const retry = Promise.withResolvers<RoomInvite>();
+  gateway.getInvite.mockResolvedValueOnce(invitation).mockRejectedValueOnce(new TypeError()).mockReturnValueOnce(retry.promise);
+  render(<EtutApp />);
+  await screen.findByLabelText('Oda parolası');
+  act(() => { window.dispatchEvent(new Event('focus')); });
+  fireEvent.click(await screen.findByRole('button', { name: 'Daveti tekrar dene' }));
+  const signal = gateway.getInvite.mock.lastCall?.[2] as AbortSignal;
+  expect(screen.queryByText(invitation.name)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Kapat' }));
+  expect(signal.aborted).toBe(true);
+  await act(async () => retry.resolve(invitation));
+  expect(window.location.search).toBe('');
+  expect(screen.queryByLabelText('Oda parolası')).toBeNull();
+});
+
+it('clears a successfully used link even if the dialog went offline during the join', async () => {
+  window.history.replaceState({}, '', `/salon?davet=${token}`);
+  const pending = Promise.withResolvers<ConnectedRoom>();
+  gateway.getInvite.mockResolvedValueOnce(invitation);
+  gateway.joinRoom.mockReturnValueOnce(pending.promise);
+  render(<EtutApp />);
+  fireEvent.change(await screen.findByLabelText('Oda parolası'), { target: { value: 'gece oturumu' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Odaya katıl' }));
+  act(() => { window.dispatchEvent(new Event('offline')); });
+  expect(screen.queryByLabelText('Oda parolası')).toBeNull();
+  await act(async () => pending.resolve({ ...ownedPrivateRoom, ownerId: 'host', inviteToken: null }));
+  expect(window.location.search).toBe('');
+  expect(screen.queryByText('Daveti tekrar dene')).toBeNull();
+});
+
 it('clears the cached invite form and password before checking the link again', async () => {
   window.history.replaceState({}, '', `/salon?davet=${token}`);
   const beforeCache = Promise.withResolvers<RoomInvite>();

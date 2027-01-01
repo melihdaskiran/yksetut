@@ -51,7 +51,7 @@ describe('InviteDialog', () => {
     expect(document.activeElement).toBe(joinButton);
     fireEvent.click(joinButton);
     expect(onJoin).toHaveBeenCalledExactlyOnceWith('');
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Odaya katıl' })).toBeTruthy());
   });
 
   it('keeps a password-protected invite open on rejection and lets the student retry', async () => {
@@ -70,7 +70,34 @@ describe('InviteDialog', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Odaya katıl' }));
     expect(onJoin).toHaveBeenNthCalledWith(2, ' ğüç ');
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Odaya katıl' })).toBeTruthy());
+  });
+
+  it('conceals a revealed password and lets the student correct an oversized value locally', async () => {
+    const onJoin = vi.fn().mockResolvedValue(undefined);
+    render(<InviteDialog invite={{ ...invite, requiresPassword: true }} onJoin={onJoin} onClose={vi.fn()} />);
+    const field = screen.getByLabelText<HTMLInputElement>('Oda parolası');
+    fireEvent.change(field, { target: { value: 'ş'.repeat(37) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Parolayı göster' }));
+    expect(field.type).toBe('text');
+    fireEvent.blur(window);
+    expect(field.type).toBe('password');
+    fireEvent.click(screen.getByRole('button', { name: 'Parolayı göster' }));
+    fireEvent(document, new Event('visibilitychange'));
+    expect(field.type).toBe('password');
+
+    const join = screen.getByRole('button', { name: 'Odaya katıl' });
+    fireEvent.click(join);
+    expect(screen.getByRole('alert').textContent).toContain('72 bayt');
+    expect(document.activeElement).toBe(field);
+    expect(onJoin).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: 'ş'.repeat(36) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Parolayı göster' }));
+    fireEvent.click(join);
+    expect(onJoin).toHaveBeenCalledExactlyOnceWith('ş'.repeat(36));
+    expect(field.value).toBe('');
+    expect(field.type).toBe('password');
+    await waitFor(() => expect(field.disabled).toBe(false));
   });
 
   it('can close a dialog before starting a join', () => {

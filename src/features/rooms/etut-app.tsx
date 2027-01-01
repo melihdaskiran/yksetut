@@ -358,11 +358,19 @@ export default function EtutApp() {
         <div className="etut-notice" role="status">Bu daveti açmak için Supabase bağlantısı gerekli.</div>
       )}
       {salonAvailable && inviteToken && directory.account && !directory.invite && (
-        <div className="etut-notice" role="status">Davet yükleniyor…</div>
+        <div className="etut-notice etut-invite-notice" role="status">
+          <span>Davet yükleniyor…</span>
+          <button type="button" onClick={() => clearInvite(inviteToken)}>Kapat</button>
+        </div>
       )}
       {salonAvailable && directory.invite && !directory.invite.invite && (
-        <div className="etut-notice" role="alert">
-          {directory.invite.error || "Bu davet bağlantısı geçersiz."}
+        <div className="etut-notice etut-invite-notice" role="alert">
+          {directory.invite.retryable ? (
+            <>
+              <span>Davet doğrulanamadı. Bağlantını kontrol et.</span>
+              <button type="button" onClick={directory.retryInvite}>Daveti tekrar dene</button>
+            </>
+          ) : "Bu davet bağlantısı geçersiz."}
           <button type="button" onClick={() => clearInvite(inviteToken ?? undefined)}>Kapat</button>
         </div>
       )}
@@ -551,7 +559,7 @@ export default function EtutApp() {
         <InviteDialog
           key={`${directory.accountRevision}:${inviteToken}:${invite.id}`}
           invite={invite}
-          onJoin={(password) => directory.joinRoom({ roomId: invite.id, inviteToken, password })}
+          onJoin={(password) => directory.joinRoom({ roomId: invite.id, inviteToken, password }, () => clearInvite(inviteToken))}
           onClose={() => {
             if (directory.accountSignal?.aborted === false) clearInvite(inviteToken);
           }}

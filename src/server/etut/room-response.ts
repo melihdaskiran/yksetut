@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { validRoomLabel } from '@/features/rooms/room-limits';
 import type { ConnectedRoom, RoomDirectory, RoomInvite, RoomPage } from '@/features/rooms/rooms-contract';
 
 const capacity = z.int().min(2).max(50);
@@ -14,6 +15,8 @@ const roomDetails = {
 
 export const roomInviteResponse = z.object({
   ...roomDetails,
+  name: roomDetails.name.refine(value => validRoomLabel(value, 2)),
+  subject: roomDetails.subject.refine(value => validRoomLabel(value, 1)),
   requiresPassword: z.boolean(),
 }).nullable() satisfies z.ZodType<RoomInvite | null>;
 

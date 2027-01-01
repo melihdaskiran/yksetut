@@ -15,7 +15,7 @@ type RoomRequest = { accountId: string; history: PageHistory };
 type RoomSnapshot = RoomRequest & { directory: RoomDirectory };
 type ScopedMessage = { accountId: string; message: string };
 type DirectoryError = ScopedMessage & ({ denied: true; code: AccountAccessDeniedCode } | { denied: false; history: PageHistory });
-type InviteSnapshot = { accountId: string; token: string; invite: RoomInvite | null; error?: string };
+type InviteSnapshot = { accountId: string; token: string; invite: RoomInvite | null; retryable?: boolean };
 type InviteSync = { refresh: () => void; expire: (token: string) => void; invalidate: () => void };
 type AccessScope = { accountId: string; denied: boolean; sessionLifetime: AbortController };
 type AccountSession = { account: Account | null; revision: number; signal: AbortSignal | undefined };
@@ -228,6 +228,12 @@ export function useRoomDirectory(inviteToken: string | null) {
       cancelInviteRead();
       setInviteSnapshot({ accountId: inviteAccountId, token, invite: null });
     };
+    const unavailable = () => {
+      if (!isCurrent() || expired) return;
+      cancelInviteRead();
+      // A failed check cannot confirm that a previously opened invitation is still valid.
+      setInviteSnapshot({ accountId: inviteAccountId, token, invite: null, retryable: true });
+    };
     const refreshInvite: InviteSync["refresh"] = () => {
       if (!isCurrent() || expired) return;
       cancelInviteRead();
@@ -242,10 +248,7 @@ export function useRoomDirectory(inviteToken: string | null) {
         if (!isLatest()) return;
         if (isAccountAccessDenied(error)) return denyAccess(scope, error);
         if (isRoomAccessDenied(error) && error.code === "etut_room_not_found") return expire(token);
-        setInviteSnapshot((previous) => {
-          if (previous?.accountId === inviteAccountId && previous.token === token && previous.invite) return previous;
-          return { accountId: inviteAccountId, token, invite: null, error: errorMessage(error, "Davet yüklenemedi.") };
-        });
+        unavailable();
       }).finally(() => {
         if (inviteRead === read) inviteRead = null;
       });
@@ -258,9 +261,12 @@ export function useRoomDirectory(inviteToken: string | null) {
         cancelInviteRead();
       },
     };
+    window.addEventListener("offline", unavailable);
     refreshInvite();
     return () => {
       active = false;
+      window.removeEventListener("offline", unavailable);
+      setInviteSnapshot(undefined);
       cancelInviteRead();
       inviteSync.current = null;
     };
@@ -371,10 +377,16 @@ export function useRoomDirectory(inviteToken: string | null) {
     return runMutation((gateway, accountId, signal) => gateway.createRoom(accountId, input, signal), room => updateMembership(room, room));
   }
 
-  function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[1]) {
+  function retryInvite() {
+    if (!currentInvite?.retryable || !inviteSync.current) return;
+    setInviteSnapshot(undefined);
+    inviteSync.current.refresh();
+  }
+
+  function joinRoom(join: Parameters<RoomsGateway["joinRoom"]>[1], onJoined?: () => void) {
     const version = mutationVersion.current;
+    const invite = inviteSync.current;
     return runMutation(async (gateway, accountId, signal) => {
-      const invite = inviteSync.current;
       try {
         return await gateway.joinRoom(accountId, join, signal);
       } catch (error) {
@@ -383,7 +395,11 @@ export function useRoomDirectory(inviteToken: string | null) {
         }
         throw error;
       }
-    }, room => updateMembership(room, room));
+    }, room => {
+      updateMembership(room, room);
+      // A connectivity change can unmount the form while a successful join is in flight.
+      if (invite === inviteSync.current) onJoined?.();
+    });
   }
 
   function leaveRoom(room: ConnectedRoom) {
@@ -469,6 +485,7 @@ export function useRoomDirectory(inviteToken: string | null) {
     ready: Boolean(visibleSnapshot),
     error: visibleError,
     invite: currentInvite,
+    retryInvite,
     refresh,
     onRoomAccessLost,
     createRoom,

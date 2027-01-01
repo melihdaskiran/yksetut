@@ -322,10 +322,16 @@ async function verifyRealtime() {
     await guest.page.goto(`${appOrigin}/salon?davet=${inviteToken}`);
     const dialog = guest.page.getByRole('dialog', { name: 'Özel oda daveti' });
     await dialog.getByRole('heading', { name: roomName, exact: true }).waitFor();
-    await dialog.getByLabel('Oda parolası').waitFor();
+    await dialog.getByLabel('Oda parolası').fill(roomPassword);
+    await dialog.getByRole('button', { name: 'Parolayı göster' }).press('Enter');
+    await dialog.getByRole('button', { name: 'Parolayı gizle' }).waitFor();
     const guestContext = guest.page.context();
     await guestContext.setOffline(true);
     assert.equal(await guest.page.evaluate(() => navigator.onLine), false);
+    await guest.page.getByRole('button', { name: 'Daveti tekrar dene' }).waitFor();
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await guest.page.getByText(roomName, { exact: true }).count(), 0);
+    assert.equal(await guest.page.getByLabel('Oda parolası').count(), 0);
 
     const beforeRotation = owner.watch.updates.length;
     await owner.page.getByText('Davet bağlantısı', { exact: true }).click();

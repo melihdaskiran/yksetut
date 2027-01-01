@@ -1,14 +1,20 @@
 .access-dialog {
-  width: min(434px, calc(100% - 32px));
+  width: min(458px, calc(100% - 24px));
 }
 
+.access-dialog .room-modal-content,
 .access-form {
   display: grid;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  min-width: 0;
 }
 
 .access-dialog .room-modal-header h2 {
-  font-size: clamp(22px, 5vw, 28px);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--room-muted);
+  letter-spacing: 0;
 }
 
 .access-dialog button:disabled {
@@ -17,24 +23,88 @@
 }
 
 .invite-room-heading {
-  padding: 14px 16px;
-  border: 1px solid var(--room-line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--room-panel), #fff 4%);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(60px, 18vw, 84px);
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 18px;
+  border-bottom: 1px dashed var(--room-line);
   overflow-wrap: anywhere;
+  background: linear-gradient(90deg, var(--room-panel) 0%, transparent 95%),
+    radial-gradient(circle, color-mix(in srgb, var(--room-muted) 20%, transparent) 1px, transparent 1px) right top / 14px 14px;
 }
 
 .invite-room-heading h3 {
   margin: 0;
-  color: var(--room-text);
   font-family: var(--et-display, var(--et-font, system-ui, sans-serif));
-  font-size: 17px;
-  font-weight: 750;
+  font-size: clamp(24px, 7vw, 34px);
+  line-height: 1.1;
+  letter-spacing: -.035em;
+  font-weight: 800;
 }
 
 .invite-room-heading p {
-  margin: 5px 0 0;
+  margin: 8px 0 0;
   color: var(--room-muted);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
+}
+
+.invite-room-heading svg {
+  color: var(--room-muted);
+  width: 100%;
+}
+
+.invite-seat-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.invite-seat-note svg {
+  flex: none;
+  color: var(--room-accent);
+}
+
+.invite-password {
+  position: relative;
+}
+
+.invite-password > input {
+  height: 46px;
+  padding-right: 48px;
+  font-size: 16px;
+}
+
+.invite-password button {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--room-muted);
+  border: 0;
+  cursor: pointer;
+}
+
+.invite-password button:focus-visible {
+  outline: 2px solid var(--room-accent);
+  border-radius: 8px;
+}
+
+.access-form .room-modal-actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+}
+
+.access-form .room-modal-actions .room-button {
+  min-height: 46px;
+  padding-inline: 12px;
 }

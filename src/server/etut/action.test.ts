@@ -612,6 +612,9 @@ it.each([
 
 it.each([
   { action: 'get-invite', input: inviteInput, value: { ...roomInvite, requiresPassword: 'true' } },
+  { action: 'get-invite', input: inviteInput, value: { ...roomInvite, name: ' 🌙 ' } },
+  { action: 'get-invite', input: inviteInput, value: { ...roomInvite, subject: 'A'.repeat(81) } },
+  { action: 'get-invite', input: inviteInput, value: { ...roomInvite, subject: '  ' } },
   { action: 'get-chat', input: roomInput, value: { messages: [{ ...chatMessage, body: 42 }], blockedUsers: [blockedUser] } },
 ])('returns an uncached service error for a malformed $action response', async ({ action, input, value }) => {
   db.rpc.mockResolvedValueOnce({ data: value, error: null });
