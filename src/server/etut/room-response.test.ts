@@ -40,7 +40,17 @@ it('accepts both a full room with the viewer in the last seat and an empty direc
   expect(readRoomDirectory(directory, viewerId)).toEqual(directory);
 });
 
+it('counts room labels in PostgreSQL characters, including supplementary characters', () => {
+  const room = { ...fullRoom, name: '📚'.repeat(80), subject: '🧪' };
+  expect(readRoomForViewer(room, viewerId)).toEqual(room);
+});
+
 it.each([
+  { reason: 'single character name', overrides: { name: '📚' } },
+  { reason: 'oversized name', overrides: { name: 'A'.repeat(81) } },
+  { reason: 'empty subject', overrides: { subject: '' } },
+  { reason: 'oversized subject', overrides: { subject: '📚'.repeat(81) } },
+  { reason: 'null byte in subject', overrides: { subject: 'a\0b' } },
   { reason: 'mismatched participant count', overrides: { participants: 1 } },
   { reason: 'duplicate seat numbers', overrides: { occupiedSeats: [2, 2] } },
   { reason: 'seat above capacity', overrides: { occupiedSeats: [2, 3] } },

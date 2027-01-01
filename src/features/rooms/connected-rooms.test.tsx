@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AccountAccessDeniedError, RoomAccessDeniedError } from './access-error';
+import { AccountAccessDeniedError, RoomAccessDeniedError, SeatUnavailableError } from './access-error';
 import type { RoomPlaylist } from './playlist-model';
 import type { Account, ConnectedRoom, ProgressSummary, RoomDirectory, RoomDirectoryCursors, RoomInvite } from './rooms-gateway';
 import EtutApp from './etut-app';
@@ -599,6 +599,64 @@ it('takes the requested available seat, resumes membership, and frees the seat o
   fireEvent.click(screen.getByRole('button', { name: 'Haritaya dön' }));
   expect(await screen.findByRole('button', { name: /Matematik etüdü, A3 sandalyesi/ })).toBeTruthy();
   expect(gateway.leaveRoom).toHaveBeenCalledWith(account.id, publicRoom.id, expect.any(AbortSignal));
+});
+
+it('requires a new choice when a selected seat fills, across map and list views', async () => {
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: /Matematik etüdü, A3 sandalyesi/ }));
+  database = [{ ...publicRoom, participants: 3, occupiedSeats: [1, 3, 4] }];
+  act(() => roomUpdate());
+
+  const details = within(screen.getByRole('complementary', { name: 'Seçilen oda' }));
+  expect((await details.findByText(/Başka bir sandalye seç/)).textContent).toContain('A3');
+  expect(details.getByRole<HTMLButtonElement>('button', { name: 'Sandalye seç' }).disabled).toBe(true);
+  expect(details.queryByRole('button', { name: /sandalyesine otur/ })).toBeNull();
+  expect(details.queryByRole('button', { pressed: true })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Liste' }));
+  expect(details.queryByRole('button', { name: 'A3 sandalyesi' })).toBeNull();
+  fireEvent.click(details.getByRole('button', { name: 'A5 sandalyesi' }));
+  expect(details.queryByText(/Başka bir sandalye seç/)).toBeNull();
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+  gateway.joinRoom.mockResolvedValue({ ...database[0], participants: 4, occupiedSeats: [1, 3, 4, 5], mySeat: 5 });
+  fireEvent.click(details.getByRole('button', { name: 'A5 sandalyesine otur' }));
+  await waitFor(() => expect(gateway.joinRoom).toHaveBeenCalledExactlyOnceWith(
+    account.id, { roomId: publicRoom.id, seat: 5 }, expect.any(AbortSignal),
+  ));
+});
+
+it('locks a rejected suggestion during a failed refresh and recovers when the room reopens', async () => {
+  gateway.joinRoom.mockRejectedValueOnce(new SeatUnavailableError('Oda doldu.'));
+  render(<EtutApp />);
+  const join = await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
+  gateway.listRoomDirectory.mockRejectedValueOnce(new TypeError('offline'));
+  fireEvent.click(join);
+  const retry = await screen.findByRole('button', { name: 'Tekrar dene' });
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Güncelleme gerekli' }).disabled).toBe(true);
+  database = [{ ...publicRoom, participants: 5, occupiedSeats: [1, 2, 3, 4, 5] }];
+  fireEvent.click(retry);
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: 'Oda dolu' })).disabled).toBe(true);
+  expect(screen.getByText(/Başka bir masa seç/).textContent).toContain('A2');
+  database = [{ ...publicRoom }];
+  act(() => roomUpdate());
+  await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
+  expect(gateway.joinRoom).toHaveBeenCalledTimes(1);
+});
+
+it('does not overwrite a newer selection when an earlier seat request is rejected', async () => {
+  const join = Promise.withResolvers<ConnectedRoom>();
+  gateway.joinRoom.mockReturnValueOnce(join.promise);
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: 'A2 sandalyesine otur' }));
+  fireEvent.click(screen.getByRole('button', { name: /Matematik etüdü, A5 sandalyesi/ }));
+  database = [{ ...publicRoom, participants: 3, occupiedSeats: [1, 2, 4] }];
+  await act(async () => join.reject(new SeatUnavailableError('Bu sandalye doldu.')));
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'A5 sandalyesine otur' }).disabled).toBe(false);
+  expect(gateway.joinRoom).toHaveBeenCalledTimes(1);
+
+  database = [{ ...publicRoom, capacity: 4 }];
+  act(() => roomUpdate());
+  expect((await screen.findByText(/Başka bir sandalye seç/)).textContent).toContain('A5');
+  expect(screen.queryByRole('button', { name: /sandalyesine otur/ })).toBeNull();
 });
 
 it('updates chairs when the shared directory changes and retries on a rejected join', async () => {

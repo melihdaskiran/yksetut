@@ -1339,6 +1339,7 @@ it.each([
   { action: 'create-room', input: createInput, value: { ...seatedOwnRoom, ownerId: otherOwnerId } },
   { action: 'create-room', input: createInput, value: { ...seatedOwnRoom, visibility: 'public', inviteToken: null } },
   { action: 'join-room', input: joinInput, value: { ...guestRoom, mySeat: null } },
+  { action: 'join-room', input: joinInput, value: { ...guestRoom, name: 'X'.repeat(81) } },
   { action: 'list-rooms', input: {}, value: [{ ...guestRoom, mySeat: null }] },
   { action: 'list-rooms', input: {}, value: [seatedOwnRoom, guestRoom] },
   { action: 'list-rooms', input: {}, value: [ownRoom, ownRoom] },

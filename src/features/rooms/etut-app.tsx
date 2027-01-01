@@ -32,6 +32,7 @@ import { Card } from "@/components/ui/card";
 
 import { accountPath, readInvite } from "../auth/auth-navigation";
 import { ProfileCompletion } from "../auth/profile-completion";
+import { SeatUnavailableError } from "./access-error";
 import { InviteLink } from "./invite-link";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
@@ -52,7 +53,11 @@ const phaseLabels: Record<Room["status"], string> = {
 
 type SeatSelection = { roomId: string; seat: number | null };
 type RoomPageNavigation = ReturnType<typeof useRoomDirectory>["pagination"]["public"];
-type RoomAction = { revision: number } & ({ status: "pending" } | { status: "error"; message: string });
+type RoomAction = { revision: number } & (
+  | { status: "pending" }
+  | { status: "conflict"; room: Room }
+  | { status: "error"; message: string }
+);
 const narrowViewport = "(max-width: 680px)";
 const inviteChange = "etut-invite-change";
 function subscribeToViewport(listener: () => void) {
@@ -88,11 +93,6 @@ function clearInvite(expectedToken?: string) {
 
 function getDeskLabel(index: number): string {
   return index < 26 ? String.fromCharCode(65 + index) : `M${index + 1}`;
-}
-
-function currentSeat(room: Room, selection: SeatSelection | null) {
-  const seat = selection?.roomId === room.id ? selection.seat : null;
-  return seat !== null && !isSeatTaken(room, seat) ? seat : getSeat(room);
 }
 
 function emptyMessage(accountPending: boolean, connected: boolean, hasAccount: boolean, directoryReady: boolean) {
@@ -194,7 +194,13 @@ export default function EtutApp() {
   const selectedRoom = publicRooms.find((room) => room.id === choice?.roomId)
     ?? publicRooms.find((room) => room.participants < room.capacity)
     ?? publicRooms[0];
-  const selectedSeat = selectedRoom ? currentSeat(selectedRoom, choice) : null;
+  // A rejected snapshot cannot authorize another join until the directory refreshes.
+  const stale = visibleRoomAction?.status === "conflict" && visibleRoomAction.room === selectedRoom;
+  const available = selectedRoom && !stale ? openSeatsFor(selectedRoom) : [];
+  const requestedSeat = choice && choice.roomId === selectedRoom?.id ? choice.seat : null;
+  const selectedSeat = requestedSeat === null
+    ? available[0] ?? null
+    : available.includes(requestedSeat) ? requestedSeat : null;
   const activeRoom = directory.activeRoom;
   const joinedRoom = directory.configured ? activeRoom : demoRooms.find((room) => room.id === session?.roomId);
   const joinedSeat = directory.configured ? activeRoom?.mySeat : session?.seat;
@@ -241,7 +247,7 @@ export default function EtutApp() {
     setSession(next);
   }
 
-  async function runRoomAction(action: () => Promise<void>) {
+  async function runRoomAction(action: () => Promise<void>, attempt?: { room: Room; seat: number }) {
     const revision = directory.accountRevision;
     if (operation.current?.revision === revision) return;
     const current = { revision, status: "pending" } as const;
@@ -251,7 +257,14 @@ export default function EtutApp() {
       await action();
     } catch (error) {
       if (operation.current !== current) return;
-      setRoomAction({ revision, status: "error", message: errorMessage(error, "İşlem tamamlanamadı.") });
+      if (attempt && error instanceof SeatUnavailableError) {
+        const { room, seat } = attempt;
+        // Pin even an automatic suggestion, unless the student has since chosen another seat.
+        setSelection(previous => previous === selection ? { revision, roomId: room.id, seat } : previous);
+        setRoomAction({ revision, status: "conflict", room });
+      } else {
+        setRoomAction({ revision, status: "error", message: errorMessage(error, "İşlem tamamlanamadı.") });
+      }
       void directory.refresh();
     } finally {
       if (operation.current === current) {
@@ -272,9 +285,10 @@ export default function EtutApp() {
   }
 
   function enterRoom(room: Room, seat: number | null) {
-    if (seat === null) return;
+    if (seat === null || !openSeatsFor(room).includes(seat)) return;
     if (directory.configured) {
-      void runRoomAction(() => directory.joinRoom({ roomId: room.id, seat }));
+      const attempt = room.visibility === "public" ? { room, seat } : undefined;
+      void runRoomAction(() => directory.joinRoom({ roomId: room.id, seat }), attempt);
     } else {
       setSession({ roomId: room.id, seat });
     }
@@ -539,6 +553,9 @@ export default function EtutApp() {
                 room={selectedRoom}
                 deskLabel={selectedDesk >= 0 ? getDeskLabel(selectedDesk) : null}
                 seat={selectedSeat}
+                available={available}
+                unavailableSeat={selectedSeat === null ? requestedSeat : null}
+                stale={stale}
                 showSeatPicker={view === "list"}
                 pending={pending}
                 onSelectSeat={(seat) => selectRoom(selectedRoom, seat)}
@@ -591,16 +608,28 @@ type RoomDetailsProps = {
   room: Room;
   deskLabel: string | null;
   seat: number | null;
+  available: number[];
+  unavailableSeat: number | null;
+  stale: boolean;
   showSeatPicker: boolean;
   pending: boolean;
   onSelectSeat: (seat: number) => void;
   onJoin: () => void;
 };
 
-function RoomDetails({ room, deskLabel, seat, showSeatPicker, pending, onSelectSeat, onJoin }: RoomDetailsProps) {
+function RoomDetails({
+  room, deskLabel, seat, available, unavailableSeat, stale, showSeatPicker, pending, onSelectSeat, onJoin,
+}: RoomDetailsProps) {
+  const joinButton = useRef<HTMLButtonElement>(null);
+  const conflict = unavailableSeat !== null;
+  const showCount = seat === null && !stale;
+  const disabledLabel = stale ? "Güncelleme gerekli" : available.length ? "Sandalye seç" : "Oda dolu";
   return (
     <Card className="etut-room-detail">
-      <SeatTicket label={seat === null ? "—" : `${deskLabel ?? ""}${seat}`} />
+      <SeatTicket
+        caption={showCount ? "BOŞ SANDALYE" : "SANDALYE"}
+        label={showCount ? String(available.length) : seat === null ? "—" : `${deskLabel ?? ""}${seat}`}
+      />
       <div className="etut-detail-topline">
         {deskLabel ? (
           <span>MASA {deskLabel}</span>
@@ -627,9 +656,18 @@ function RoomDetails({ room, deskLabel, seat, showSeatPicker, pending, onSelectS
         <div><dt><Coffee size={15} aria-hidden="true" /> Mola</dt><dd>{room.breakMinutes} dk</dd></div>
       </dl>
 
-      {showSeatPicker && deskLabel && seat !== null && (
+      <div role="status" aria-atomic="true">
+        {stale ? (
+          <p className="etut-seat-conflict">Doluluk değişti. Katılmak için liste güncellenmeli.</p>
+        ) : conflict && (
+          <p className="etut-seat-conflict">
+            <strong>{deskLabel}{unavailableSeat}</strong> uygun değil. {available.length ? "Başka bir sandalye seç." : "Başka bir masa seç."}
+          </p>
+        )}
+      </div>
+      {(showSeatPicker || conflict) && deskLabel && available.length > 0 && (
         <div className="etut-list-seat-picker" aria-label="Boş sandalyeler" role="group">
-          {openSeatsFor(room).map((chairNumber) => {
+          {available.map((chairNumber) => {
             const label = `${deskLabel}${chairNumber}`;
             return (
               <button
@@ -637,7 +675,11 @@ function RoomDetails({ room, deskLabel, seat, showSeatPicker, pending, onSelectS
                 type="button"
                 aria-pressed={seat === chairNumber}
                 aria-label={`${label} sandalyesi`}
-                onClick={() => onSelectSeat(chairNumber)}
+                onClick={() => {
+                  onSelectSeat(chairNumber);
+                  // The temporary picker disappears on the map after a new choice.
+                  if (!showSeatPicker) requestAnimationFrame(() => joinButton.current?.focus());
+                }}
               >
                 {label}
               </button>
@@ -648,12 +690,13 @@ function RoomDetails({ room, deskLabel, seat, showSeatPicker, pending, onSelectS
 
       <Button
         type="button"
+        ref={joinButton}
         className="etut-join"
         disabled={pending || seat === null}
         onClick={onJoin}
       >
         <span>
-          {seat === null ? "Oda dolu" : deskLabel ? `${deskLabel}${seat} sandalyesine otur` : "Odaya gir"}
+          {seat === null ? disabledLabel : deskLabel ? `${deskLabel}${seat} sandalyesine otur` : "Odaya gir"}
         </span>
         <ArrowRight size={18} aria-hidden="true" />
       </Button>

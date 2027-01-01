@@ -635,6 +635,7 @@
 .etut-join svg { flex: none; }
 
 .etut-join:disabled {
+  opacity: 1;
   cursor: default;
   color: var(--et-muted);
   background: var(--et-inset);
@@ -676,6 +677,17 @@
 
 .etut-room-row[aria-pressed="true"] .etut-room-row-label { color: var(--et-accent-ink); background: var(--et-accent); border-color: var(--et-accent); }
 .etut-room-row-capacity { display: inline-flex; gap: 4px; align-items: center; color: var(--et-muted); font: 500 11px/1.4 var(--et-mono); }
+
+.etut-seat-conflict {
+  margin: 0 0 10px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--et-accent);
+  color: var(--et-text);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.etut-seat-conflict strong { font: 700 14px var(--et-mono); color: var(--et-accent); }
 
 .etut-list-seat-picker {
   display: flex;

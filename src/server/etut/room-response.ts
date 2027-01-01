@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { isOlder, pageCursor } from './page-cursor';
-import { validRoomLabel } from '@/features/rooms/room-limits';
+import { validRoomLabel, validStoredRoomLabel } from '@/features/rooms/room-limits';
 import type { ConnectedRoom, RoomDirectory, RoomInvite, RoomPage } from '@/features/rooms/rooms-contract';
 
 const capacity = z.int().min(2).max(50);
@@ -9,8 +9,8 @@ const seat = z.int().min(1).max(50);
 export const roomInviteTokenResponse = z.string().regex(/^[0-9a-f]{48}$/);
 const roomDetails = {
   id: z.guid(),
-  name: z.string(),
-  subject: z.string(),
+  name: z.string().refine(value => validStoredRoomLabel(value, 2)),
+  subject: z.string().refine(value => validStoredRoomLabel(value, 1)),
   capacity,
 };
 

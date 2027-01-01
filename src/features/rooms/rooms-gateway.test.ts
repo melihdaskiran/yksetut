@@ -997,8 +997,13 @@ describe('Supabase room gateway', () => {
       p_password: ' sifre123 ',
     });
 
-    supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_seat_taken' } });
-    await expect(gateway.joinRoom(studentSession.user.id, { roomId: room.id, seat: 1 })).rejects.toThrow('Bu sandalye doldu.');
+    const { SeatUnavailableError } = await import('./access-error');
+    for (const code of ['etut_seat_taken', 'etut_invalid_seat', 'etut_room_full']) {
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: code } });
+      const join = gateway.joinRoom(studentSession.user.id, { roomId: room.id, seat: 1 });
+      await expect(join).rejects.toBeInstanceOf(SeatUnavailableError);
+      if (code === 'etut_seat_taken') await expect(join).rejects.toThrow('Bu sandalye doldu.');
+    }
     expect(supabase.client.rpc).toHaveBeenLastCalledWith('etut_join_room', {
       p_room_id: room.id,
       p_seat: 1,

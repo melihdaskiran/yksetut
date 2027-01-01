@@ -4,6 +4,13 @@ export type AccountAccessDeniedCode = (typeof accountDenials)[number];
 export type RoomAccessDeniedCode = AccountAccessDeniedCode | 'etut_room_not_found';
 export type RoomSessionScope = { accountId: string; roomId: string; revoked: boolean; signal: AbortSignal };
 
+export class SeatUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SeatUnavailableError';
+  }
+}
+
 export class RoomAccessDeniedError extends Error {
   constructor(readonly code: RoomAccessDeniedCode, message: string) {
     super(message);

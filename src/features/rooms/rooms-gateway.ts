@@ -11,7 +11,7 @@ import type {
 } from '../admin/admin-model';
 import type { AccountProfile, ProfileInput } from '../auth/profile-model';
 import { getSupabaseConfig } from '../auth/supabase-config';
-import { AccountAccessDeniedError, AdminAccessDeniedError, isAccountAccessDeniedCode, isAdminAccessDeniedCode, isRoomAccessDeniedCode, RoomAccessDeniedError } from './access-error';
+import { AccountAccessDeniedError, AdminAccessDeniedError, isAccountAccessDeniedCode, isAdminAccessDeniedCode, isRoomAccessDeniedCode, RoomAccessDeniedError, SeatUnavailableError } from './access-error';
 import type { RoomInput } from './model';
 import type { RoomPlaylist, TrackInput } from './playlist-model';
 import { actionPath } from './rooms-contract';
@@ -183,6 +183,9 @@ function checkRoomError(error: { message: string } | null, fallback: string) {
 
 function toRoomError(code: string, fallback: string): Error {
   const message = Object.hasOwn(roomErrors, code) ? roomErrors[code] : fallback;
+  if (code === 'etut_seat_taken' || code === 'etut_invalid_seat' || code === 'etut_room_full') {
+    return new SeatUnavailableError(message);
+  }
   return isRoomAccessDeniedCode(code) ? new RoomAccessDeniedError(code, message) : new Error(message);
 }
 

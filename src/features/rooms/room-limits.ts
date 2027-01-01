@@ -1,6 +1,12 @@
 // PostgreSQL counts characters for labels and UTF-8 bytes for room passwords.
 export function validRoomLabel(value: string, minimum: number) {
-  const length = Array.from(value.trim()).length;
+  return validStoredRoomLabel(value.trim(), minimum);
+}
+
+export function validStoredRoomLabel(value: string, minimum: number) {
+  // A PostgreSQL character can occupy two UTF-16 code units.
+  if (value.length > 160) return false;
+  const length = Array.from(value).length;
   return !value.includes('\0') && length >= minimum && length <= 80;
 }
 
