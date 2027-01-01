@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { spotifyMediaId, trackTitle, youtubeMediaId } from './session-response';
+import { cursorTimestamp } from './page-cursor';
 import { chatMessageBody } from './chat-response';
 import { privacyNoticeVersion } from '@/features/auth/profile-model';
 import { validRoomLabel, validRoomPassword } from '@/features/rooms/room-limits';
@@ -11,7 +12,7 @@ const token = z.string().regex(/^[0-9a-f]{48}$/);
 const room = { p_room_id: id };
 const round = { ...room, p_round: z.int().min(1).max(2_147_483_647) };
 const roomLabel = (minimum: number) => z.string().trim().refine(value => validRoomLabel(value, minimum));
-const cursorDate = z.iso.datetime({ offset: true }).max(40).nullable();
+const cursorDate = cursorTimestamp.nullable();
 
 export const validators = {
   etut_get_account_data: empty,

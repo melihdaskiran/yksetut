@@ -467,6 +467,46 @@ it('navigates public and private pages independently and refreshes the selected 
   expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor: null, privateCursor }, expect.any(AbortSignal));
 });
 
+it('only announces the requested page and can return to the first public page without resetting private rooms', async () => {
+  const publicCursor = { id: publicRoom.id, createdAt: '2026-12-08T01:30:00.001521+00:00' };
+  const secondCursor = { id: 'second', createdAt: '2026-12-08T01:30:00.001520+00:00' };
+  const privateCursor = { id: ownedPrivateRoom.id, createdAt: '2026-12-08T01:20:00.001524+00:00' };
+  const first = {
+    publicPage: { rooms: [publicRoom], nextCursor: publicCursor },
+    privatePage: { rooms: [{ ...ownedPrivateRoom, mySeat: null }], nextCursor: privateCursor },
+    activeRoom: null,
+  };
+  const ownSecond = { ...first, privatePage: { rooms: [], nextCursor: null } };
+  const pending = Promise.withResolvers<RoomDirectory>();
+  gateway.listRoomDirectory.mockResolvedValueOnce(first).mockResolvedValueOnce(ownSecond)
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ ...ownSecond, publicPage: { rooms: [], nextCursor: null } })
+    .mockResolvedValueOnce(ownSecond);
+  render(<EtutApp />);
+  const open = await screen.findByRole('navigation', { name: 'Açık oda sayfaları' });
+  const own = screen.getByRole('navigation', { name: 'Özel oda sayfaları' });
+  const next = (nav: HTMLElement) => within(nav).getByRole('button', { name: 'Sonraki sayfa' });
+  expect(open.textContent).toContain('Sayfa 1');
+  fireEvent.click(next(own));
+  await waitFor(() => expect(own.textContent).toContain('Sayfa 2'));
+  fireEvent.click(next(open));
+  expect(open.textContent).toContain('Yükleniyor…');
+  expect(own.textContent).toContain('Sayfa 2');
+  expect(own.textContent).not.toContain('Yükleniyor…');
+  await act(async () => pending.resolve({
+    ...ownSecond, publicPage: { rooms: [{ ...publicRoom, id: 'second' }], nextCursor: secondCursor },
+  }));
+  expect(open.textContent).toContain('Sayfa 2');
+  fireEvent.click(next(open));
+  const firstButton = await within(open).findByRole('button', { name: 'İlk sayfa' });
+  expect(open.textContent).toContain('Sayfa 3');
+  expect(screen.getByText('Bu sayfada açık oda yok.')).toBeTruthy();
+  fireEvent.click(firstButton);
+  await waitFor(() => expect(open.textContent).toContain('Sayfa 1'));
+  expect(own.textContent).toContain('Sayfa 2');
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, { publicCursor: null, privateCursor }, expect.any(AbortSignal));
+});
+
 it('resumes a private guest membership supplied outside the directory pages', async () => {
   const activeRoom = { ...publicRoom, id: 'off-page', name: 'Davetli eski oda', visibility: 'private', mySeat: 4 } as const;
   gateway.listRoomDirectory.mockResolvedValueOnce({
@@ -497,6 +537,7 @@ it('keeps the displayed list when a page fails and retries the requested cursor'
   const pages = within(await screen.findByRole('navigation', { name: 'Açık oda sayfaları' }));
   fireEvent.click(pages.getByRole('button', { name: 'Sonraki sayfa' }));
   const error = await screen.findByRole('alert');
+  expect(screen.getByRole('navigation', { name: 'Açık oda sayfaları' }).textContent).toContain('Sayfa 1');
   expect(screen.getByRole('button', { name: /Matematik etüdü, A2 sandalyesi/ })).toBeTruthy();
   fireEvent.click(within(error).getByRole('button', { name: 'Tekrar dene' }));
   await screen.findByRole('button', { name: /Daha eski açık etüt, A2 sandalyesi/ });

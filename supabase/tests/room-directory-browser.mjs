@@ -43,8 +43,14 @@ async function checkDirectoryPages(page) {
   assert.equal(await olderPrivate.count(), 0);
   assert.equal(await unrelatedRoom.count(), 0, 'Another owner’s private room is absent');
 
+  const list = publicRooms.locator('.etut-room-list');
+  await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  assert.ok(await list.evaluate(element => element.scrollTop > 0));
   await publicPages.getByRole('button', next).click();
   await olderPublic.waitFor();
+  assert.equal(await list.evaluate(element => element.scrollTop), 0);
+  assert.match(await publicPages.innerText(), /Sayfa\s+2/);
+  assert.match(await privatePages.innerText(), /Sayfa\s+1/);
   assert.ok(await latestPrivate.isVisible(), 'Changing the public page preserves the private page');
   assert.equal(await latestPublic.count(), 0);
   assert.ok(await publicPages.getByRole('button', next).isDisabled(), 'The final public page has no next page');

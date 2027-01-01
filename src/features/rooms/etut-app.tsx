@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
   CircleAlert,
   Clock3,
   Coffee,
@@ -14,6 +15,7 @@ import {
   Layers3,
   List,
   LockKeyhole,
+  LogOut,
   Plus,
   RefreshCw,
   Shield,
@@ -125,16 +127,23 @@ function DirectoryFailure({ message, retry }: { message: string; retry: () => Pr
 }
 
 function RoomPagination({ label, navigation }: { label: string; navigation: RoomPageNavigation }) {
-  const { hasPrevious, hasNext, pending, previous, next } = navigation;
+  const { hasPrevious, hasNext, pending, loading, number, first, previous, next } = navigation;
 
   return (
     <nav className="etut-room-pagination" aria-label={label}>
-      <span className="etut-room-pagination-status" aria-live="polite">{pending ? "Sayfa yükleniyor…" : ""}</span>
-      <Button type="button" size="sm" variant="outline" disabled={pending || !hasPrevious} onClick={previous}>
-        <ChevronLeft size={15} aria-hidden="true" /> Önceki sayfa
+      <span className="etut-room-pagination-status" aria-live="polite" aria-atomic="true">
+        {loading ? "Yükleniyor…" : <>Sayfa <strong>{number}</strong></>}
+      </span>
+      {number > 2 && (
+        <Button type="button" size="icon" variant="ghost" aria-label="İlk sayfa" title="İlk sayfa" disabled={pending} onClick={first}>
+          <ChevronsLeft aria-hidden="true" />
+        </Button>
+      )}
+      <Button type="button" size="sm" variant="outline" aria-label="Önceki sayfa" disabled={pending || !hasPrevious} onClick={previous}>
+        <ChevronLeft aria-hidden="true" /><span>Önceki</span>
       </Button>
-      <Button type="button" size="sm" variant="outline" disabled={pending || !hasNext} onClick={next}>
-        Sonraki sayfa <ChevronRight size={15} aria-hidden="true" />
+      <Button type="button" size="sm" variant="outline" aria-label="Sonraki sayfa" disabled={pending || !hasNext} onClick={next}>
+        <span>Sonraki</span><ChevronRight aria-hidden="true" />
       </Button>
     </nav>
   );
@@ -299,6 +308,7 @@ export default function EtutApp() {
                 type="button"
                 className="etut-theme-trigger"
                 variant="outline"
+                title="Tema"
                 aria-expanded={showThemes}
                 aria-controls="etut-themes"
                 onClick={() => setShowThemes(!showThemes)}
@@ -324,23 +334,23 @@ export default function EtutApp() {
               </Button>
             )}
             {directory.account && (
-              <Button type="button" variant="ghost" className="etut-theme-trigger" disabled={pending} onClick={signOut}>
-                Çıkış yap
+              <Button type="button" variant="ghost" className="etut-theme-trigger" title="Çıkış yap" disabled={pending} onClick={signOut}>
+                <LogOut size={16} aria-hidden="true" /><span>Çıkış yap</span>
               </Button>
             )}
             {accountProfile.isAdmin && salonAvailable && (
               <Button asChild variant="outline" className="etut-theme-trigger">
-                <Link href="/yonetim"><Shield size={16} aria-hidden="true" /> Yönetim</Link>
+                <Link href="/yonetim" title="Yönetim"><Shield size={16} aria-hidden="true" /><span>Yönetim</span></Link>
               </Button>
             )}
             {directory.account && salonAvailable && !joinedRoom && !visibleProgressAccount && (
-              <Button type="button" variant="outline" className="etut-theme-trigger" onClick={() => setProgressAccountRevision(directory.accountRevision)}>
-                <Trophy size={16} aria-hidden="true" /> İlerleme
+              <Button type="button" variant="outline" className="etut-theme-trigger" title="İlerleme" onClick={() => setProgressAccountRevision(directory.accountRevision)}>
+                <Trophy size={16} aria-hidden="true" /><span>İlerleme</span>
               </Button>
             )}
             {canCreate && (
-              <Button type="button" className="etut-create-button" onClick={() => setCreateAccountRevision(directory.accountRevision)}>
-                <Plus size={17} aria-hidden="true" /> Oda kur
+              <Button type="button" className="etut-create-button" title="Oda kur" onClick={() => setCreateAccountRevision(directory.accountRevision)}>
+                <Plus size={17} aria-hidden="true" /><span>Oda kur</span>
               </Button>
             )}
           </div>
@@ -459,8 +469,9 @@ export default function EtutApp() {
                 </div>
               </div>
               {initialFailure}
+              {publicPages && <RoomPagination label="Açık oda sayfaları" navigation={publicNavigation} />}
               {!initialFailure && view === "map" && (
-                <div className="etut-plan">
+                <div className="etut-plan" key={publicNavigation.number}>
                   <div className="etut-plan-meta" aria-hidden="true">
                     <span>ANA SALON</span>
                     <Compass size={20} />
@@ -488,7 +499,7 @@ export default function EtutApp() {
                 </div>
               )}
               {!initialFailure && view === "list" && (
-                <div className="etut-room-list">
+                <div className="etut-room-list" key={publicNavigation.number}>
                   {publicRooms.length === 0 && (
                     <p className="etut-empty" role="status">
                       {publicEmptyMessage}
@@ -510,7 +521,7 @@ export default function EtutApp() {
                   ))}
                 </div>
               )}
-              {!initialFailure && <div className="etut-map-footer">
+              {!initialFailure && (view === "map" || !directory.configured) && <div className="etut-map-footer">
                 {view === "map" ? (
                   <div className="etut-legend" aria-label="Sandalye durumları">
                     <span><i className="etut-key-empty" aria-hidden="true" /> Boş</span>
@@ -520,7 +531,6 @@ export default function EtutApp() {
                 ) : <span />}
                 <span className="etut-sample-note">{directory.configured ? "Ortak odalar" : "Prototip · Örnek odalar"}</span>
               </div>}
-              {publicPages && <RoomPagination label="Açık oda sayfaları" navigation={publicNavigation} />}
             </Card>
 
             {selectedRoom && <aside className="etut-selection" aria-label="Seçilen oda">
@@ -540,13 +550,21 @@ export default function EtutApp() {
           {(privateRooms.length > 0 || privatePages) && (
             <section className="etut-private" aria-labelledby="etut-private-heading">
               <h2 id="etut-private-heading"><LockKeyhole size={16} aria-hidden="true" /> {directory.configured ? "Özel odaların" : "Bu oturumdaki özel odaların"}</h2>
-              {!privateRooms.length && <p className="etut-private-empty" role="status">Bu sayfada özel oda yok.</p>}
-              {privateRooms.map((room) => (
-                <button key={room.id} type="button" disabled={pending || getSeat(room) === null} onClick={() => enterRoom(room, getSeat(room))}>
-                  {room.name}<ArrowRight size={17} aria-hidden="true" />
-                </button>
-              ))}
               {privatePages && <RoomPagination label="Özel oda sayfaları" navigation={privateNavigation} />}
+              {!privateRooms.length && <p className="etut-private-empty" role="status">Bu sayfada özel oda yok.</p>}
+              <div className="etut-private-list" key={privateNavigation.number}>
+                {privateRooms.map((room) => {
+                  const free = room.capacity - room.participants;
+                  return (
+                    <button key={room.id} type="button" disabled={pending || !free} onClick={() => enterRoom(room, getSeat(room))}
+                      aria-describedby={`private-seats-${room.id}`} aria-label={room.name}>
+                      <span>{room.name}</span>
+                      <small id={`private-seats-${room.id}`}>{free ? `${free} boş` : "Dolu"}</small>
+                      <ArrowRight size={16} aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
             </section>
           )}
         </main>

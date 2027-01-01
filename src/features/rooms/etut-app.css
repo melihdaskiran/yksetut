@@ -716,48 +716,90 @@
 .etut-private h2 { display: flex; align-items: center; gap: 7px; margin: 0 0 7px; font-size: 14px; }
 .etut-private h2 svg { color: var(--et-muted); }
 
-.etut-private > button {
-  display: inline-flex;
+.etut-private-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  column-gap: 24px;
+  max-height: min(45dvh, 440px);
+  overflow-y: auto;
+  scrollbar-color: var(--et-muted) var(--et-panel);
+}
+
+.etut-private-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  text-align: left;
   align-items: center;
   gap: 8px;
-  min-height: 36px;
-  padding: 4px 9px;
-  border: 1px solid var(--et-line);
-  border-radius: 5px;
-  margin: 4px 6px 0 0;
-  font-size: 13px;
+  min-height: 52px;
+  padding: 8px;
+  border-top: 1px solid var(--et-line);
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
-.etut-private > button:hover { background: var(--et-inset); }
+.etut-private-list small { color: var(--et-muted); font: 12px var(--et-mono); }
+.etut-private-list button:hover:not(:disabled) { background: var(--et-inset); }
+.etut-private-list button:disabled { color: var(--et-muted); cursor: default; }
+.etut-private-list button:disabled svg { visibility: hidden; }
+.etut-private-list button:focus-visible { outline: 2px solid var(--et-accent); outline-offset: -3px; }
 
 .etut-room-pagination {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 7px;
-  border-block-start: 1px solid var(--et-line);
+  gap: 6px;
+  container-type: inline-size;
+  padding-block: 6px;
 }
 
-.etut-map-section > .etut-room-pagination { padding: 8px 15px; }
-.etut-private > .etut-room-pagination { margin-block-start: 10px; padding-block-start: 9px; }
+.etut-map-section > .etut-room-pagination {
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--et-line);
+}
 
 .etut-room-pagination-status {
   margin-inline-end: auto;
   color: var(--et-muted);
-  font-size: 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.etut-room-pagination-status strong {
+  margin-left: 3px;
+  color: var(--et-accent);
+  font: 600 15px var(--et-mono);
 }
 
 .etut-room-pagination button {
+  min-height: 38px;
+  min-width: 38px;
   border-color: var(--et-line);
-  background: var(--et-bg);
+  background: transparent;
   color: var(--et-text);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 650;
 }
 
 .etut-room-pagination button:hover:not(:disabled) { background: var(--et-inset); }
+.etut-room-pagination button:focus-visible { outline: 2px solid var(--et-accent); }
+
+@container (max-width: 352px) {
+  .etut-room-pagination button span { display: none; }
+}
+
+@media (max-width: 760px) {
+  .etut-room-pagination button { min-height: 44px; min-width: 44px; }
+}
+
+@media (min-width: 761px) {
+  .etut-room-pagination + :is(.etut-plan, .etut-room-list) {
+    max-height: clamp(440px, 62dvh, 850px);
+    overflow-y: auto;
+    scrollbar-color: var(--et-muted) var(--et-inset);
+  }
+}
 
 .etut-private-empty {
   margin: 0;
@@ -766,6 +808,7 @@
 }
 
 @media (max-width: 990px) {
+  .etut-top-caption { display: none; }
   .etut-workspace { grid-template-columns: minmax(0, 1fr) minmax(236px, 255px); }
   .etut-plan { padding-inline: 15px; }
   .etut-room-detail { --ticket-pad: 16px; }
@@ -781,7 +824,25 @@
 
 @media (max-width: 760px) {
   .etut-top-inner, .etut-main { width: min(100% - 32px, 1320px); }
-  .etut-top-inner { min-height: 58px; gap: 10px; }
+  .etut-top-inner { min-height: 58px; gap: 8px; position: relative; }
+  .etut-top-actions { gap: 4px; }
+  .etut-theme { position: static; }
+  .etut-top-actions .etut-theme-trigger:has(svg) {
+    padding: 0;
+    min-width: 44px;
+    height: 44px;
+    border-color: transparent;
+    background: transparent;
+  }
+  .etut-theme-trigger:has(svg) span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .etut-theme-trigger svg { color: var(--et-text); }
+  .etut-top-actions .etut-create-button { min-height: 44px; padding-inline: 10px; }
   .etut-workspace { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .etut-selection { position: static; }
   .etut-main { padding-block: 18px; }
@@ -813,13 +874,27 @@
 }
 
 @media (max-width: 510px) {
-  .etut-top-caption { display: none; }
   .etut-top-inner, .etut-main { width: calc(100% - 28px); }
-  .etut-top-inner { position: relative; flex-wrap: wrap; padding-block: 8px; }
+  .etut-top-inner { flex-wrap: wrap; padding-block: 7px; }
   .etut-top-actions { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
-  .etut-theme { position: static; }
   .etut-map-header, .etut-map-footer { padding-inline: 10px; }
   .etut-legend { gap: 7px; }
+}
+
+@media (max-width: 385px) {
+  .etut-brand > span:last-child { display: none; }
+}
+
+@media (max-width: 370px) {
+  .etut-top-actions:has(a[href="/yonetim"]) .etut-create-button {
+    width: 44px;
+    font-size: 0;
+    gap: 0;
+  }
+}
+
+@media (max-width: 440px) {
+  .etut-top-inner:has(a[href="/yonetim"]) .etut-brand > span:last-child { display: none; }
 }
 
 .etut-notice {

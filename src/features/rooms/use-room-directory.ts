@@ -305,14 +305,14 @@ export function useRoomDirectory(inviteToken: string | null) {
     ? inviteSnapshot
     : undefined;
 
-  const navigate = useCallback((scope: RoomScope, direction: "next" | "previous") => {
+  const navigate = useCallback((scope: RoomScope, direction: "next" | "previous" | "first") => {
     const access = currentScope.current;
     if (historySuspended.current || !access || access.sessionLifetime.signal !== accountSignal || access.accountId !== roomAccountId || access.denied || pagePending) return;
     const previous = displayedHistory[scope];
     const page = scope === "public" ? displayedDirectory.publicPage : displayedDirectory.privatePage;
     if (direction === "next" && !page.nextCursor) return;
-    if (direction === "previous" && previous.length <= 1) return;
-    const pages = direction === "previous" ? previous.slice(0, -1) : [...previous, page.nextCursor];
+    if (direction !== "next" && previous.length <= 1) return;
+    const pages = direction === "next" ? [...previous, page.nextCursor] : previous.slice(0, direction === "first" ? 1 : -1);
     const request = { accountId: roomAccountId, history: { ...displayedHistory, [scope]: pages } };
     requestedPage.current = request;
     setPageRequest(request);
@@ -321,9 +321,12 @@ export function useRoomDirectory(inviteToken: string | null) {
 
   function pagination(scope: RoomScope, page: RoomPage) {
     return {
+      number: displayedHistory[scope].length,
+      loading: pagePending && history[scope] !== displayedHistory[scope],
       hasPrevious: displayedHistory[scope].length > 1,
       hasNext: Boolean(page.nextCursor),
       pending: pagePending,
+      first: () => navigate(scope, "first"),
       previous: () => navigate(scope, "previous"),
       next: () => navigate(scope, "next"),
     };

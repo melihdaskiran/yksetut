@@ -92,6 +92,10 @@ const report: ChatReports['reports'][number] = {
   messageId: chatMessage.id, message: chatMessage.body, sentAt: chatMessage.createdAt, roomName: guestRoom.name,
   senderLabel: chatMessage.senderLabel, reporterCount: 2, review: savedReview,
 };
+const reportPage = [
+  ...Array.from({ length: 19 }, (_, i) => ({ ...report, messageId: '00000000-0000-4000-8000-0000000000' + (99 - i) })),
+  report,
+];
 const reportCursor = { createdAt: report.sentAt, id: report.messageId };
 const memberListInput = { p_search: '', p_offset: 25 };
 const adminSummary: AdminSummary = { members: 32, verifiedMembers: 27, bannedMembers: 1, rooms: 4, occupiedSeats: 2, reports: 0 };
@@ -384,6 +388,35 @@ it('projects the verified viewer’s room directory and withholds tokens outside
   expect(response.headers.get('vary')).toBe('Authorization');
   expect(await response.json()).toEqual({ data: roomDirectory, error: null });
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_list_room_directory', directoryInput);
+});
+
+it.each([
+  { time: '2026-12-08T06:31:44.123457+03:00', suffix: '001', status: 200 },
+  { time: '2026-12-08T03:31:44.123455Z', suffix: '099', status: 503 },
+  { time: '2026-12-08T06:31:44.123456+03:00', suffix: '021', status: 200 },
+  { time: '2026-12-08T03:31:44.123456Z', suffix: '019', status: 503 },
+  { time: '2026-12-08T03:31:44.1234567Z', suffix: '021', status: 400 },
+])('compares room cursors in database order at $time with id $suffix', async ({ time, suffix, status }) => {
+  if (status !== 400) db.rpc.mockResolvedValueOnce({ data: roomDirectory, error: null });
+  const response = await requestDirectory({
+    ...directoryInput, p_public_created_at: time, p_public_id: '00000000-0000-4000-8000-000000000' + suffix,
+  });
+  expect(response.status).toBe(status);
+  if (status === 400) expect(db.rpc).not.toHaveBeenCalled();
+  if (status === 503) expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it('does not accept a newer private continuation even when the public page is valid', async () => {
+  const rooms = fullPage.map((room, i) => ({
+    ...ownRoom, id: '00000000-0000-4000-8000-000000000' + (300 + i),
+  }));
+  const privatePage = { rooms, nextCursor: { ...directoryCursor, id: rooms[23].id } };
+  db.rpc.mockResolvedValueOnce({ data: { ...roomDirectory, privatePage }, error: null });
+  const response = await requestDirectory({
+    ...directoryInput, p_private_created_at: '2026-12-08T03:31:44.123Z', p_private_id: ownRoom.id,
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
 });
 
 it.each(['public', 'private'])('rejects a %s page that repeats the requested cursor', async scope => {
@@ -1084,7 +1117,7 @@ it('projects moderation reports without identifying metadata and preserves curso
   db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
   db.rpc.mockResolvedValueOnce({ data: true, error: null }).mockResolvedValueOnce({
     data: {
-      reports: [{
+      reports: [...reportPage.slice(0, -1), {
         ...report,
         senderEmail: 'sender@example.test',
         reporterEmails: ['reporter@example.test'],
@@ -1101,9 +1134,40 @@ it('projects moderation reports without identifying metadata and preserves curso
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('private, no-store');
   expect(response.headers.get('vary')).toBe('Authorization');
-  expect(await response.json()).toEqual({ data: { reports: [report], nextCursor: reportCursor }, error: null });
+  expect(await response.json()).toEqual({ data: { reports: reportPage, nextCursor: reportCursor }, error: null });
   expect(db.rpc).toHaveBeenNthCalledWith(1, 'etut_is_admin');
   expect(db.rpc).toHaveBeenNthCalledWith(2, 'etut_admin_list_chat_reports', reportListInput);
+});
+
+it.each([
+  { reason: 'wrong review queue', reports: [{ ...report, review: null }] },
+  { reason: 'duplicate message', reports: [report, { ...report, sentAt: '2026-12-07T03:31:44Z' }] },
+  { reason: 'reversed ties', reports: [report, reportPage[0]] },
+  { reason: 'short page with a continuation', reports: [report], nextCursor: reportCursor },
+  { reason: 'wrong boundary', reports: reportPage, nextCursor: { ...reportCursor, id: reportPage[0].messageId } },
+  { reason: 'changed timestamp', reports: reportPage, nextCursor: { ...reportCursor, createdAt: '2026-12-08T03:31:44.123Z' } },
+])('withholds a moderation page with $reason', async ({ reports, nextCursor = null }) => {
+  const action = 'admin-list-chat-reports';
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null })
+    .mockResolvedValueOnce({ data: { reports, nextCursor }, error: null });
+  const response = await runAction(request(JSON.stringify(reportListInput), undefined, action), action);
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
+});
+
+it.each([
+  ['2026-12-08T03:31:44.123455Z', 503],
+  ['2026-12-08T03:31:44.123457Z', 200],
+] as const)('checks the first pending report against the requested boundary %s', async (time, expected) => {
+  const action = 'admin-list-chat-reports';
+  db.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({ data: { currentLevel: 'aal2' }, error: null });
+  db.rpc.mockResolvedValueOnce({ data: true, error: null })
+    .mockResolvedValueOnce({ data: { reports: [{ ...report, review: null }], nextCursor: null }, error: null });
+  const input = { p_status: 'pending', p_before_created_at: time, p_before_id: ownRoom.id };
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+  expect(response.status).toBe(expected);
 });
 
 it('returns only the saved review decision and timestamp', async () => {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AdminMembers, AdminSummary, ChatReportReview, ChatReports, ModerationEvent } from '@/features/admin/admin-model';
+import { cursorTimestamp, isOlder, pageCursor } from './page-cursor';
 import { chatMessageBody, chatStudentLabel } from './chat-response';
 
 const timestamp = z.iso.datetime({ offset: true });
@@ -41,15 +42,39 @@ export const adminChatReportReviewResponse = z.object({
   reviewedAt: timestamp,
 }) satisfies z.ZodType<ChatReportReview>;
 
+const reportPageSize = 20;
 export const adminChatReportsResponse = z.object({
   reports: z.array(z.object({
     messageId: id,
     message: chatMessageBody,
-    sentAt: timestamp,
+    sentAt: cursorTimestamp,
     roomName: z.string().min(2).max(160),
     senderLabel: chatStudentLabel,
     reporterCount: z.int().positive(),
     review: adminChatReportReviewResponse.nullable(),
-  })).max(20),
-  nextCursor: z.object({ createdAt: timestamp, id }).nullable(),
+  })).max(reportPageSize),
+  nextCursor: pageCursor.nullable(),
 }) satisfies z.ZodType<ChatReports>;
+
+export function matchesReportPage(page: ChatReports, request: {
+  p_status: 'pending' | 'reviewed';
+  p_before_created_at: string | null;
+  p_before_id: string | null;
+}) {
+  const ids = new Set<string>();
+  if (request.p_before_id) ids.add(request.p_before_id.toLowerCase());
+  let previous = request.p_before_created_at && request.p_before_id
+    ? { createdAt: request.p_before_created_at, id: request.p_before_id }
+    : null;
+  for (const report of page.reports) {
+    const id = report.messageId.toLowerCase();
+    const current = { createdAt: report.sentAt, id };
+    if (ids.has(id) || (previous && !isOlder(current, previous))
+      || (request.p_status === 'pending') !== (report.review === null)) return false;
+    ids.add(id);
+    previous = current;
+  }
+  return !page.nextCursor || (page.reports.length === reportPageSize
+    && previous?.id === page.nextCursor.id.toLowerCase()
+    && previous.createdAt === page.nextCursor.createdAt);
+}

@@ -7,7 +7,7 @@ import type { AccountProfile } from '@/features/auth/profile-model';
 import { getSupabaseConfig } from '@/features/auth/supabase-config';
 import type { AccountData, ConnectedRoom, EtutAction, EtutFunctions, RoomsDatabase } from '@/features/rooms/rooms-contract';
 import {
-  adminChatReportReviewResponse, adminChatReportsResponse, adminMembersResponse, adminModerationLogResponse, adminSummaryResponse,
+  adminChatReportReviewResponse, adminChatReportsResponse, adminMembersResponse, adminModerationLogResponse, adminSummaryResponse, matchesReportPage,
 } from './admin-response';
 import { RequestBodyError, readJson } from './body';
 import { chatFeedResponse } from './chat-response';
@@ -153,6 +153,11 @@ function replyToSuccess(action: EtutAction, data: unknown, viewerId: string | un
       ? readLegacyRooms(data, viewerId)
       : 'p_public_id' in args && readRoomDirectory(data, viewerId, args);
     return rooms ? reply(rooms) : reply(null, 'etut_api_unavailable', 503);
+  }
+  if (action === 'etut_admin_list_chat_reports') {
+    const page = responseSchemas[action].safeParse(data);
+    return page.success && 'p_before_id' in args && matchesReportPage(page.data, args)
+      ? reply(page.data) : reply(null, 'etut_api_unavailable', 503);
   }
   if (action === 'etut_create_room' || action === 'etut_join_room') {
     const room = readRoomForViewer(data, viewerId);

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { isOlder, pageCursor } from './page-cursor';
 import { validRoomLabel } from '@/features/rooms/room-limits';
 import type { ConnectedRoom, RoomDirectory, RoomInvite, RoomPage } from '@/features/rooms/rooms-contract';
 
@@ -47,7 +48,7 @@ function hasDuplicateRooms(rooms: ConnectedRoom[]) {
 
 const roomPageResponse = z.object({
   rooms: z.array(roomResponse).max(pageSize),
-  nextCursor: z.object({ createdAt: z.iso.datetime({ offset: true }).max(40), id: z.guid() }).nullable(),
+  nextCursor: pageCursor.nullable(),
 });
 
 const roomDirectoryResponse = z.object({
@@ -97,14 +98,20 @@ export function readLegacyDirectory(data: unknown, viewerId: string): RoomDirect
 
 // The SQL page excludes its input cursor and only advances from the final
 // visible row of a full page. An active seat can legitimately be off-page.
-function validPage(page: RoomPage, previousId?: string | null) {
+function validPage(page: RoomPage, previousId?: string | null, previousTime?: string | null) {
   if (previousId && page.rooms.some(room => room.id.toLowerCase() === previousId.toLowerCase())) return false;
-  return !page.nextCursor || (page.rooms.length === pageSize
-    && page.rooms[pageSize - 1].id.toLowerCase() === page.nextCursor.id.toLowerCase());
+  if (!page.nextCursor) return true;
+  if (page.rooms.length !== pageSize || page.rooms[pageSize - 1].id.toLowerCase() !== page.nextCursor.id.toLowerCase()) return false;
+  if (!previousId || !previousTime) return true;
+  return isOlder(page.nextCursor, { id: previousId, createdAt: previousTime });
 }
 
 export function readRoomDirectory(
-  data: unknown, viewerId: string | undefined, cursors?: { p_public_id: string | null; p_private_id: string | null },
+  data: unknown, viewerId: string | undefined,
+  cursors?: {
+    p_public_id: string | null; p_public_created_at: string | null;
+    p_private_id: string | null; p_private_created_at: string | null;
+  },
 ): RoomDirectory | null {
   if (!viewerId) return null;
   const parsed = roomDirectoryResponse.safeParse(data);
@@ -115,7 +122,8 @@ export function readRoomDirectory(
     || privatePage.rooms.some(room => room.visibility !== 'private' || room.ownerId !== viewerId)
     || (activeRoom && activeRoom.mySeat === null)) return null;
 
-  if (!validPage(publicPage, cursors?.p_public_id) || !validPage(privatePage, cursors?.p_private_id)) return null;
+  if (!validPage(publicPage, cursors?.p_public_id, cursors?.p_public_created_at)
+    || !validPage(privatePage, cursors?.p_private_id, cursors?.p_private_created_at)) return null;
   const listed = [...publicPage.rooms, ...privatePage.rooms];
   if (hasDuplicateRooms(listed)) return null;
   for (const room of listed) {
