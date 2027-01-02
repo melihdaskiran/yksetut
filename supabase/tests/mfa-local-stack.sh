@@ -208,6 +208,14 @@ for migration in supabase/migrations/*.sql; do
   pg_local < "$migration"
 done
 
+# Check the installed database before issuing sessions or creating test members.
+for check in admin-mfa admin-rpcs room-creation-quota; do
+  if [[ $(pg_local < "supabase/checks/$check.sql") != t ]]; then
+    echo "ETÜT database release check failed: $check" >&2
+    exit 1
+  fi
+done
+
 docker run --detach --name "$rest" --network "$network" --publish 127.0.0.1::3000 \
   -e "PGRST_DB_URI=postgres://authenticator:${rest_password}@${database}:5432/postgres?sslmode=disable" \
   -e PGRST_DB_SCHEMAS=public -e PGRST_DB_EXTRA_SEARCH_PATH=public,extensions \

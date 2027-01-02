@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertReleaseCheck } from './release-check.mjs';
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
@@ -71,7 +72,12 @@ try {
     '20261208000200_etut_invite_rotation.sql',
   ]) await migrate(file);
 
-  assert.deepEqual((await db.query(releaseCheck)).rows, [{ room_creation_matches_release: true }]);
+  await assertReleaseCheck(db, releaseCheck, 'room_creation_matches_release', [
+    `grant execute on function public.etut_create_room(text,text,integer,text,integer,integer,text) to anon`,
+    `revoke execute on function public.etut_create_room(text,text,integer,text,integer,integer,text) from authenticated`,
+    `alter function public.etut_create_room(text,text,integer,text,integer,integer,text) strict`,
+    `create function public.etut_create_room(text) returns jsonb language sql as $$ select null::jsonb $$`,
+  ]);
   await asMember(noProfile);
   await assert.rejects(createRoom('Profilsiz etüt'), /etut_profile_required/);
   await asMember(unverified);

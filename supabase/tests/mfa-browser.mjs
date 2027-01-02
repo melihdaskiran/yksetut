@@ -415,6 +415,32 @@ async function verifyMfa() {
     return appAction(`admin-${action}`, body, token, status, error);
   }
 
+  async function verifyReportConfirmation(salon, chat, message) {
+    const reportUrl = `${appOrigin}/api/etut/report-message`;
+    const requests = [];
+    salon.on('request', request => {
+      if (request.url() === reportUrl) requests.push(request.postDataJSON());
+    });
+    const item = chat.getByRole('listitem').filter({ hasText: message.body });
+    const report = item.getByRole('button', { name: /mesajını bildir/ });
+    const dialog = salon.getByRole('dialog', { name: 'Mesajı bildir' });
+    await report.press('Enter');
+    await dialog.getByText(message.body, { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Vazgeç' }).and(salon.locator(':focus')).waitFor();
+    await salon.keyboard.press('Escape');
+    await report.and(salon.locator(':focus')).waitFor();
+    assert.deepEqual(requests, [], 'Cancelling a report does not contact the API');
+
+    await report.click();
+    const [response] = await Promise.all([
+      salon.waitForResponse(reportUrl),
+      dialog.getByRole('button', { name: 'Bildir', exact: true }).click(),
+    ]);
+    assert.ok(response.ok(), 'The seeded report can safely be submitted again');
+    await item.getByRole('button', { name: 'Bildirildi' }).waitFor();
+    assert.deepEqual(requests, [{ p_room_id: moderationRoomId, p_message_id: message.id }]);
+  }
+
   async function verifyChatRetry(page, room, token) {
     const salon = await page.context().newPage();
     salon.setDefaultTimeout(10_000);
@@ -453,6 +479,7 @@ async function verifyMfa() {
       assert.equal(await draft.inputValue(), '', 'A confirmed send clears the draft');
       const feed = await appAction('get-chat', room, token, 200);
       assert.deepEqual(feed.messages.filter(message => message.body === text).map(message => message.id), [messageId]);
+      await verifyReportConfirmation(salon, chat, feed.messages.find(message => message.body === pendingMessage));
       console.log('Chat browser verification passed: a simulated limit preserves the draft and an explicit retry delivers it once.');
     } finally {
       await salon.close();

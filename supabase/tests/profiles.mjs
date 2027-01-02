@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertReleaseCheck } from './release-check.mjs';
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
@@ -120,7 +121,12 @@ try {
   await db.query("insert into auth.mfa_factors(user_id, factor_type, status) values ($1, 'totp', 'verified'), ($1, 'phone', 'verified')", [users[0]]);
   assert.deepEqual((await db.query(adminMfaCheck)).rows, [{ admin_mfa_matches_release: false }]);
   await db.exec(readFileSync(new URL('../migrations/' + adminMfaMigration, import.meta.url), 'utf8'));
-  assert.deepEqual((await db.query(adminMfaCheck)).rows, [{ admin_mfa_matches_release: true }]);
+  await assertReleaseCheck(db, adminMfaCheck, 'admin_mfa_matches_release', [
+    `grant execute on function public._etut_require_admin() to authenticated`,
+    `grant execute on function public._etut_require_admin() to public`,
+    `alter function public._etut_require_admin() security definer`,
+    `create function public._etut_require_admin(integer) returns uuid language sql as $$ select null::uuid $$`,
+  ]);
 
   assert.deepEqual(
     (await db.query("select relrowsecurity from pg_class where oid = 'public.etut_profiles'::regclass")).rows,

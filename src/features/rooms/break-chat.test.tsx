@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BreakChat } from './break-chat';
 import type { ChatFeed } from './rooms-gateway';
 
@@ -37,6 +37,14 @@ function chatProps() {
     onBlock: vi.fn().mockResolvedValue(undefined),
   };
 }
+
+// jsdom does not implement the native dialog methods.
+beforeAll(() => {
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+});
 
 afterEach(() => {
   cleanup();
@@ -197,11 +205,57 @@ describe('BreakChat', () => {
 
     const reportButton = screen.getByRole('button', { name: /Ayşe.*bildir/ });
     fireEvent.click(reportButton);
+    const prompt = within(screen.getByRole('dialog', { name: 'Mesajı bildir' }));
+    expect(prompt.getByText(feed.messages[1].body)).toBeTruthy();
+    expect(container.querySelector('img')).toBeNull();
+    expect(document.activeElement).toBe(prompt.getByRole('button', { name: 'Vazgeç' }));
+    expect(props.onReport).not.toHaveBeenCalled();
+    fireEvent.click(prompt.getByRole('button', { name: 'Bildir' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Bildirim gönderilemedi.');
     fireEvent.click(reportButton);
+    fireEvent.click(screen.getByRole('button', { name: 'Bildir' }));
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Mesaj bildirildi.'));
     expect(props.onReport.mock.calls).toEqual([['another-message'], ['another-message']]);
     expect((screen.getByRole('button', { name: 'Bildirildi' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('cancels moderation without sending a request or clearing a draft', () => {
+    const props = chatProps();
+    render(<BreakChat {...props} feed={feed} />);
+    const draft = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Mesaj' });
+    fireEvent.change(draft, { target: { value: 'Sonraki soru' } });
+    const trigger = screen.getByRole('button', { name: /Ayşe.*bildir/ });
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(screen.getByRole('button', { name: /Ayşe.*engelle/ }));
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(props.onBlock).not.toHaveBeenCalled();
+    expect(props.onReport).not.toHaveBeenCalled();
+    expect(draft.value).toBe('Sonraki soru');
+  });
+
+  it('drops a pending confirmation when the message, sender, account or break changes', () => {
+    const props = { ...chatProps(), feed };
+    const { rerender } = render(<BreakChat {...props} />);
+    const peer = feed.messages[1];
+    for (const change of [
+      { feed: emptyFeed },
+      { feed: { ...feed, messages: [{ ...peer, id: 'different-message' }] } },
+      { feed: { ...feed, messages: [{ ...peer, senderId: 'different-sender' }] } },
+      { accountId: 'second-account' },
+      { open: false },
+    ]) {
+      fireEvent.click(screen.getByRole('button', { name: /Ayşe.*bildir/ }));
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      rerender(<BreakChat {...props} {...change} />);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      rerender(<BreakChat {...props} />);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+    expect(props.onReport).not.toHaveBeenCalled();
   });
 
   it('hides blocked participants and offers an unblock action', async () => {
@@ -209,6 +263,10 @@ describe('BreakChat', () => {
     const { rerender } = render(<BreakChat {...props} feed={feed} />);
 
     fireEvent.click(screen.getByRole('button', { name: /Ayşe.*engelle/ }));
+    const prompt = within(screen.getByRole('dialog', { name: 'Kullanıcıyı engelle' }));
+    expect(prompt.getByText(/tüm odalarda/)).toBeTruthy();
+    expect(props.onBlock).not.toHaveBeenCalled();
+    fireEvent.click(prompt.getByRole('button', { name: 'Engelle' }));
     expect(props.onBlock).toHaveBeenCalledExactlyOnceWith('peer-account', true);
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Kullanıcı engellendi.'));
 

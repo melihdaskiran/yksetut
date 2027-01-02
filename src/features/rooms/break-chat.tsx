@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, Ref } from 'react';
-import { ArrowDown, Ban, Check, Flag, MessagesSquare, Send } from 'lucide-react';
+import { ArrowDown, MessagesSquare, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { maxMessageLength } from './rooms-contract';
+import { ChatActions } from './chat-actions';
 import { accessError } from './access-error';
 import type { ChatFeed } from './rooms-gateway';
 import './break-chat.css';
@@ -141,26 +142,14 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
                         <strong>{own ? 'Sen' : message.senderLabel}</strong>
                         {!Number.isNaN(date.getTime()) && <time dateTime={message.createdAt}>{timeFormat.format(date)}</time>}
                         {!own && (
-                          <div className="break-chat-moderation">
-                            <Button
-                              type="button" variant="ghost" size="icon"
-                              disabled={moderating || wasReported}
-                              title={wasReported ? 'Bildirildi' : 'Mesajı bildir'}
-                              aria-label={wasReported ? 'Bildirildi' : `${message.senderLabel} adlı kullanıcının mesajını bildir`}
-                              onClick={() => report(message.id)}
-                            >
-                              {wasReported ? <Check aria-hidden="true" /> : <Flag aria-hidden="true" />}
-                            </Button>
-                            <Button
-                              type="button" variant="ghost" size="icon"
-                              disabled={moderating}
-                              title="Kullanıcıyı engelle"
-                              aria-label={`${message.senderLabel} adlı kullanıcıyı engelle`}
-                              onClick={() => block(message.senderId, true)}
-                            >
-                              <Ban aria-hidden="true" />
-                            </Button>
-                          </div>
+                          <ChatActions
+                            key={`${accountId}:${message.senderId}`}
+                            message={message}
+                            reported={wasReported}
+                            busy={moderating}
+                            onReport={() => report(message.id)}
+                            onBlock={() => block(message.senderId, true)}
+                          />
                         )}
                       </div>
                       <p dir="auto">{message.body}</p>

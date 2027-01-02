@@ -56,9 +56,14 @@ Supabase Auth günlüklerinde `/signup` ve `/resend` için HTTP durumunu ve hata
 
 ### Yönetici MFA göçünü doğrulama
 
-Yayın öncesinde hedef projenin SQL Editor ekranında [salt okunur MFA kontrolünü](../supabase/checks/admin-mfa.sql) çalıştır. Sorgu yalnızca PostgreSQL işlev tanımını denetler. `admin_mfa_matches_release` değeri `false` ise işlev eksik veya depodaki tanımdan farklıdır. [MFA göçüyle](../supabase/migrations/20261207000100_etut_admin_mfa.sql) farkı incele. Yetkili veritabanı güncellemesinin ardından sorguyu tekrar çalıştır. İşlev değiştiğinde göçle birlikte bu beklentiyi de gözden geçir.
+Hedef projenin SQL Editor ekranında iki salt okunur sorguyu çalıştır. Sorgular PostgreSQL kataloğunu okur. Kullanıcı kayıtlarına erişmez ve yönetim işlemi başlatmaz.
 
-Next.js yönetici işlemlerinde rolü, `aal2` oturumunu ve Auth üzerindeki güncel doğrulanmış TOTP kaydını denetler. Veritabanının kendi kontrolü doğrudan RPC erişiminde de gereklidir. Sorgunun `true` dönmesi yalnızca kurulu işlevin sürümünü doğrular. TOTP ayarlarını ve yönetici işlemlerini ayrıca sına.
+- [MFA denetimi](../supabase/checks/admin-mfa.sql) için `admin_mfa_matches_release` değerinin `true` olduğunu doğrula. [MFA göçündeki](../supabase/migrations/20261207000100_etut_admin_mfa.sql) yardımcı işlevi `anon` ve `authenticated` doğrudan çağıramamalı.
+- [Yönetim işlevleri denetimi](../supabase/checks/admin-rpcs.sql) için `admin_rpcs_match_release` değerinin `true` olduğunu doğrula. Sorgu yönetici rolünü denetleyen işlevi, dört yönetim işlemini ve iki sohbet moderasyonu işlemini kontrol eder. Eksik veya fazladan imzaları, işlev gövdesindeki değişiklikleri ve rol izinlerindeki farklılıkları incele. Beklenen tanımlar [yönetim](../supabase/migrations/20261203000300_etut_admin.sql) ve [sohbet moderasyonu](../supabase/migrations/20261208000300_etut_chat_moderation.sql) göçlerinde yer alır.
+
+Herhangi bir sonuç `false` ise yönetim katmanını doğrulanmış sayma. Yetkili veritabanı güncellemesinden sonra sorguları yeniden çalıştır. İşlevin gövdesi değişirse değişikliği inceleyip UTF-8 gövdenin SHA-256 değerini güncelle. Hesaba `$$` ayraçları arasındaki ilk ve son satır sonları girer, satır başı karakterleri (`CR`) çıkarılır.
+
+Next.js yönetici işlemlerinde rolü, `aal2` oturumunu ve Auth üzerindeki güncel doğrulanmış TOTP kaydını denetler. Doğrudan RPC erişimi için veritabanının kendi denetimi de gereklidir. TOTP ayarlarını ve yönetici işlemlerini ayrıca sına. `npm run test:supabase-browser` bu iki sorguyu ve oda kotası sorgusunu geçici PostgreSQL ortamında göçlerden sonra çalıştırır. Canlı veritabanının durumunu ayrıca kontrol et.
 
 ### E-posta, yönetici doğrulaması ve oda bildirimlerini sınama
 
@@ -86,7 +91,7 @@ Oda, çalışma turu, sohbet, ilerleme, profil ve yönetim istekleri `/api/etut/
 
 `20261207000200_etut_room_creation_quota.sql` göçü, bir hesabın son 30 dakikada en fazla beş oda açmasına izin verir. Herkese açık ve özel odalar aynı kotaya dâhildir. Kotayı aşan açma isteği API üzerinden `429` döndürür. Açık odalara katılma ve odaları kullanma kotadan etkilenmez.
 
-Yayın öncesinde [salt okunur oda kotası kontrolünü](../supabase/checks/room-creation-quota.sql) çalıştır. Sorgu oda oluşturmaz ve üye kayıtlarını okumaz. `room_creation_matches_release` değeri `false` ise işlev eksik veya [beklenen sürümden](../supabase/migrations/20261207000200_etut_room_creation_quota.sql) farklıdır. Kota doğrulanana kadar sonucu başarılı sayma. İşlev gövdesindeki biçim değişiklikleri de sonucu etkiler. Yeni bir sürümde gövdeyi inceleyip kontrol dosyasındaki SHA-256 değerini güncelle ve `npm run test:db` çalıştır.
+Yayın öncesinde [salt okunur oda kotası kontrolünü](../supabase/checks/room-creation-quota.sql) çalıştır. Sorgu oda oluşturmaz ve üye kayıtlarını okumaz. Aynı adlı ek imzaları ve çağrı izinlerini de denetler. İşlevi yalnızca oturum açmış üyelerin çağırabildiğini doğrula. `room_creation_matches_release` değeri `false` ise işlev eksik veya [beklenen sürümden](../supabase/migrations/20261207000200_etut_room_creation_quota.sql) farklıdır. Kota doğrulanana kadar sonucu başarılı sayma. İşlev gövdesindeki biçim değişiklikleri de sonucu etkiler. Yeni bir sürümde gövdeyi inceleyip kontrol dosyasındaki SHA-256 değerini güncelle ve `npm run test:db` çalıştır.
 
 Test projesinde açık ve özel toplam beş oda açıp her birinden ayrıl. Altıncı istekte form değerleri korunmalı, salon listeleri ve aktif oda değişmemeli. Ayrı bir hesap kendi kotasıyla oda açabilmeli. Davet yenileme işlemi mevcut odanın oluşturulma zamanını değiştirmeden güncel bağlantıyı göstermeli.
 
@@ -113,6 +118,8 @@ npm run test:csp
 Komut geçici bir Next.js üretim derlemesinde raporlama ve engelleme modlarını kontrol eder. HTML hata sayfası, statik görsel, oturum, oda ve WebSocket akışları yerel test hizmetiyle çalışır. Parola yenileme testi, kurtarma bağlantısının açılmasını ve yeni parolayla boş bir tarayıcı oturumunda giriş yapılmasını doğrular. İzin verilen YouTube çerçevesinde yerel test içeriği yüklenir. Sistemde Chromium kuruluysa `ETUT_CHROMIUM_PATH` ile çalıştırılabilir dosyayı seçebilirsin.
 
 ## Sohbet bildirimlerini inceleme
+
+Molada bir mesajı bildirmeden veya göndereni engellemeden önce açılan pencerede mesajı kontrol et. Escape ile kapatınca odak önceki düğmeye dönmeli ve sunucuya istek gitmemeli. Bildirim yalnızca seçilen mesajı kapsar. Engelleme tüm odalarda geçerlidir.
 
 Yönetim paneli, iki adımlı doğrulamayı tamamlayan yöneticilere **Sohbet bildirimleri** bölümünü açar. Aynı mesaj için gelen bildirimler birleşir. İncelemede bildirilen mesaj, takma ad, oda ve bildirim sayısı görünür. Kararı veren yönetici ve işlem zamanı veritabanında kayıt altına alınır.
 

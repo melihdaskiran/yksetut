@@ -6,11 +6,19 @@ select exists (
   from pg_catalog.pg_proc as guard
   join pg_catalog.pg_language as lang on guard.prolang = lang.oid
   where guard.oid = pg_catalog.to_regprocedure('public._etut_require_admin()')
+    and guard.prokind = 'f' and not guard.proretset and not guard.proisstrict
     and lang.lanname = 'plpgsql'
     and guard.prorettype = 'uuid'::regtype
     and not guard.prosecdef
     and guard.provolatile = 's'
-    and 'search_path=""' = any(guard.proconfig)
+    and guard.proconfig = array['search_path=""']
+    and not has_function_privilege('anon', guard.oid, 'EXECUTE')
+    and not has_function_privilege('authenticated', guard.oid, 'EXECUTE')
+    and not exists (
+      select 1 from pg_catalog.pg_proc other
+      where other.pronamespace = guard.pronamespace and other.proname = guard.proname
+        and other.oid <> guard.oid
+    )
     and replace(guard.prosrc, chr(13), '') = $expected$
 declare
   caller_id uuid := auth.uid();

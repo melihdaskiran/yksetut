@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertReleaseCheck } from './release-check.mjs';
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
@@ -93,7 +94,17 @@ try {
   await db.exec('rollback');
   assert.equal((await db.query("select to_regclass('public.etut_chat_report_reviews') as table_name")).rows[0].table_name, null);
   await applyMigration(mfaMigration);
+  const adminRpcCheck = readFileSync(new URL('../checks/admin-rpcs.sql', import.meta.url), 'utf8');
+  assert.deepEqual((await db.query(adminRpcCheck)).rows, [{ admin_rpcs_match_release: false }]);
   await applyMigration(chatMigration);
+  await assertReleaseCheck(db, adminRpcCheck, 'admin_rpcs_match_release', [
+    `grant execute on function public.etut_admin_summary() to public`,
+    `revoke execute on function public.etut_admin_members(text,integer) from authenticated`,
+    `alter function public.etut_admin_set_ban(uuid,boolean) security invoker`,
+    `alter function public.etut_admin_review_chat_report(uuid,text) reset search_path`,
+    `create function public.etut_admin_log(integer) returns jsonb language sql as $$ select null::jsonb $$`,
+    `create or replace function public.etut_admin_log() returns jsonb language plpgsql stable security definer set search_path = '' as $$ begin return null; end; $$`,
+  ]);
 
   for (const [id, email] of [
     [admin, 'admin@example.test'], [otherAdmin, 'other-admin@example.test'], [sender, 'sender@example.test'],

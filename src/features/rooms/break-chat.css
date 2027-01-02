@@ -184,3 +184,40 @@
 .break-chat-composer-actions .room-button {
   margin-inline-start: auto;
 }
+
+.break-chat-preview {
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--room-accent);
+  overflow-wrap: anywhere;
+}
+
+.break-chat-preview bdi {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--room-accent);
+}
+
+.break-chat-preview blockquote {
+  margin: 6px 0 0;
+  max-height: min(28svh, 12rem);
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.break-chat-effect {
+  color: var(--room-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.break-chat-confirm .room-button {
+  min-height: 44px;
+  flex: 1;
+}
+
+.break-chat .room-modal :focus-visible {
+  outline: 2px solid var(--room-accent);
+  outline-offset: 2px;
+}
