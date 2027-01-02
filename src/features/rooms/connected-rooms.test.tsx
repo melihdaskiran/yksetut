@@ -1818,6 +1818,8 @@ it('offers a keyboard shortcut to the shared chat only while the server round is
   gateway.getRoundProgress.mockResolvedValue({ eligible: false, completed: false, minutes: 0, peers: [] });
   render(<EtutApp />);
   const shortcut = { name: 'Mola sohbetine geç' };
+  const breakClock = { name: 'Kalan mola süresi' };
+  expect(screen.queryByRole('timer', breakClock)).toBeNull();
   await screen.findByText('Odaklanma');
   expect(screen.queryByRole('button', shortcut)).toBeNull();
   expect(gateway.getChat).not.toHaveBeenCalled();
@@ -1826,6 +1828,9 @@ it('offers a keyboard shortcut to the shared chat only while the server round is
   act(() => sessionUpdate());
   const jump = await screen.findByRole('button', shortcut);
   const chat = screen.getByRole('region', { name: 'Mola sohbeti' });
+  expect(screen.getByRole('timer', breakClock).textContent).toBe(
+    screen.getByRole('timer', { name: 'Kalan süre' }).textContent,
+  );
   expect(document.activeElement).not.toBe(chat);
   fireEvent.click(jump);
   expect(document.activeElement).toBe(chat);
@@ -1834,5 +1839,6 @@ it('offers a keyboard shortcut to the shared chat only while the server round is
   act(() => sessionUpdate());
   await screen.findByText('Tur tamamlandı');
   expect(screen.queryByRole('button', shortcut)).toBeNull();
+  expect(screen.queryByRole('timer', breakClock)).toBeNull();
   expect(screen.queryByRole('log', { name: 'Mola mesajları' })).toBeNull();
 });

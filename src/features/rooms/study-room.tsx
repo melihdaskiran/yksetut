@@ -224,9 +224,11 @@ export function StudyRoom({ room, onLeave, seatLabel, ownSeat = 1, username, sha
           <aside className="study-room-sidebar" aria-label="Oda bilgileri">
             <BreakChat
               ref={chatSection}
-              key={`chat:${shared.accountId}:${room.id}:${round}`}
+              key={`chat:${shared.accountId}:${room.id}:${round}:${phase === 'break'}`}
               accountId={shared.accountId}
               open={phase === 'break'}
+              remainingMs={remainingMs}
+              onRefresh={session.refreshChat}
               feed={session.chat}
               error={session.chatError}
               onSend={session.sendMessage}

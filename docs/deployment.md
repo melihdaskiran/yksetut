@@ -57,14 +57,15 @@ Supabase Auth günlüklerinde `/signup` ve `/resend` için HTTP durumunu ve hata
 
 ### Yönetici MFA göçünü doğrulama
 
-Hedef projenin SQL Editor ekranında iki salt okunur sorguyu çalıştır. Sorgular PostgreSQL kataloğunu okur. Kullanıcı kayıtlarına erişmez ve yönetim işlemi başlatmaz.
+Hedef projenin SQL Editor ekranında üç salt okunur sorguyu çalıştır. Sorgular PostgreSQL kataloğunu okur. Kullanıcı kayıtlarına erişmez ve yönetim işlemi başlatmaz.
 
 - [MFA denetimi](../supabase/checks/admin-mfa.sql) için `admin_mfa_matches_release` değerinin `true` olduğunu doğrula. [MFA göçündeki](../supabase/migrations/20261207000100_etut_admin_mfa.sql) yardımcı işlevi `anon` ve `authenticated` doğrudan çağıramamalı.
 - [Yönetim işlevleri denetimi](../supabase/checks/admin-rpcs.sql) için `admin_rpcs_match_release` değerinin `true` olduğunu doğrula. Sorgu yönetici rolünü denetleyen işlevi, dört yönetim işlemini ve iki sohbet moderasyonu işlemini kontrol eder. Eksik veya fazladan imzaları, işlev gövdesindeki değişiklikleri ve rol izinlerindeki farklılıkları incele. Beklenen tanımlar [yönetim](../supabase/migrations/20261203000300_etut_admin.sql) ve [sohbet moderasyonu](../supabase/migrations/20261208000300_etut_chat_moderation.sql) göçlerinde yer alır.
+- [Sohbet görünürlüğü denetiminde](../supabase/checks/chat-visibility.sql) `chat_visibility_matches_release` değeri `true` olmalı. [İhlal kararı verilen mesajları gizleyen göç](../supabase/migrations/20261212000100_etut_hide_reviewed_chat.sql) hem sohbet sorgusunu hem de açık odalara güncelleme gönderen tetikleyiciyi kurar. Test ortamında açık bir mola sohbetinde ihlal kararı verilen mesajın sayfa yenilenmeden kaldırıldığını doğrula.
 
 Herhangi bir sonuç `false` ise yönetim katmanını doğrulanmış sayma. Yetkili veritabanı güncellemesinden sonra sorguları yeniden çalıştır. İşlevin gövdesi değişirse değişikliği inceleyip UTF-8 gövdenin SHA-256 değerini güncelle. Hesaba `$$` ayraçları arasındaki ilk ve son satır sonları girer, satır başı karakterleri (`CR`) çıkarılır.
 
-Next.js yönetici işlemlerinde rolü, `aal2` oturumunu ve Auth üzerindeki güncel doğrulanmış TOTP kaydını denetler. Doğrudan RPC erişimi için veritabanının kendi denetimi de gereklidir. TOTP ayarlarını ve yönetici işlemlerini ayrıca sına. `npm run test:supabase-browser` bu iki sorguyu ve oda kotası sorgusunu geçici PostgreSQL ortamında göçlerden sonra çalıştırır. Canlı veritabanının durumunu ayrıca kontrol et.
+Next.js yönetici işlemlerinde rolü, `aal2` oturumunu ve Auth üzerindeki güncel doğrulanmış TOTP kaydını denetler. Doğrudan RPC erişimi için veritabanının kendi denetimi de gereklidir. TOTP ayarlarını ve yönetici işlemlerini ayrıca sına. `npm run test:supabase-browser` bu üç sorguyu, oda erişimi ve oda kotası denetimlerini geçici PostgreSQL ortamında göçlerden sonra çalıştırır. Canlı veritabanının durumunu ayrıca kontrol et.
 
 ### E-posta, yönetici doğrulaması ve oda bildirimlerini sınama
 

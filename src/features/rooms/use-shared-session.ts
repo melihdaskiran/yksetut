@@ -63,6 +63,7 @@ export function useSharedSession(
   const [chat, setChat] = useState<ChatSnapshot>();
   const clockVersion = useRef(0);
   const chatVersion = useRef(0);
+  const activeBreak = useRef<number | null>(null);
   const scopeRef = useRef<ActiveRoomScope | null>(null);
   const startRequest = useRef<RoomSessionScope | null>(null);
   const accessLostListener = useRef(onAccessLost);
@@ -150,10 +151,16 @@ export function useSharedSession(
     }
   }, [getSessionScope, notifyAccessLost]);
 
+  useLayoutEffect(() => {
+    activeBreak.current = breakRound;
+    chatVersion.current++;
+  }, [breakRound]);
+
   const refreshChat = useCallback(async () => {
     const gateway = getRoomsGateway();
     const scope = getSessionScope();
-    if (!scope || !gateway || breakRound === null) return;
+    // A write from an earlier break may finish after the room has moved on.
+    if (!scope || !gateway || breakRound === null || breakRound !== activeBreak.current) return;
     const version = ++chatVersion.current;
 
     try {
@@ -171,7 +178,7 @@ export function useSharedSession(
         round: breakRound,
         feed: previous?.signal === scope.signal && previous.round === breakRound
           ? previous.feed : null,
-        error: errorMessage(error, "Sohbet yüklenemedi."),
+        error: error instanceof TypeError ? "Sohbet bağlantısı kesildi." : errorMessage(error, "Sohbet yüklenemedi."),
       }));
     }
   }, [breakRound, getSessionScope, notifyAccessLost]);
@@ -264,6 +271,7 @@ export function useSharedSession(
     const gateway = getRoomsGateway();
     const scope = getSessionScope();
     if (!scope || !gateway) throw new Error("Oda bağlantısı bulunamadı.");
+    if (breakRound === null || breakRound !== activeBreak.current) throw new Error("Mola sona erdi.");
     try {
       await write(gateway, scope);
       return scope;
@@ -303,6 +311,7 @@ export function useSharedSession(
     refreshRound,
     chat: currentChat?.feed ?? null,
     chatError: currentChat?.error ?? null,
+    refreshChat,
     sendMessage,
     reportMessage,
     setChatBlock,

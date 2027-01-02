@@ -8,6 +8,39 @@
   background: var(--room-panel);
 }
 
+.break-chat > header,
+.break-chat-retry {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.break-chat-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #ffce8a;
+  font: 600 15px/1.4 var(--et-mono, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.break-chat-retry {
+  border-inline-start: 2px solid #ffce8a;
+  padding-inline-start: 10px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+.break-chat-retry button {
+  min-height: 44px;
+  padding-inline: 6px;
+  color: var(--room-accent);
+}
+
+.break-chat-retry + .break-chat-log:empty { display: none; }
+
 .break-chat h2,
 .break-chat p {
   margin: 0;

@@ -90,6 +90,33 @@ it('derives the phase from the server clock even when the device clock changes',
   expect(first.result.current.chat).toBeNull();
 });
 
+it('ignores a late send and stale chat callbacks from the previous break in the same room', async () => {
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 1, startedAt: epoch - 310_000 });
+  const late = Promise.withResolvers<void>();
+  gateway.sendMessage.mockReturnValueOnce(late.promise);
+  const { result } = renderHook(() => useSharedSession(roomId, accountId));
+  await flushRequests();
+  const previous = result.current;
+  const write = previous.sendMessage('Merhaba', 'old-id');
+
+  gateway.getRound.mockResolvedValue({ ...waiting, round: 2, serverNow: epoch + 360_000, startedAt: epoch + 50_000 });
+  const next: ChatFeed = { messages: [], blockedUsers: [{ id: 'next', label: 'Öğrenci' }] };
+  gateway.getChat.mockResolvedValue(next);
+  await act(async () => { realtime(); });
+  expect(result.current.round?.round).toBe(2);
+  expect(result.current.chat).toEqual(next);
+  const reads = gateway.getChat.mock.calls.length;
+  await act(async () => {
+    late.resolve();
+    await write;
+    await previous.refreshChat();
+  });
+  expect(gateway.getChat).toHaveBeenCalledTimes(reads);
+  expect(result.current.chat).toEqual(next);
+  await expect(previous.reportMessage('old-id')).rejects.toThrow('Mola sona erdi.');
+  expect(gateway.reportMessage).not.toHaveBeenCalled();
+});
+
 it('applies a successful start and refreshes on Realtime notifications', async () => {
   const { result, unmount } = renderHook(() => useSharedSession(roomId, accountId));
   await flushRequests();

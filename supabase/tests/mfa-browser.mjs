@@ -463,6 +463,24 @@ async function verifyMfa() {
       }
 
       await draft.fill(text);
+      const feedUrl = `${appOrigin}/api/etut/get-chat`;
+      const original = chat.getByText(pendingMessage, { exact: true });
+      await original.waitFor();
+      await salon.route(feedUrl, route => route.fulfill({
+        status: 503,
+        json: { data: null, error: { message: 'etut_api_unavailable' } },
+      }));
+      await salon.evaluate(() => window.dispatchEvent(new Event('focus')));
+      const retry = chat.getByRole('button', { name: 'Sohbeti yenile' });
+      await retry.waitFor();
+      assert.equal(await original.count(), 0, 'Unverified messages disappear on a failed read');
+      assert.ok(await send.isDisabled());
+      assert.equal(await draft.inputValue(), text);
+      await salon.unroute(feedUrl);
+      await retry.press('Enter');
+      await original.waitFor();
+      assert.equal(await draft.inputValue(), text, 'Refreshing the feed never submits the draft');
+
       const limited = await submit();
       assert.equal(limited.status(), 429, 'The fixture simulates a chat sending limit');
       const { p_message_id: messageId } = limited.request().postDataJSON();

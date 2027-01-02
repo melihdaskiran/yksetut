@@ -30,6 +30,8 @@ function chatProps() {
   return {
     accountId: 'my-account',
     open: true,
+    remainingMs: 121_000,
+    onRefresh: vi.fn().mockResolvedValue(undefined),
     feed: emptyFeed,
     error: null,
     onSend: vi.fn().mockResolvedValue(undefined),
@@ -71,6 +73,35 @@ describe('BreakChat', () => {
 
     rerender(<BreakChat {...props} />);
     expect(screen.getByText('Henüz mesaj yok.')).toBeTruthy();
+  });
+
+  it('hides unverified messages and actions but keeps the draft through a manual refresh', async () => {
+    const props = chatProps();
+    const pending = Promise.withResolvers<void>();
+    props.onRefresh.mockReturnValueOnce(pending.promise);
+    const { rerender } = render(<BreakChat {...props} feed={feed} />);
+    const draft = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Mesaj' });
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Gönder' });
+    fireEvent.change(draft, { target: { value: 'Taslağım' } });
+    fireEvent.click(screen.getByRole('button', { name: /Ayşe.*bildir/ }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    rerender(<BreakChat {...props} feed={feed} error="Sohbet yenilenemedi." />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText(feed.messages[1].body)).toBeNull();
+    expect(send.disabled).toBe(true);
+    fireEvent.keyDown(draft, { key: 'Enter', ctrlKey: true });
+    expect(props.onSend).not.toHaveBeenCalled();
+    const retry = screen.getByRole('button', { name: 'Sohbeti yenile' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(props.onRefresh).toHaveBeenCalledOnce();
+    await act(async () => pending.resolve());
+    rerender(<BreakChat {...props} />);
+    expect(screen.queryByText(feed.messages[1].body)).toBeNull();
+    expect(draft.value).toBe('Taslağım');
+    expect(send.disabled).toBe(false);
+    expect(props.onSend).not.toHaveBeenCalled();
   });
 
   it('keeps the same UUID on retry and starts a fresh draft after delivery', async () => {

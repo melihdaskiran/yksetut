@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, Ref } from 'react';
-import { ArrowDown, MessagesSquare, Send } from 'lucide-react';
+import { ArrowDown, MessagesSquare, RefreshCw, Send, Timer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { formatRemaining } from './model';
 import { maxMessageLength } from './rooms-contract';
 import { ChatActions } from './chat-actions';
 import { accessError } from './access-error';
@@ -12,6 +13,8 @@ type BreakChatProps = {
   ref?: Ref<HTMLElement>;
   accountId: string;
   open: boolean;
+  remainingMs: number;
+  onRefresh: () => Promise<void>;
   feed: ChatFeed | null;
   error: string | null;
   onSend: (body: string, messageId: string) => Promise<void>;
@@ -21,7 +24,9 @@ type BreakChatProps = {
 
 const timeFormat = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' });
 
-export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport, onBlock }: BreakChatProps) {
+export function BreakChat({
+  ref, accountId, open, remainingMs, feed, error, onRefresh, onSend, onReport, onBlock,
+}: BreakChatProps) {
   const titleId = useId();
   const draftId = useId();
   const countId = useId();
@@ -29,6 +34,7 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
   const log = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [readingHistory, setReadingHistory] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const sendInFlight = useRef(false);
   const retryIds = useRef(new Map<string, string>());
   const [draft, setDraft] = useState('');
@@ -42,9 +48,12 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
   const body = draft.trim();
   const characterCount = [...body].length;
   const tooLong = characterCount > maxMessageLength;
-  const blockedUsers = feed?.blockedUsers ?? [];
+  // A failed refresh may follow a moderation decision. Hide the old feed and
+  // its action dialogs until a successful read, keeping the local draft intact.
+  const visibleFeed = open && !error ? feed : null;
+  const blockedUsers = visibleFeed?.blockedUsers ?? [];
   const blockedIds = new Set(blockedUsers.map(user => user.id));
-  const messages = feed?.messages.filter(message => !blockedIds.has(message.senderId)) ?? [];
+  const messages = visibleFeed?.messages.filter(message => !blockedIds.has(message.senderId)) ?? [];
   const lastMessageId = messages.at(-1)?.id;
 
   useEffect(() => {
@@ -56,9 +65,19 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
     if (open && sendError && !sending) composer.current?.focus({ preventScroll: true });
   }, [open, sendError, sending]);
 
+  async function retry() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!open || sendInFlight.current || !body || tooLong) return;
+    if (!visibleFeed || sendInFlight.current || !body || tooLong) return;
     sendInFlight.current = true;
     setSending(true);
     setSendError(null);
@@ -79,7 +98,7 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
   }
 
   async function moderate(action: () => Promise<void>, notice: string) {
-    if (!open || moderating) return;
+    if (!visibleFeed || moderating) return;
     setModerating(true);
     setModerationError(null);
     setModerationNotice(null);
@@ -110,12 +129,26 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
 
   return (
     <section ref={ref} tabIndex={-1} className="break-chat" aria-labelledby={titleId}>
-      <h2 id={titleId}><MessagesSquare aria-hidden="true" size={18} />Mola sohbeti</h2>
+      <header>
+        <h2 id={titleId}><MessagesSquare aria-hidden="true" size={18} />Mola sohbeti</h2>
+        {open && (
+          <span className="break-chat-clock" role="timer" aria-label="Kalan mola süresi" aria-live="off">
+            <Timer size={16} aria-hidden="true" />{formatRemaining(remainingMs)}
+          </span>
+        )}
+      </header>
       {!open ? (
         <p className="break-chat-muted">Sohbet molada açılır.</p>
       ) : (
         <>
-          {error && <p className="room-error" role="alert">{error}</p>}
+          {error && (
+            <div className="break-chat-retry">
+              <p role="alert">{error}</p>
+              <Button type="button" variant="ghost" aria-disabled={refreshing} onClick={retry}>
+                <RefreshCw aria-hidden="true" />{refreshing ? 'Yenileniyor…' : 'Sohbeti yenile'}
+              </Button>
+            </div>
+          )}
           {!feed && !error && <p className="break-chat-muted" role="status">Mesajlar yükleniyor…</p>}
           <div
             ref={log}
@@ -129,7 +162,7 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
               setReadingHistory(element.scrollHeight - element.clientHeight - element.scrollTop > 32);
             }}
           >
-            {feed && messages.length === 0 && <p className="break-chat-muted">Henüz mesaj yok.</p>}
+            {visibleFeed && messages.length === 0 && <p className="break-chat-muted">Henüz mesaj yok.</p>}
             {messages.length > 0 && (
               <ol role="list">
                 {messages.map(message => {
@@ -220,7 +253,7 @@ export function BreakChat({ ref, accountId, open, feed, error, onSend, onReport,
               <span id={countId} className={tooLong ? 'room-error' : 'break-chat-muted'}>
                 {characterCount} / {maxMessageLength} karakter
               </span>
-              <Button className="room-button room-button-primary" type="submit" disabled={sending || !body || tooLong}>
+              <Button className="room-button room-button-primary" type="submit" disabled={!visibleFeed || sending || !body || tooLong}>
                 <Send aria-hidden="true" /> {sending ? 'Gönderiliyor…' : 'Gönder'}
               </Button>
             </div>

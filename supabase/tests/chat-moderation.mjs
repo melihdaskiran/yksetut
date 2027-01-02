@@ -222,7 +222,21 @@ try {
   await setAccount(admin, 'aal2');
   const historicReview = await review(messageId(1), 'violation');
   await db.exec('reset role');
+  const visibilityCheck = readFileSync(new URL('../checks/chat-visibility.sql', import.meta.url), 'utf8');
+  assert.deepEqual((await db.query(visibilityCheck)).rows, [{ chat_visibility_matches_release: false }]);
   await applyMigration(hideChatMigration);
+  await assertReleaseCheck(db, visibilityCheck, 'chat_visibility_matches_release', [
+    'grant execute on function public._etut_notify_chat_violation() to authenticated',
+    'grant execute on function public.etut_get_chat(uuid) to anon',
+    'alter function public.etut_get_chat(uuid) security invoker',
+    'create function public.etut_get_chat() returns jsonb language sql as $$ select null::jsonb $$',
+    'alter table public.etut_chat_report_reviews disable trigger etut_notify_chat_violation',
+    'drop trigger etut_notify_chat_violation on public.etut_chat_report_reviews',
+    `create or replace trigger etut_notify_chat_violation after insert on public.etut_chat_report_reviews
+       for each row when (new.decision = 'no_action') execute function public._etut_notify_chat_violation()`,
+    `create or replace function public.etut_get_chat(p_room_id uuid) returns jsonb
+       language plpgsql security definer set search_path = '' as $$ begin return null; end; $$`,
+  ]);
   assert.equal(await roomUpdatedAt(), beforeUpdate);
   await setAccount(sender, 'aal1');
   const afterUpgrade = await readChat();
