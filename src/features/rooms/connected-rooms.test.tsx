@@ -949,6 +949,57 @@ function revealInvite() {
   return screen.getByLabelText<HTMLInputElement>('Özel oda davet bağlantısı');
 }
 
+it('lets the owner replace a full room’s invitation without taking a seat', async () => {
+  const full = { ...ownedPrivateRoom, mySeat: null, participants: 6, occupiedSeats: [1, 2, 3, 4, 5, 6] };
+  const replacement = 'b'.repeat(48);
+  database = [full];
+  gateway.rotateRoomInvite.mockImplementationOnce(async () => {
+    database = [{ ...full, inviteToken: replacement }];
+    return replacement;
+  });
+  render(<EtutApp />);
+  const manage = await screen.findByRole('button', { name: 'Davet bağlantısı · ' + full.name });
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: full.name }).disabled).toBe(true);
+  fireEvent.click(manage);
+  expect(document.body.innerHTML).not.toContain(token);
+  expect(new URL(revealInvite().value).searchParams.get('davet')).toBe(token);
+  fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı yenile' }));
+  expect(document.body.innerHTML).not.toContain(token);
+  expect(gateway.rotateRoomInvite).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Yeni bağlantı oluştur' }));
+  await screen.findByText('Davet bağlantısı yenilendi.');
+  expect(gateway.rotateRoomInvite).toHaveBeenCalledExactlyOnceWith(account.id, full.id, token, expect.any(AbortSignal));
+  expect(new URL(revealInvite().value).searchParams.get('davet')).toBe(replacement);
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+});
+
+it('removes a denied private room and its invite before the directory reload completes', async () => {
+  database = [{ ...ownedPrivateRoom, mySeat: null }];
+  gateway.rotateRoomInvite.mockRejectedValueOnce(new RoomAccessDeniedError('etut_room_not_found', 'Oda bulunamadı.'));
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Davet bağlantısı · ' + invitation.name }));
+  gateway.listRoomDirectory.mockReturnValueOnce(Promise.withResolvers<RoomDirectory>().promise);
+  fireEvent.click(screen.getByRole('button', { name: 'Bağlantıyı yenile' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Yeni bağlantı oluştur' }));
+  await screen.findByText('Bu odaya erişimin sona erdi.');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText(invitation.name)).toBeNull();
+  expect(gateway.listRoomDirectory).toHaveBeenCalledTimes(2);
+});
+
+it.each([null, 1])('conceals the owner link on failed refresh with seat %s', async mySeat => {
+  database = [{ ...ownedPrivateRoom, mySeat }];
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', {
+    name: mySeat ? 'Davet bağlantısı' : 'Davet bağlantısı · ' + invitation.name,
+  }));
+  revealInvite();
+  gateway.listRoomDirectory.mockRejectedValueOnce(new Error('Odalar geçici olarak yüklenemedi.'));
+  await act(async () => roomUpdate());
+  expect(document.body.innerHTML).not.toContain(token);
+  expect(screen.queryByRole('button', { name: /Davet bağlantısı/ })).toBeNull();
+});
+
 it('copies without rendering the token and conceals a revealed link on Escape or tab switch', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   const browser = Object.create(navigator);

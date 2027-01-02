@@ -227,6 +227,18 @@ try {
   assert.deepEqual(await call('get_chat', room.id), chat);
   assert.deepEqual((await call('get_playlist', room.id)).tracks, tracks);
 
+  await setAccount(owner);
+  await call('leave_room', room.id);
+  const fromLobby = await call('rotate_room_invite', room.id, rotated);
+  assert.notEqual(fromLobby, rotated);
+  const lobby = await call('list_room_directory', null, null, cursor.createdAt, cursor.id);
+  assert.equal(lobby.activeRoom, null);
+  assert.equal(lobby.privatePage.rooms[0].inviteToken, fromLobby);
+  assert.deepEqual(lobby.privatePage.rooms[0].occupiedSeats, [2, 3]);
+  await setAccount(guest);
+  assert.equal(await call('get_invite', rotated), null);
+  assert.deepEqual(await call('get_chat', room.id), chat);
+
   await setAccount(owner, 'anon');
   await assert.rejects(call('rotate_room_invite', room.id, rotated), /permission denied/);
   for (const [id, reason] of [

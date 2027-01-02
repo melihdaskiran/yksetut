@@ -37,6 +37,7 @@ import { InviteLink } from "./invite-link";
 import { InviteDialog } from "./invite-dialog";
 import { initialRooms, isSeatTaken, openSeatsFor } from "./model";
 import type { Room, RoomInput } from "./model";
+import type { ConnectedRoom } from "./rooms-contract";
 import { CreateRoomForm } from "./room-form";
 import { ProgressView } from "./progress-view";
 import { SeatTicket } from "./seat-ticket";
@@ -183,7 +184,7 @@ export default function EtutApp() {
   }, [showThemes]);
 
   const view = manualView ?? (isCompact ? "list" : "map");
-  const rooms = directory.configured ? directory.rooms : demoRooms;
+  const rooms: (Room | ConnectedRoom)[] = directory.configured ? directory.rooms : demoRooms;
   const publicRooms = rooms.filter((room) => room.visibility === "public");
   const privateRooms = rooms.filter((room) => room.visibility === "private");
   const { public: publicNavigation, private: privateNavigation } = directory.pagination;
@@ -429,7 +430,7 @@ export default function EtutApp() {
         )
       ) : joinedRoom ? (
         <>
-          {directory.account && activeRoom?.visibility === "private" &&
+          {!directory.error && directory.account && activeRoom?.visibility === "private" &&
             activeRoom.ownerId === directory.account.id && activeRoom.inviteToken && (
             <InviteLink
               key={`invite:${directory.accountRevision}:${activeRoom.id}`}
@@ -572,13 +573,28 @@ export default function EtutApp() {
               <div className="etut-private-list" key={privateNavigation.number}>
                 {privateRooms.map((room) => {
                   const free = room.capacity - room.participants;
+                  const owned = "inviteToken" in room && room.ownerId === directory.account?.id ? room : null;
                   return (
-                    <button key={room.id} type="button" disabled={pending || !free} onClick={() => enterRoom(room, getSeat(room))}
-                      aria-describedby={`private-seats-${room.id}`} aria-label={room.name}>
-                      <span>{room.name}</span>
-                      <small id={`private-seats-${room.id}`}>{free ? `${free} boş` : "Dolu"}</small>
-                      <ArrowRight size={16} aria-hidden="true" />
-                    </button>
+                    <div key={room.id} className="etut-private-row">
+                      <button type="button" className="etut-private-join" disabled={pending || !free} onClick={() => enterRoom(room, getSeat(room))}
+                        aria-describedby={`private-seats-${room.id}`} aria-label={room.name}>
+                        <span>
+                          <strong>{room.name}</strong>
+                          <small id={`private-seats-${room.id}`}>
+                            {room.subject} · {free ? `${free} boş` : "Dolu"}
+                          </small>
+                        </span>
+                        <ArrowRight size={16} aria-hidden="true" />
+                      </button>
+                      {owned?.inviteToken && !directory.error && !pending && (
+                        <InviteLink
+                          key={directory.accountRevision}
+                          roomName={owned.name}
+                          token={owned.inviteToken}
+                          onRotate={() => directory.rotateRoomInvite(owned)}
+                        />
+                      )}
+                    </div>
                   );
                 })}
               </div>

@@ -357,22 +357,24 @@ export function useRoomDirectory(inviteToken: string | null) {
   async function runMutation<T>(
     mutate: (gateway: RoomsGateway, accountId: string, signal: AbortSignal) => Promise<T>,
     apply: (result: T) => void,
-    onSettled?: () => void,
+    onSettled?: (denial?: RoomAccessDeniedError) => void,
   ) {
     const scope = currentScope.current;
     const version = mutationVersion.current;
     if (historySuspended.current || !scope || scope.sessionLifetime.signal !== accountSignal || scope.denied || scope.accountId !== roomAccountId) return;
     const signal = scope.sessionLifetime.signal;
     const isCurrent = () => !signal.aborted && currentScope.current === scope && version === mutationVersion.current;
+    let denial: RoomAccessDeniedError | undefined;
     try {
       const result = await mutate(requireGateway(), scope.accountId, signal);
       if (isCurrent()) apply(result);
     } catch (error) {
       if (!isCurrent()) return;
       if (isAccountAccessDenied(error)) denyAccess(scope, error);
+      else if (isRoomAccessDenied(error)) denial = error;
       throw error;
     } finally {
-      if (onSettled && isCurrent()) onSettled();
+      if (onSettled && isCurrent()) onSettled(denial);
     }
   }
 
@@ -414,7 +416,7 @@ export function useRoomDirectory(inviteToken: string | null) {
 
   async function rotateRoomInvite(room: ConnectedRoom) {
     const previousToken = room.inviteToken;
-    if (room.ownerId !== roomAccountId || !previousToken) {
+    if (!roomAccountId || room.visibility !== "private" || room.ownerId !== roomAccountId || !previousToken) {
       throw new Error("Davet bağlantısını yalnızca oda sahibi yenileyebilir.");
     }
 
@@ -441,7 +443,10 @@ export function useRoomDirectory(inviteToken: string | null) {
           };
         });
       },
-      () => { void refresh(); },
+      (denial) => {
+        if (denial) onRoomAccessLost(room.id, denial);
+        else void refresh();
+      },
     );
   }
 

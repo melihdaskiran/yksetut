@@ -21,6 +21,25 @@ async function fillCreationQuota(runRoomAction) {
   }
 }
 
+async function verifyLobbyInvite(page, privateRooms) {
+  const manage = privateRooms.getByRole('button', { name: 'Davet bağlantısı · Yerel özel etüt 01', exact: true });
+  await manage.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Özel oda daveti' });
+  const reveal = dialog.getByRole('button', { name: 'Bağlantıyı göster' });
+  const link = dialog.getByRole('textbox', { name: 'Özel oda davet bağlantısı' });
+  await reveal.click();
+  const original = await link.inputValue();
+  await dialog.getByRole('button', { name: 'Bağlantıyı yenile' }).click();
+  assert.equal(await link.count(), 0);
+  await dialog.getByRole('button', { name: 'Yeni bağlantı oluştur' }).click();
+  await dialog.getByText('Davet bağlantısı yenilendi.', { exact: true }).waitFor();
+  await reveal.click();
+  assert.ok(await link.inputValue() !== original, 'The owner gets a different link without joining');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.ok(await manage.evaluate(button => button === document.activeElement), 'Focus returns to the same room');
+}
+
 async function checkDirectoryPages(page) {
   const publicRooms = page.getByRole('region', { name: 'Etüt odalarını bul', exact: true });
   const privateRooms = page.getByRole('region', { name: 'Özel odaların', exact: true });
@@ -74,6 +93,7 @@ async function checkDirectoryPages(page) {
   await privatePages.getByRole('button', next).click();
   await olderPrivate.waitFor();
 
+  await verifyLobbyInvite(page, privateRooms);
   return { olderPrivate, olderPublic };
 }
 

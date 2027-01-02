@@ -316,6 +316,13 @@ describe('Supabase room gateway', () => {
       });
     });
 
+    it('warns that the original link may still work when rotation is unavailable', async () => {
+      const gateway = await browserGateway();
+      supabase.client.rpc.mockResolvedValueOnce({ data: null, error: { message: 'etut_invite_rotation_unavailable' } });
+      await expect(gateway.rotateRoomInvite(studentSession.user.id, roomId, inviteToken))
+        .rejects.toThrow(/Eski bağlantı hâlâ geçerli olabilir/);
+    });
+
     it('rejects the original invitation even if the server returned success', async () => {
       const gateway = await browserGateway();
       supabase.client.rpc.mockResolvedValueOnce({ data: inviteToken, error: null });

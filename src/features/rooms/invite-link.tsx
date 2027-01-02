@@ -3,14 +3,16 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { salonPath } from "../auth/auth-navigation";
+import { AccessDialog } from "./access-dialog";
 import { errorMessage } from "./use-room-directory";
 
-type InviteLinkProps = { token: string; onRotate: () => Promise<void> };
+type InviteLinkProps = { roomName?: string; token: string; onRotate: () => Promise<void> };
 type Panel = { token: string; mode: "reveal" | "confirm" };
 type Notice = { token: string; kind: "info" | "error" | "renewed"; text: string };
 
-export function InviteLink({ token, onRotate }: InviteLinkProps) {
+export function InviteLink({ token, onRotate, roomName }: InviteLinkProps) {
   const panelId = useId();
+  const copy = useRef<HTMLButtonElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const renew = useRef<HTMLButtonElement>(null);
   const actionLock = useRef(false);
@@ -27,12 +29,13 @@ export function InviteLink({ token, onRotate }: InviteLinkProps) {
     ? notice : null;
 
   useEffect(() => {
+    if (!open) return;
     function hidePrivateFields() {
       if (document.hidden) setPanel(null);
     }
     document.addEventListener("visibilitychange", hidePrivateFields);
     return () => document.removeEventListener("visibilitychange", hidePrivateFields);
-  }, []);
+  }, [open]);
 
   function inviteUrl() {
     return new URL(salonPath(token), window.location.origin).href;
@@ -66,7 +69,7 @@ export function InviteLink({ token, onRotate }: InviteLinkProps) {
       }
     } catch (reason) {
       if (action === "copy") {
-        setOpen(true);
+        if (!roomName) setOpen(true);
         setNotice({ token, kind: "info", text: "Kopyalanamadı. Bağlantıyı gösterip elle kopyalayabilirsin." });
       } else {
         setNotice({ token, kind: "error", text: errorMessage(reason, "Davet bağlantısı yenilenemedi. Tekrar dene.") });
@@ -77,17 +80,17 @@ export function InviteLink({ token, onRotate }: InviteLinkProps) {
     }
   }
 
-  return (
+  const controls = (
     <section className="etut-invite-link" aria-label="Özel oda daveti" onKeyDown={event => {
-      if (event.key !== "Escape" || !open) return;
+      if (roomName || event.key !== "Escape" || !open) return;
       togglePanel();
       toggle.current?.focus({ preventScroll: true });
     }}>
       <div className="etut-invite-bar">
-        <Button ref={toggle} type="button" variant="ghost" aria-expanded={open} aria-controls={panelId} onClick={togglePanel}>
+        {roomName ? <h3>{roomName}</h3> : <Button ref={toggle} type="button" variant="ghost" aria-expanded={open} aria-controls={panelId} onClick={togglePanel}>
           <Link2 aria-hidden="true" /> Davet bağlantısı <ChevronDown aria-hidden="true" />
-        </Button>
-        <Button type="button" variant="outline" disabled={busy} onClick={() => void perform("copy")}>
+        </Button>}
+        <Button ref={copy} type="button" variant="outline" disabled={busy} onClick={() => void perform("copy")}>
           <Copy aria-hidden="true" /> Kopyala
         </Button>
       </div>
@@ -128,5 +131,26 @@ export function InviteLink({ token, onRotate }: InviteLinkProps) {
         {visibleNotice?.kind !== "error" && visibleNotice?.text}
       </p>
     </section>
+  );
+
+  if (!roomName) return controls;
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        className="etut-private-invite"
+        aria-haspopup="dialog"
+        aria-label={`Davet bağlantısı · ${roomName}`}
+        onClick={togglePanel}
+      >
+        <Link2 aria-hidden="true" /> Davet
+      </Button>
+      {open && (
+        <AccessDialog title="Özel oda daveti" busy={rotating} initialFocus={copy} onClose={togglePanel}>
+          {controls}
+        </AccessDialog>
+      )}
+    </>
   );
 }

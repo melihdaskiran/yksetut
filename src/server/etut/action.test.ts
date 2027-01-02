@@ -283,7 +283,7 @@ it('accepts a full directory cursor at database precision and rejects an incompl
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_list_room_directory', cursor);
 });
 
-const missingDirectory = {
+const missingRpc = {
   status: 404, error: { code: 'PGRST202', message: 'Missing database function details' }, data: null,
 };
 
@@ -293,7 +293,7 @@ function requestDirectory(input: object = directoryInput) {
 }
 
 it('uses the verified account’s existing list when the first page RPC is missing', async () => {
-  db.rpc.mockResolvedValueOnce(missingDirectory).mockResolvedValueOnce({
+  db.rpc.mockResolvedValueOnce(missingRpc).mockResolvedValueOnce({
     data: [
       { ...publicRoom, inviteToken: 'c'.repeat(48), ownerEmail: 'redact@example.test' },
       { ...ownRoom, passwordHash: 'private' },
@@ -315,7 +315,7 @@ it.each([
   { name: 'empty list', rooms: [], activeRoom: null },
   { name: 'seat in an owned room', rooms: [seatedOwnRoom], activeRoom: seatedOwnRoom },
 ])('handles a legacy $name without losing membership', async ({ rooms, activeRoom }) => {
-  db.rpc.mockResolvedValueOnce(missingDirectory).mockResolvedValueOnce({ data: rooms, error: null });
+  db.rpc.mockResolvedValueOnce(missingRpc).mockResolvedValueOnce({ data: rooms, error: null });
   expect(await (await requestDirectory()).json()).toEqual({
     data: { publicPage: emptyPage, privatePage: { rooms, nextCursor: null }, activeRoom }, error: null,
   });
@@ -332,7 +332,7 @@ it.each([
 });
 
 it.each(['public', 'private'])('never resets a %s cursor when the directory is missing', async scope => {
-  db.rpc.mockResolvedValueOnce(missingDirectory);
+  db.rpc.mockResolvedValueOnce(missingRpc);
   const response = await requestDirectory({
     ...directoryInput, [`p_${scope}_created_at`]: directoryCursor.createdAt, [`p_${scope}_id`]: directoryCursor.id,
   });
@@ -341,7 +341,7 @@ it.each(['public', 'private'])('never resets a %s cursor when the directory is m
 });
 
 it('respects an access denial from the legacy list', async () => {
-  db.rpc.mockResolvedValueOnce(missingDirectory)
+  db.rpc.mockResolvedValueOnce(missingRpc)
     .mockResolvedValueOnce({ data: null, status: 400, error: { message: 'etut_member_banned' } });
   const response = await requestDirectory();
   expect(response.status).toBe(403);
@@ -358,7 +358,7 @@ it.each([
     ...publicRoom, id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
   })) },
 ])('withholds a legacy directory containing $name', async ({ data }) => {
-  db.rpc.mockResolvedValueOnce(missingDirectory).mockResolvedValueOnce({ data, error: null });
+  db.rpc.mockResolvedValueOnce(missingRpc).mockResolvedValueOnce({ data, error: null });
   const response = await requestDirectory();
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ data: null, error: { message: 'etut_api_unavailable' } });
@@ -934,6 +934,17 @@ it('validates the room and previous invitation before returning an uncached repl
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('private, no-store');
   expect(await response.json()).toEqual({ data: replacement, error: null });
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', input);
+});
+
+it('reports unavailable rotation without leaking RPC details or trying an alternate write', async () => {
+  const action = 'rotate-room-invite';
+  const input = { p_room_id: ownRoom.id, p_expected_token: 'd'.repeat(48) };
+  db.rpc.mockResolvedValueOnce(missingRpc);
+  const response = await runAction(request(JSON.stringify(input), undefined, action), action);
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ data: null, error: { message: 'etut_invite_rotation_unavailable' } });
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('etut_rotate_room_invite', input);
 });
 

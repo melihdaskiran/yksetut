@@ -737,26 +737,42 @@
   scrollbar-color: var(--et-muted) var(--et-panel);
 }
 
-.etut-private-list button {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  text-align: left;
+.etut-private-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  border-top: 1px solid var(--et-line);
+  min-width: 0;
+}
+
+.etut-private-join {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
   align-items: center;
   gap: 8px;
-  min-height: 52px;
-  padding: 8px;
-  border-top: 1px solid var(--et-line);
-  font-size: 14px;
-  font-weight: 650;
+  text-align: start;
+  padding: 12px 6px;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
 
-.etut-private-list small { color: var(--et-muted); font: 12px var(--et-mono); }
-.etut-private-list button:hover:not(:disabled) { background: var(--et-inset); }
-.etut-private-list button:disabled { color: var(--et-muted); cursor: default; }
-.etut-private-list button:disabled svg { visibility: hidden; }
-.etut-private-list button:focus-visible { outline: 2px solid var(--et-accent); outline-offset: -3px; }
+.etut-private-join svg { flex: none; }
+.etut-private-join strong { font-size: 15px; }
+.etut-private-join small { display: block; margin-top: 3px; color: var(--et-muted); font: 12px/1.5 var(--et-mono); }
+.etut-private-join:hover:not(:disabled) { background: var(--et-inset); }
+.etut-private-join:disabled { cursor: default; }
+.etut-private-join:disabled svg { visibility: hidden; }
+.etut-private-row > button:focus-visible { outline: 2px solid var(--et-accent); outline-offset: -3px; }
+.etut-private-row .etut-private-invite {
+  min-height: 44px;
+  padding-inline: 10px;
+  color: var(--et-accent);
+  cursor: pointer;
+}
+
+.etut-private-invite:hover { background: var(--et-inset); }
 
 .etut-room-pagination {
   display: flex;
@@ -944,6 +960,18 @@
   border-bottom: 1px solid var(--et-line);
   font: 500 .875rem/1.5 var(--body);
 }
+
+.access-dialog .etut-invite-link { width: 100%; padding: 0; border: 0; }
+.access-dialog .etut-invite-bar h3 {
+  flex: 1 1 120px;
+  font: 750 24px/1.15 var(--et-display);
+  letter-spacing: -.025em;
+  overflow-wrap: anywhere;
+}
+
+.access-dialog .etut-invite-fields { margin-top: 12px; }
+.access-dialog .etut-invite-confirmation { background: var(--et-inset); }
+.access-dialog .etut-invite-actions { flex-wrap: wrap; }
 
 .etut-invite-bar,
 .etut-invite-fields,

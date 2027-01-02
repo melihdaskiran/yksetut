@@ -267,6 +267,9 @@ export async function runAction(request: Request, segment: string): Promise<Resp
     const viewerId = 'user' in auth.data ? auth.data.user?.id : undefined;
     if (!error) return replyToSuccess(action, data, viewerId, args);
 
+    if (action === 'etut_rotate_room_invite' && status === 404 && error.code === 'PGRST202') {
+      return reply(null, 'etut_invite_rotation_unavailable', 503);
+    }
     // Only a missing RPC on the initial page can use the older, viewer-scoped list.
     if (action === 'etut_list_room_directory' && viewerId && status === 404 && error.code === 'PGRST202'
       && Object.values(args).every(value => value === null)) {
