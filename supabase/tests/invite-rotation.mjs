@@ -22,6 +22,12 @@ const missingRoomId = uid(102);
 const password = ' Türkçe12 ';
 const notFound = /etut_room_not_found/;
 
+const releaseCheck = readFileSync(new URL('../checks/room-access.sql', import.meta.url), 'utf8');
+
+async function checkRelease(expected, reason) {
+  assert.deepEqual((await db.query(releaseCheck)).rows, [{ room_access_matches_release: expected }], reason);
+}
+
 async function setAccount(id, role = 'authenticated') {
   await db.exec('set role ' + role);
   await db.query("select set_config('request.jwt.claim.sub', $1, false)", [id ?? '']);
@@ -82,6 +88,25 @@ try {
   `);
   for (const migration of migrations) {
     await db.exec(readFileSync(new URL('../migrations/' + migration, import.meta.url), 'utf8'));
+  }
+
+  await checkRelease(true, 'Only the complete room access and invite migrations should pass');
+  for (const change of [
+    'grant execute on function public._etut_room_json(uuid,uuid) to authenticated',
+    'grant execute on function public.etut_list_room_directory(timestamptz,uuid,timestamptz,uuid) to anon',
+    'revoke execute on function public.etut_rotate_room_invite(uuid,text) from authenticated',
+    'alter function public.etut_get_invite(text) security invoker',
+    'alter function public._etut_session_room(uuid,boolean) reset search_path',
+    'drop function public._etut_room_directory_page(uuid,text,timestamptz,uuid)',
+    'create function public.etut_join_room(uuid) returns jsonb language sql as $$select null::jsonb$$',
+    'create or replace function public.etut_join_room(p_room_id uuid default null, p_seat integer default null, ' +
+      'p_invite_token text default null, p_password text default null) returns jsonb language plpgsql ' +
+      "security definer set search_path = '' as $$begin return null; end;$$",
+  ]) {
+    await db.exec('begin');
+    await db.exec(change);
+    await checkRelease(false, change);
+    await db.exec('rollback');
   }
 
   await register(owner, 'oda_sahibi');

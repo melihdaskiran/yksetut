@@ -209,7 +209,7 @@ for migration in supabase/migrations/*.sql; do
 done
 
 # Check the installed database before issuing sessions or creating test members.
-for check in admin-mfa admin-rpcs room-creation-quota; do
+for check in admin-mfa admin-rpcs room-creation-quota room-access; do
   if [[ $(pg_local < "supabase/checks/$check.sql") != t ]]; then
     echo "ETÜT database release check failed: $check" >&2
     exit 1

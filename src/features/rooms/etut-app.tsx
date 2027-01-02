@@ -159,6 +159,7 @@ export default function EtutApp() {
   const [roomAction, setRoomAction] = useState<RoomAction | null>(null);
   const operation = useRef<RoomAction | null>(null);
   const [showThemes, setShowThemes] = useState(false);
+  const [hideFullRevision, setHideFullRevision] = useState<number | null>(null);
   const [manualView, setManualView] = useState<"map" | "list" | null>(null);
   const nextRoomIndex = useRef(1);
   const theme = useEtutTheme();
@@ -191,10 +192,14 @@ export default function EtutApp() {
   const publicPages = directory.configured && (publicNavigation.hasPrevious || publicNavigation.hasNext);
   const privatePages = directory.configured && (privateNavigation.hasPrevious || privateNavigation.hasNext);
   const openSeats = publicRooms.reduce((total, room) => total + room.capacity - room.participants, 0);
+  const hideFull = hideFullRevision === directory.accountRevision;
+  // Filtering must not change desk letters or the ticket for a selected chair.
+  const desks = publicRooms.map((room, index) => ({ room, label: getDeskLabel(index) }))
+    .filter(({ room }) => !hideFull || room.participants < room.capacity);
   const choice = selection?.revision === directory.accountRevision ? selection : null;
   const selectedRoom = publicRooms.find((room) => room.id === choice?.roomId)
     ?? publicRooms.find((room) => room.participants < room.capacity)
-    ?? publicRooms[0];
+    ?? (hideFull ? undefined : publicRooms[0]);
   // A rejected snapshot cannot authorize another join until the directory refreshes.
   const stale = visibleRoomAction?.status === "conflict" && visibleRoomAction.room === selectedRoom;
   const available = selectedRoom && !stale ? openSeatsFor(selectedRoom) : [];
@@ -213,12 +218,21 @@ export default function EtutApp() {
     ? <DirectoryFailure key={directory.accountRevision} message={directory.error} retry={directory.refresh} />
     : null;
   const initialFailure = !hasRoomData && directoryFailure;
-  const publicEmptyMessage = publicPages
+  const directoryEmptyMessage = publicPages
     ? "Bu sayfada açık oda yok."
     : emptyMessage(accessPending, directory.configured, Boolean(directory.account), directory.ready);
+  const publicEmptyMessage = publicRooms.length === 0 ? directoryEmptyMessage
+    : publicPages ? "Bu sayfada boş sandalye yok." : "Tüm masalar dolu.";
   const visibleProgressAccount = salonAvailable && progressAccountRevision === directory.accountRevision && !joinedRoom
     ? directory.account?.id : undefined;
   const canCreate = salonAvailable && !joinedRoom && !visibleProgressAccount && (!directory.configured || Boolean(directory.account));
+
+  function filterFullRooms(checked: boolean) {
+    if (checked && selectedRoom && selectedRoom.participants === selectedRoom.capacity) {
+      setSelection(null);
+    }
+    setHideFullRevision(checked ? directory.accountRevision : null);
+  }
 
   function selectTheme(choice: Theme) {
     writeTheme(choice);
@@ -478,6 +492,12 @@ export default function EtutApp() {
             <Card className="etut-map-section">
               <div className="etut-map-header">
                 <h2><Compass size={17} aria-hidden="true" /> Salon planı</h2>
+                {publicRooms.length > 0 && (
+                  <label className="etut-availability">
+                    <input type="checkbox" checked={hideFull} onChange={event => filterFullRooms(event.currentTarget.checked)} />
+                    Dolu odaları gizle
+                  </label>
+                )}
                 <div className="etut-view-tabs" aria-label="Görünüm" role="group">
                   <Button type="button" variant="ghost" size="sm" onClick={() => setManualView("map")} aria-pressed={view === "map"}><Layers3 size={15} aria-hidden="true" /> Plan</Button>
                   <Button type="button" variant="ghost" size="sm" onClick={() => setManualView("list")} aria-pressed={view === "list"}><List size={15} aria-hidden="true" /> Liste</Button>
@@ -486,7 +506,7 @@ export default function EtutApp() {
               {initialFailure}
               {publicPages && <RoomPagination label="Açık oda sayfaları" navigation={publicNavigation} />}
               {!initialFailure && view === "map" && (
-                <div className="etut-plan" key={publicNavigation.number}>
+                <div className="etut-plan" key={`${publicNavigation.number}:${hideFull}`}>
                   <div className="etut-plan-meta" aria-hidden="true">
                     <span>ANA SALON</span>
                     <Compass size={20} />
@@ -494,16 +514,16 @@ export default function EtutApp() {
                   <div className="etut-floor">
                     <div className="etut-shelves" aria-hidden="true"><i /><i /></div>
                     <div className="etut-aisle" aria-hidden="true"><span /></div>
-                    {publicRooms.length === 0 && (
+                    {desks.length === 0 && (
                       <p className="etut-empty" role="status">
                         {publicEmptyMessage}
                       </p>
                     )}
-                    {publicRooms.map((room, index) => (
+                    {desks.map(({ room, label }) => (
                       <Desk
                         key={room.id}
                         room={room}
-                        label={getDeskLabel(index)}
+                        label={label}
                         selected={selectedRoom?.id === room.id}
                         seat={selectedRoom?.id === room.id ? selectedSeat : null}
                         onSelect={selectRoom}
@@ -514,13 +534,13 @@ export default function EtutApp() {
                 </div>
               )}
               {!initialFailure && view === "list" && (
-                <div className="etut-room-list" key={publicNavigation.number}>
-                  {publicRooms.length === 0 && (
+                <div className="etut-room-list" key={`${publicNavigation.number}:${hideFull}`}>
+                  {desks.length === 0 && (
                     <p className="etut-empty" role="status">
                       {publicEmptyMessage}
                     </p>
                   )}
-                  {publicRooms.map((room, index) => (
+                  {desks.map(({ room, label }) => (
                     <button
                       key={room.id}
                       type="button"
@@ -528,9 +548,20 @@ export default function EtutApp() {
                       aria-pressed={selectedRoom?.id === room.id}
                       onClick={() => selectRoom(room)}
                     >
-                      <span className="etut-room-row-label">{getDeskLabel(index)}</span>
+                      <span className="etut-room-row-label">{label}</span>
                       <span className="etut-room-row-name"><strong>{room.name}</strong><small>{room.subject} · {phaseLabels[room.status]}</small></span>
-                      <span className="etut-room-row-capacity">{room.participants === room.capacity ? "Dolu" : `${room.capacity - room.participants} boş`}</span>
+                      <span className="etut-room-row-time">
+                        <Clock3 size={14} aria-hidden="true" />
+                        <span className="sr-only">Çalışma</span>{room.workMinutes} dk
+                        <Coffee size={14} aria-hidden="true" />
+                        <span className="sr-only">Mola</span>{room.breakMinutes} dk
+                      </span>
+                      <span className="etut-room-row-capacity">
+                        {room.participants === room.capacity ? "Dolu" : `${room.capacity - room.participants} boş`}
+                        <span aria-hidden="true">
+                          <i style={{ width: `${(room.capacity - room.participants) * 100 / room.capacity}%` }} />
+                        </span>
+                      </span>
                       <ChevronRight size={16} aria-hidden="true" />
                     </button>
                   ))}

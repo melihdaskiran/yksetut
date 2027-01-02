@@ -430,6 +430,50 @@ it('keeps the last room counts and seat selection usable when a directory refres
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'A3 sandalyesine otur' }).disabled).toBe(false);
 });
 
+it('filters the plan and list without renumbering desks or moving a student when the last chair fills', async () => {
+  const full = { ...publicRoom, id: 'full', name: 'Fizik', participants: 5, occupiedSeats: [1, 2, 3, 4, 5] };
+  const alternate = { ...publicRoom, id: 'other', name: 'Kimya' };
+  database = [full, publicRoom, alternate, { ...ownedPrivateRoom, mySeat: null }];
+  render(<EtutApp />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Matematik etüdü, B3 sandalyesi' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Dolu odaları gizle' }));
+  expect(screen.queryByRole('button', { name: /Fizik/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Kimya, C2 sandalyesi' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: invitation.name })).toBeTruthy();
+  expectDirectoryCounts(3, 6);
+  fireEvent.click(screen.getByRole('button', { name: 'Liste' }));
+  expect(screen.queryByRole('button', { name: /Fizik/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'B3 sandalyesine otur' })).toBeTruthy();
+
+  database = [full, { ...full, id: publicRoom.id, name: publicRoom.name }, alternate];
+  await act(async () => roomUpdate());
+  expect(screen.getByText(/Başka bir masa seç/).textContent).toContain('B3');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Oda dolu' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: /Kimya/ }));
+  expect(screen.getByRole('button', { name: 'C2 sandalyesine otur' })).toBeTruthy();
+  expect(gateway.joinRoom).not.toHaveBeenCalled();
+});
+
+it('keeps pagination usable when the availability filter hides an entire public page', async () => {
+  const full = { ...publicRoom, participants: 5, occupiedSeats: [1, 2, 3, 4, 5] };
+  const cursor = { id: full.id, createdAt: '2026-12-08T01:30:00.001521+00:00' };
+  gateway.listRoomDirectory.mockResolvedValueOnce({
+    ...directoryFor([]), publicPage: { rooms: [full], nextCursor: cursor },
+  }).mockResolvedValueOnce(directoryFor([{ ...publicRoom, id: 'older-room' }]));
+  render(<EtutApp />);
+  const filter = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Dolu odaları gizle' });
+  fireEvent.click(filter);
+  expect(screen.getByText('Bu sayfada boş sandalye yok.')).toBeTruthy();
+  expect(screen.queryByRole('complementary', { name: 'Seçilen oda' })).toBeNull();
+  expect(gateway.listRoomDirectory).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Sonraki sayfa' }));
+  await screen.findByRole('button', { name: 'A2 sandalyesine otur' });
+  expect(filter.checked).toBe(true);
+  expect(gateway.listRoomDirectory).toHaveBeenLastCalledWith(account.id, {
+    publicCursor: cursor, privateCursor: null,
+  }, expect.any(AbortSignal));
+});
+
 it('navigates public and private pages independently and refreshes the selected pages', async () => {
   const olderPublic = { ...publicRoom, id: 'older-public', name: 'Önceki matematik odası' };
   const privateRoom = { ...publicRoom, id: 'owned-private', name: 'Özel etüt', ownerId: account.id, visibility: 'private' } as const;
